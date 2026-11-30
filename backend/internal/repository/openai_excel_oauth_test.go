@@ -666,7 +666,14 @@ func TestExcelLoginPostgresQueueAndGrantGuards(t *testing.T) {
 					require.NoError(t, e)
 					require.NotNil(t, claimed)
 					require.Equal(t, queued.ID, claimed.ID)
-					ok, e := repo.FinishCodexLogin(ctx, queued.ID, "quota-recovery", codexCandidate, healthyAstra())
+					fresh := make(map[string]any, len(codexCandidate))
+					for key, value := range codexCandidate {
+						fresh[key] = value
+					}
+					// Each authorization rotates the grant; do not rely on the
+					// test clock advancing beyond one millisecond between cycles.
+					fresh["refresh_token"] = fmt.Sprintf("quota-refresh-%d-%d", id, cycle)
+					ok, e := repo.FinishCodexLogin(ctx, queued.ID, "quota-recovery", fresh, healthyAstra())
 					require.NoError(t, e)
 					require.True(t, ok)
 					var status string

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -40,7 +41,7 @@ func TestResponsesSolToolsSwitchAccount(t *testing.T) {
 			})
 			h, repo := newSolToolsFailoverHandler(t, accounts, upstream)
 			body := solToolsTestRequest(stream)
-			c, rec := newAstraProFailoverContext(t, body)
+			c, rec := newSolToolsFailoverContext(t, body)
 
 			h.Responses(c)
 
@@ -85,7 +86,7 @@ func TestResponsesSolToolsFailoverExhausted(t *testing.T) {
 			require.NoError(t, err)
 			h, repo := newSolToolsFailoverHandler(t, accounts, upstream)
 			h.maxAccountSwitches = tc.maxSwitches
-			c, rec := newAstraProFailoverContext(t, solToolsTestRequest(tc.stream))
+			c, rec := newSolToolsFailoverContext(t, solToolsTestRequest(tc.stream))
 			if tc.started {
 				_, err := c.Writer.WriteString(": keepalive\n\n")
 				require.NoError(t, err)
@@ -123,7 +124,7 @@ func TestResponsesSolPlainTextStillUsesChatAccount(t *testing.T) {
 		Body: io.NopCloser(strings.NewReader(`{"id":"chat_sol","model":"gpt-6.1-sol","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)),
 	})
 	h, repo := newSolToolsFailoverHandler(t, solToolsTestAccounts(false, true), upstream)
-	c, rec := newAstraProFailoverContext(t, `{"model":"public-alias","input":"hello","stream":false}`)
+	c, rec := newSolToolsFailoverContext(t, `{"model":"public-alias","input":"hello","stream":false}`)
 
 	h.Responses(c)
 
@@ -137,6 +138,15 @@ func TestResponsesSolPlainTextStillUsesChatAccount(t *testing.T) {
 
 func solToolsTestRequest(stream bool) string {
 	return fmt.Sprintf(`{"model":"public-alias","input":"hello","stream":%t,"tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]}`, stream)
+}
+
+func newSolToolsFailoverContext(t *testing.T, body string) (*gin.Context, *httptest.ResponseRecorder) {
+	t.Helper()
+	c, rec := newAstraProFailoverContext(t, body)
+	// Capability failover counts one pool lookup per attempt. Near-limit
+	// prioritization has separate coverage and performs additional pool reads.
+	c.Request = c.Request.WithContext(service.WithSkipOpenAINearLimitAccounts(c.Request.Context()))
+	return c, rec
 }
 
 func solToolsTestAccounts(supported ...bool) []service.Account {

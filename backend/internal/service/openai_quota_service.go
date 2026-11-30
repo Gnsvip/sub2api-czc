@@ -167,7 +167,9 @@ func (s *OpenAIQuotaService) QueryUsage(ctx context.Context, accountID int64) (*
 	agentIdentity := s.isAgentIdentityAccount(ctx, accountID)
 
 	var payload OpenAIQuotaUsage
+	oauthReplayed := false
 	for recovered := false; ; {
+		oauthAccount := s.quotaOAuthAccount(callCtx, accountID, chatGPTAccountID, proxyURL, fedRAMP)
 		quotaHeaders, expectedTaskID, headerErr := s.buildCodexQuotaHeaders(callCtx, accountID, accessToken, chatGPTAccountID, fedRAMP)
 		if headerErr != nil {
 			return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_QUOTA_AUTH_FAILED", "failed to build upstream authentication: %v", headerErr)
@@ -189,6 +191,18 @@ func (s *OpenAIQuotaService) QueryUsage(ctx context.Context, accountID int64) (*
 				continue
 			}
 			status := resp.StatusCode
+			if !agentIdentity && status == http.StatusUnauthorized {
+				if token := s.recoverQuotaUnauthorized(callCtx, oauthAccount, accessToken, []byte(resp.String()), oauthReplayed); token != "" {
+					oauthReplayed = true
+					accessToken = token
+					payload = OpenAIQuotaUsage{}
+					continue
+				}
+				// Authentication diagnostics contain metadata only, never the
+				// upstream response body or credentials.
+				slog.Warn("openai_quota_query_failed", "account_id", accountID, "status", status, "source", "wham_usage")
+				return nil, infraerrors.Newf(mapUpstreamStatus(status), "OPENAI_QUOTA_UPSTREAM_ERROR", "upstream returned %d", status)
+			}
 			if isOpenAIAutoResetContext(ctx) {
 				slog.Warn("openai_quota_query_failed", "account_id", accountID, "status", status, "source", "auto_reset")
 				return nil, infraerrors.Newf(mapUpstreamStatus(status), "OPENAI_QUOTA_UPSTREAM_ERROR", "upstream returned %d", status)

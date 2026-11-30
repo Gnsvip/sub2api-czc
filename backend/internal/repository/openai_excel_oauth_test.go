@@ -627,6 +627,100 @@ func TestExcelLoginPostgresQueueAndGrantGuards(t *testing.T) {
 			require.NoError(t, db.QueryRow(`SELECT schedulable FROM accounts WHERE id=$1`, id).Scan(&schedulable))
 			require.True(t, schedulable, "401 automatically paused a previously schedulable account; fresh healthy authorization must restore it")
 		})
+		t.Run("quota 401 enters the automatic queue repeatedly without losing scheduling ownership", func(t *testing.T) {
+			accounts := newAccountRepositoryWithSQL(nil, db, nil)
+			proxyID := int64(5)
+			for i, tc := range []struct {
+				enabled, schedulable bool
+			}{{true, true}, {true, false}, {false, true}} {
+				id := int64(1900 + i)
+				newAccount(id, tc.enabled, false)
+				_, e := db.Exec(`UPDATE accounts SET status='active',error_message=NULL,schedulable=$2 WHERE id=$1`, id, tc.schedulable)
+				require.NoError(t, e)
+				for cycle := 0; cycle < 2; cycle++ {
+					var raw []byte
+					require.NoError(t, db.QueryRow(`SELECT credentials FROM accounts WHERE id=$1`, id).Scan(&raw))
+					var credentials map[string]any
+					require.NoError(t, json.Unmarshal(raw, &credentials))
+					applied, e := accounts.SetOpenAIOAuthErrorIfCredentialsUnchanged(ctx, id, credentials, &proxyID, "Token revoked (401): token_revoked")
+					require.NoError(t, e)
+					require.True(t, applied)
+					duplicate, e := accounts.SetOpenAIOAuthErrorIfCredentialsUnchanged(ctx, id, credentials, &proxyID, "Token revoked (401): token_revoked")
+					require.NoError(t, e)
+					require.False(t, duplicate, "repeated failures must not rewrite a queued task's account state")
+					ids, e := repo.ListCodexLoginCandidates(ctx)
+					require.NoError(t, e)
+					queued, e := repo.QueueCodexLogin(ctx, id, false)
+					require.NoError(t, e)
+					if !tc.enabled {
+						require.NotContains(t, ids, id)
+						require.Nil(t, queued)
+						break
+					}
+					require.Contains(t, ids, id)
+					require.NotNil(t, queued)
+					again, e := repo.QueueCodexLogin(ctx, id, false)
+					require.NoError(t, e)
+					require.Nil(t, again)
+					claimed, e := repo.ClaimCodexLogin(ctx, "quota-recovery")
+					require.NoError(t, e)
+					require.NotNil(t, claimed)
+					require.Equal(t, queued.ID, claimed.ID)
+					fresh := make(map[string]any, len(codexCandidate))
+					for key, value := range codexCandidate {
+						fresh[key] = value
+					}
+					// Each authorization rotates the grant; do not rely on the
+					// test clock advancing beyond one millisecond between cycles.
+					fresh["refresh_token"] = fmt.Sprintf("quota-refresh-%d-%d", id, cycle)
+					ok, e := repo.FinishCodexLogin(ctx, queued.ID, "quota-recovery", fresh, healthyAstra())
+					require.NoError(t, e)
+					require.True(t, ok)
+					var status string
+					var schedulable bool
+					require.NoError(t, db.QueryRow(`SELECT status,schedulable FROM accounts WHERE id=$1`, id).Scan(&status, &schedulable))
+					require.Equal(t, service.StatusActive, status)
+					require.Equal(t, tc.schedulable, schedulable)
+					stale, e := accounts.SetOpenAIOAuthErrorIfCredentialsUnchanged(ctx, id, credentials, &proxyID, "Token revoked (401): token_revoked")
+					require.NoError(t, e)
+					require.False(t, stale, "the previous request must not invalidate the new authorization")
+				}
+			}
+		})
+		t.Run("quota 401 ignores changed credentials proxy and unrelated states", func(t *testing.T) {
+			accounts := newAccountRepositoryWithSQL(nil, db, nil)
+			proxyID := int64(5)
+			for i, edit := range []string{
+				`credentials=jsonb_set(credentials,'{access_token}','"fresh-access"')`,
+				`credentials=jsonb_set(credentials,'{refresh_token}','"fresh-refresh"')`,
+				`credentials=jsonb_set(credentials,'{_token_version}','2')`,
+				`proxy_id=6`,
+				`status='disabled'`,
+				`status='error',error_message='unrelated error'`,
+				`credentials=jsonb_set(credentials,'{auth_mode}','"agentidentity"')`,
+				`deleted_at=NOW()`,
+			} {
+				id := int64(1910 + i)
+				newAccount(id, true, false)
+				_, e := db.Exec(`UPDATE accounts SET status='active',error_message=NULL,schedulable=TRUE WHERE id=$1`, id)
+				require.NoError(t, e)
+				_, e = db.Exec(`UPDATE accounts SET `+edit+` WHERE id=$1`, id)
+				require.NoError(t, e)
+				var before string
+				var outbox int
+				require.NoError(t, db.QueryRow(`SELECT row_to_json(a)::text FROM accounts a WHERE id=$1`, id).Scan(&before))
+				require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM scheduler_outbox WHERE account_id=$1`, id).Scan(&outbox))
+				applied, e := accounts.SetOpenAIOAuthErrorIfCredentialsUnchanged(ctx, id, primary, &proxyID, "Token revoked (401): token_revoked")
+				require.NoError(t, e)
+				require.False(t, applied)
+				var after string
+				var remaining int
+				require.NoError(t, db.QueryRow(`SELECT row_to_json(a)::text FROM accounts a WHERE id=$1`, id).Scan(&after))
+				require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM scheduler_outbox WHERE account_id=$1`, id).Scan(&remaining))
+				require.Equal(t, before, after)
+				require.Equal(t, outbox, remaining)
+			}
+		})
 		t.Run("automatic pause recovery preserves scheduling ownership", func(t *testing.T) {
 			accounts := newAccountRepositoryWithSQL(dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db))), db, nil)
 			for i, tc := range []struct {

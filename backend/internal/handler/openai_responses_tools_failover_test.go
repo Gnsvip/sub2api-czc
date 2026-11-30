@@ -54,7 +54,7 @@ func TestResponsesSolToolsSwitchAccount(t *testing.T) {
 			require.Contains(t, rec.Body.String(), "function_call")
 			require.NotContains(t, rec.Body.String(), "response.failed")
 			require.NotContains(t, rec.Body.String(), "only supports Chat Completions")
-			require.Equal(t, 2, repo.selectorCalls())
+			require.Equal(t, 2, repo.selectorCallsForPlatform(service.PlatformOpenAI))
 			require.Empty(t, repo.errorIDs())
 			require.Empty(t, repo.rateLimitedAccountIDs())
 			after, err := json.Marshal(accounts)
@@ -107,7 +107,7 @@ func TestResponsesSolToolsFailoverExhausted(t *testing.T) {
 			require.Contains(t, rec.Body.String(), "gpt-6.1-sol")
 			_, hasUpstreamError := c.Get(service.OpsUpstreamStatusCodeKey)
 			require.False(t, hasUpstreamError, "local incompatibility must not be recorded as an upstream HTTP failure")
-			require.Equal(t, tc.wantSelections, repo.selectorCalls())
+			require.Equal(t, tc.wantSelections, repo.selectorCallsForPlatform(service.PlatformOpenAI))
 			require.Empty(t, repo.errorIDs())
 			require.Empty(t, repo.rateLimitedAccountIDs())
 			after, err := json.Marshal(accounts)
@@ -132,7 +132,7 @@ func TestResponsesSolPlainTextStillUsesChatAccount(t *testing.T) {
 	require.Equal(t, []string{"https://upstream.example/v1/chat/completions"}, urls)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "ok", gjson.GetBytes(rec.Body.Bytes(), "output.0.content.0.text").String())
-	require.Equal(t, 1, repo.selectorCalls())
+	require.Equal(t, 1, repo.selectorCallsForPlatform(service.PlatformOpenAI))
 }
 
 func solToolsTestRequest(stream bool) string {

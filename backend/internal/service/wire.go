@@ -236,6 +236,7 @@ func ProvideAccountUsageService(
 	tlsFPProfileService *TLSFingerprintProfileService,
 	openAIGatewayService *OpenAIGatewayService,
 	rateLimitService *RateLimitService,
+	opsService *OpsService,
 ) *AccountUsageService {
 	service := NewAccountUsageServiceWithGoogleServices(
 		accountRepo,
@@ -254,6 +255,9 @@ func ProvideAccountUsageService(
 	service.SetOpenAI429RecoveryScheduler(rateLimitService)
 	service.SetOpenAICreditsGuard(openAIGatewayService)
 	service.SetOpenAICodexProbeSender(openAIGatewayService)
+	if opsService != nil {
+		service.opsMonitoring = opsService
+	}
 	return service
 }
 

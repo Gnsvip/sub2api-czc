@@ -19,11 +19,21 @@ func TestCodexBaseInstructionsForModel(t *testing.T) {
 		model    string
 		wantHead string
 	}{
+		{"gpt-6.2-sol", "You are Codex, an agent based on GPT-6"},
+		{"gpt-6.2-astra", "You are Codex, an agent based on GPT-6"},
+		{"gpt-6.1-sol", "You are Codex, an agent based on GPT-6"},
+		{"gpt-6.1-terra", "You are Codex, an agent based on GPT-6"},
+		{"gpt-6-sol", "You are Codex, an agent based on GPT-6"},
+		{"gpt-6-luna", "You are Codex, an agent based on GPT-6"},
 		{"gpt-6-astra", "You are Codex, an agent based on GPT-6"},
 		{"gpt-6", "You are Codex, an agent based on GPT-6"},
 		{"openai/gpt-6-astra", "You are Codex, an agent based on GPT-6"},
 		{"OPENAI/GPT-6_ASTRA", "You are Codex, an agent based on GPT-6"},
 		{"gpt-6-astra-2026-09-01", "You are Codex, an agent based on GPT-6"},
+		{"gpt-5.6", "You are Codex, an agent based on GPT-5"},
+		{"gpt-5.6-sol", "You are Codex, an agent based on GPT-5"},
+		{"gpt-5.6-terra", "You are Codex, an agent based on GPT-5"},
+		{"gpt-5.6-luna", "You are Codex, an agent based on GPT-5"},
 		{"gpt-5-codex", "You are Codex, based on GPT-5"},
 		{"gpt-5.3-codex", "You are Codex, based on GPT-5"},
 		{"gpt-5.1-codex-max", "You are Codex, based on GPT-5"},
@@ -46,6 +56,23 @@ func TestCodexBaseInstructionsForModel(t *testing.T) {
 		}
 		if !strings.HasPrefix(got, c.wantHead) {
 			t.Errorf("model %q: got prefix %q, want %q", c.model, firstLine(got), c.wantHead)
+		}
+	}
+}
+
+func TestCodexBaseInstructionsGPT56CatalogAndFallback(t *testing.T) {
+	for _, model := range []string{"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.6-sol-high"} {
+		want := CodexCatalogInstructionsForSlug(model)
+		if want == "" {
+			t.Fatalf("missing catalog instructions for %q", model)
+		}
+		if got := strings.TrimSpace(CodexBaseInstructionsForModel(model)); got != want {
+			t.Errorf("model %q did not use its catalog instructions", model)
+		}
+	}
+	for _, model := range []string{"gpt-5.6", "gpt-5.6-2026-06-08"} {
+		if got := strings.TrimSpace(CodexBaseInstructionsForModel(model)); got != strings.TrimSpace(instructionsGPT56) {
+			t.Errorf("model %q did not use the GPT-5.6 fallback", model)
 		}
 	}
 }

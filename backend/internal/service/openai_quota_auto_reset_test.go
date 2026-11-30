@@ -440,6 +440,59 @@ func TestOpenAIQuotaAutoResetService_UsesLiveUsageBeforeConsuming(t *testing.T) 
 	require.Equal(t, 20.0, repo.account.Extra["codex_5h_used_percent"])
 }
 
+func TestOpenAIQuotaAutoResetService_RechecksFailedCreditCheckBelowThreshold(t *testing.T) {
+	svc, repo, quota := newAutoResetEvaluationTest()
+	defer svc.Stop()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	repo.account.Extra["codex_5h_used_percent"] = 0.0
+	repo.account.Extra["codex_7d_used_percent"] = 72.0
+	repo.account.Extra["auto_pause_7d_threshold"] = 0.95
+	repo.account.Extra["codex_7d_reset_at"] = now.Add(24 * time.Hour).Format(time.RFC3339)
+	quota.usage.RateLimit.PrimaryWindow.UsedPercent = 0
+	quota.usage.RateLimit.SecondaryWindow = &OpenAIRateLimitWindow{
+		UsedPercent: 72, LimitWindowSeconds: 7 * 24 * 60 * 60, ResetAt: now.Add(24 * time.Hour).Unix(),
+	}
+	state := &OpenAIAutoResetCreditState{
+		Status: OpenAIAutoResetStatusFailed, ErrorCode: autoResetQueryFailed,
+		CheckedAt:      now.Add(-24 * time.Hour).Format(time.RFC3339),
+		AvailableCount: 7, AttemptCycleHash: "previous-cycle", AttemptCreditHash: "original-credit",
+	}
+	require.NoError(t, repo.UpdateExtra(ctx, repo.account.ID, map[string]any{OpenAIAutoResetCreditStateExtraKey: state}))
+
+	quota.queryErr = errors.New("token unavailable")
+	require.ErrorIs(t, svc.evaluateAccount(ctx, repo.account.ID), quota.queryErr)
+	require.EqualValues(t, 1, quota.queryCalls.Load())
+	failed := openAIAutoResetStateFromExtra(repo.account.Extra)
+	require.NotNil(t, failed)
+	require.Equal(t, autoResetQueryFailed, failed.ErrorCode)
+	require.Empty(t, failed.TriggerWindow)
+
+	// A window can drop below its pause threshold while a failed check is
+	// waiting for retry. The old count must not become "available" again.
+	failed.TriggerWindow = "7d"
+	failed.CheckedAt = now.Add(-2 * openAIAutoResetScanInterval).Format(time.RFC3339)
+	require.NoError(t, repo.UpdateExtra(ctx, repo.account.ID, map[string]any{OpenAIAutoResetCreditStateExtraKey: failed}))
+	require.NoError(t, svc.evaluateAccount(ctx, repo.account.ID))
+	require.EqualValues(t, 1, quota.queryCalls.Load())
+	require.Equal(t, autoResetQueryFailed, openAIAutoResetStateFromExtra(repo.account.Extra).ErrorCode)
+
+	quota.queryErr = nil
+	failed.CheckedAt = now.Add(-2 * openAIAutoResetSnapshotTTL).Format(time.RFC3339)
+	require.NoError(t, repo.UpdateExtra(ctx, repo.account.ID, map[string]any{OpenAIAutoResetCreditStateExtraKey: failed}))
+	require.NoError(t, svc.evaluateAccount(ctx, repo.account.ID))
+	recovered := openAIAutoResetStateFromExtra(repo.account.Extra)
+	require.NotNil(t, recovered)
+	require.Equal(t, OpenAIAutoResetStatusAvailable, recovered.Status)
+	require.Equal(t, quota.usage.RateLimitResetCredits.AvailableCount, recovered.AvailableCount)
+	require.Empty(t, recovered.ErrorCode)
+	require.Equal(t, state.AttemptCycleHash, recovered.AttemptCycleHash)
+	require.Equal(t, state.AttemptCreditHash, recovered.AttemptCreditHash)
+	require.NoError(t, svc.evaluateAccount(ctx, repo.account.ID))
+	require.EqualValues(t, 2, quota.queryCalls.Load())
+	require.Zero(t, quota.resetCalls.Load())
+}
+
 func TestOpenAIQuotaAutoResetService_NoCreditAndFailedReadsDoNotConsume(t *testing.T) {
 	tests := []struct {
 		name       string

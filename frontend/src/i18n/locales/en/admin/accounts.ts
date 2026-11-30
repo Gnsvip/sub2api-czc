@@ -1973,6 +1973,8 @@ export default {
           resetting: 'Auto-resetting',
           success: 'Auto-reset succeeded',
           noCredit: 'No credit',
+          queryFailed: 'Last reset credit check failed',
+          snapshotWriteFailed: 'Could not save the last reset credit check',
           failed: 'Auto-reset failed'
         },
         confirmTitle: 'Confirm Weekly Limit Reset',

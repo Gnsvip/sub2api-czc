@@ -27,24 +27,22 @@ import (
 
 type grokCredentialHandlerRepo struct {
 	service.AccountRepository
-	mu                 sync.Mutex
-	accounts           []service.Account
-	setErrorIDs        []int64
-	setTempIDs         []int64
-	rateLimitIDs       []int64
-	updateExtraIDs     []int64
-	selectionCalls     int
-	selectionPlatforms []string
-	setErrorErr        error
-	setTempErr         error
-	missingOnGet       map[int64]bool
+	mu             sync.Mutex
+	accounts       []service.Account
+	setErrorIDs    []int64
+	setTempIDs     []int64
+	rateLimitIDs   []int64
+	updateExtraIDs []int64
+	selectionCalls int
+	setErrorErr    error
+	setTempErr     error
+	missingOnGet   map[int64]bool
 }
 
 func (r *grokCredentialHandlerRepo) ListSchedulableByPlatform(_ context.Context, platform string) ([]service.Account, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.selectionCalls++
-	r.selectionPlatforms = append(r.selectionPlatforms, platform)
 	out := make([]service.Account, 0, len(r.accounts))
 	for _, account := range r.accounts {
 		if account.Platform == platform && account.IsSchedulable() {
@@ -233,20 +231,6 @@ func (r *grokCredentialHandlerRepo) selectorCalls() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.selectionCalls
-}
-
-// Count one OpenAI pool lookup per selection attempt, independently of the
-// customized scheduler's additional compatible-platform lookups.
-func (r *grokCredentialHandlerRepo) selectorCallsForPlatform(platform string) int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	count := 0
-	for _, selected := range r.selectionPlatforms {
-		if selected == platform {
-			count++
-		}
-	}
-	return count
 }
 
 func (r *grokCredentialHandlerRepo) rateLimitedAccountIDs() []int64 {

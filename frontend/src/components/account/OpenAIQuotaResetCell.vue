@@ -264,7 +264,17 @@ const autoResetState = computed<AutoResetCreditState | null>(() => {
   return state
 })
 const autoResetStateLabel = computed(() => {
-  if (!autoResetState.value?.status) return ''
+  const state = autoResetState.value
+  if (!state?.status) return ''
+  if (state.status === 'failed') {
+    switch (state.error_code) {
+      case 'RESET_CREDIT_QUERY_FAILED':
+      case 'RESET_CREDIT_DETAILS_UNAVAILABLE':
+        return t('admin.accounts.openaiQuotaReset.autoStatus.queryFailed')
+      case 'USAGE_SNAPSHOT_WRITE_FAILED':
+        return t('admin.accounts.openaiQuotaReset.autoStatus.snapshotWriteFailed')
+    }
+  }
   const keyByStatus: Record<string, string> = {
     checking: 'checking',
     available: 'available',
@@ -273,7 +283,7 @@ const autoResetStateLabel = computed(() => {
     no_credit: 'noCredit',
     failed: 'failed'
   }
-  return t(`admin.accounts.openaiQuotaReset.autoStatus.${keyByStatus[autoResetState.value.status]}`)
+  return t(`admin.accounts.openaiQuotaReset.autoStatus.${keyByStatus[state.status]}`)
 })
 const autoResetStateClass = computed(() => {
   switch (autoResetState.value?.status) {

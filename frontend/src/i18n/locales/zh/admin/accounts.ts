@@ -628,6 +628,8 @@ export default {
           resetting: '自动重置中',
           success: '自动重置成功',
           noCredit: '无卡',
+          queryFailed: '上次重置卡查询失败',
+          snapshotWriteFailed: '上次重置卡查询结果保存失败',
           failed: '自动重置失败'
         },
         confirmTitle: '确认重置周限',

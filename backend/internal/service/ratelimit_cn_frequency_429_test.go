@@ -68,7 +68,7 @@ func TestHandleUpstreamError_ZhipuFrequency429UsesShortCooldown(t *testing.T) {
 // 也应走秒级 429 兜底，而不是冷却到 5h 窗口结束。
 func TestHandleUpstreamError_ZhipuOverload1305UsesShortCooldown(t *testing.T) {
 	repo := &rateLimitAccountRepoStub{}
-	service := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	service := NewRateLimitService(repo, nil, &config.Config{}, nil)
 	account := newZhipuCodingPlanAccount(12, 4, 4*time.Hour)
 
 	runZhipu429(service, account, zhipuOverloadLimitedBody)

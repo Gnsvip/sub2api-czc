@@ -126,7 +126,7 @@ describe('AccountUsageCell', () => {
       }
     })
     const wrapper = mount(AccountUsageCell, {
-      props: { account: makeAccount({ id: 6401 }) },
+      props: { account: makeAccount({ id: 6401, platform: 'antigravity' }) },
       global: { stubs: { AccountQuotaInfo: true } }
     })
     await flushPromises()
@@ -138,7 +138,7 @@ describe('AccountUsageCell', () => {
     getUsage.mockRejectedValue(new Error('upstream quota unavailable'))
     const wrapper = mount(AccountUsageCell, {
       props: {
-        account: makeAccount({ id: 6401 }),
+        account: makeAccount({ id: 6403, platform: 'antigravity' }),
         todayStats: { requests: 56, tokens: 5715898, cost: 2.6253228, user_cost: 0.003426 }
       },
       global: { stubs: { AccountQuotaInfo: true } }
@@ -154,7 +154,7 @@ describe('AccountUsageCell', () => {
     getUsage.mockResolvedValue({})
     const wrapper = mount(AccountUsageCell, {
       props: {
-        account: makeAccount({ id: 6402 }),
+        account: makeAccount({ id: 6402, platform: 'antigravity' }),
         todayStats: { requests: 0, tokens: 0, cost: 0 }
       },
       global: { stubs: { AccountQuotaInfo: true } }

@@ -126,7 +126,10 @@ function mountView(stubActionMenu = true, realUsageCell = false) {
         TempUnschedStatusModal: true,
         ErrorPassthroughRulesModal: true,
         TLSFingerprintProfilesModal: true,
-        CreateAccountModal: true,
+        CreateAccountModal: defineComponent({
+          name: 'CreateAccountModal', props: { show: Boolean, proxies: Array },
+          template: '<div data-test="create-account" />',
+        }),
         EditAccountModal: EditAccountModalStub,
         BulkEditAccountModal: true,
         PlatformTypeBadge: true,

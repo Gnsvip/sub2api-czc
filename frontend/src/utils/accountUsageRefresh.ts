@@ -1,4 +1,5 @@
 import type { Account } from '@/types'
+import { isOfficialGeminiBaseUrl } from './geminiExplicitCache'
 
 const normalizeUsageRefreshValue = (value: unknown): string => {
   if (value == null) return ''
@@ -105,7 +106,7 @@ export const buildAccountUsageRefreshKey = (account: Pick<Account, 'id' | 'platf
       credentials.oauth_type ?? null,
       credentials.project_id ?? null,
       credentials.tier_id ?? null,
-      credentials.base_url ?? null
+      account.type === 'apikey' ? isOfficialGeminiBaseUrl(typeof credentials.base_url === 'string' ? credentials.base_url : '') : null
     ])
   ])
 }

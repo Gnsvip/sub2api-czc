@@ -875,15 +875,15 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 			observer.ObserveAnthropic(payload)
 			stream.observe(&event, string(payload))
 			if stream.upstreamErrType != "" {
+				// Preserve usage carried by an error event before leaving its scope.
+				if event.Usage != nil {
+					mergeAnthropicUsage(&usage, *event.Usage)
+				}
 				break
 			}
 			processEvent(&event)
 		}
 		if stream.upstreamErrType != "" {
-			// error 路径没有 message_delta：kiro-rs 在 error 事件顶层附带已消耗用量，并入计费。
-			if event.Usage != nil {
-				mergeAnthropicUsage(&usage, *event.Usage)
-			}
 			break
 		}
 	}

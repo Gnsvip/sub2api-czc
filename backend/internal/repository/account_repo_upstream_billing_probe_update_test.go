@@ -109,6 +109,39 @@ func probeBoolPtr(value bool) *bool {
 	return &value
 }
 
+func TestLockAndMergeAccountProbeExtraGroupSyncPreservesLockedState(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		settings service.AccountBillingSettingsUpdate
+		want     bool
+	}{
+		{name: "stale form preserves database setting", want: true},
+		{name: "explicit opt out", settings: service.AccountBillingSettingsUpdate{GroupSyncEnabled: probeBoolPtr(false)}, want: false},
+		{name: "disabling probe disables group sync", settings: service.AccountBillingSettingsUpdate{ProbeEnabled: probeBoolPtr(false)}, want: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+			t.Cleanup(func() { _ = client.Close() })
+			mock.ExpectQuery(`(?s)SELECT.*FOR NO KEY UPDATE`).
+				WithArgs(int64(27), service.PlatformOpenAI, service.AccountTypeAPIKey, `{"api_key":"synthetic-key"}`, nil).
+				WillReturnRows(sqlmock.NewRows(accountProbeExtraMockColumns()).
+					AddRow(true, false, true, []byte(`true`), nil, nil, nil, nil, nil, false, nil, nil,
+						[]byte(`{"upstream_billing_group_sync_enabled":true,"openai_astra_probe_enabled":false}`)))
+			account := &service.Account{ID: 27, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+				Credentials: map[string]any{"api_key": "synthetic-key"},
+				Extra:       map[string]any{service.UpstreamBillingGroupSyncEnabledExtraKey: false, service.OpenAIAstraProbeEnabledExtraKey: true}}
+			extra, err := lockAndMergeAccountProbeExtra(context.Background(), client, account, tt.settings)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, extra[service.UpstreamBillingGroupSyncEnabledExtraKey])
+			require.Equal(t, false, extra[service.OpenAIAstraProbeEnabledExtraKey])
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
 func TestLockAndMergeAccountProbeExtraPreservesAstraSwitch(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
@@ -122,7 +155,7 @@ func TestLockAndMergeAccountProbeExtraPreservesAstraSwitch(t *testing.T) {
 	account := &service.Account{ID: 27, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
 		Credentials: map[string]any{"api_key": "sk-test"},
 		Extra:       map[string]any{service.OpenAIAstraProbeEnabledExtraKey: true, service.CodexReauthorizationCountExtraKey: 1, "unrelated": "keep"}}
-	extra, err := lockAndMergeAccountProbeExtra(context.Background(), client, account, nil, nil)
+	extra, err := lockAndMergeAccountProbeExtra(context.Background(), client, account, service.AccountBillingSettingsUpdate{})
 	require.NoError(t, err)
 	require.Equal(t, false, extra[service.OpenAIAstraProbeEnabledExtraKey], "stale forms cannot re-enable probes")
 	require.Equal(t, "keep", extra["unrelated"])

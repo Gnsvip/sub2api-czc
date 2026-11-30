@@ -59,3 +59,20 @@ func TestCodexBaseInstructionsForModel(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexBaseInstructionsGPT56CatalogAndFallback(t *testing.T) {
+	for _, model := range []string{"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.6-sol-high"} {
+		want := CodexCatalogInstructionsForSlug(model)
+		if want == "" {
+			t.Fatalf("missing catalog instructions for %q", model)
+		}
+		if got := strings.TrimSpace(CodexBaseInstructionsForModel(model)); got != want {
+			t.Errorf("model %q did not use its catalog instructions", model)
+		}
+	}
+	for _, model := range []string{"gpt-5.6", "gpt-5.6-2026-06-08"} {
+		if got := strings.TrimSpace(CodexBaseInstructionsForModel(model)); got != strings.TrimSpace(instructionsGPT56) {
+			t.Errorf("model %q did not use the GPT-5.6 fallback", model)
+		}
+	}
+}

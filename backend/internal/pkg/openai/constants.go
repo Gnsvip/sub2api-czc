@@ -235,9 +235,7 @@ func CodexBaseInstructionsForModel(model string) string {
 		if v := strings.TrimSpace(instructionsGPT6Astra); v != "" {
 			return instructionsGPT6Astra
 		}
-	case canonical == "gpt-6-sol" || canonical == "gpt-6-luna" ||
-		strings.HasPrefix(canonical, "gpt-5.6") ||
-		strings.HasPrefix(canonical, "gpt-daybreak-"):
+	case strings.HasPrefix(canonical, "gpt-daybreak-"):
 		if v := CodexCatalogInstructionsForSlug(canonical); v != "" {
 			return v
 		}
@@ -248,6 +246,9 @@ func CodexBaseInstructionsForModel(model string) string {
 	case strings.Contains(canonical, "codex"):
 		return DefaultInstructions
 	case strings.HasPrefix(canonical, "gpt-5.6"):
+		if v := CodexCatalogInstructionsForSlug(canonical); v != "" {
+			return v
+		}
 		if v := strings.TrimSpace(instructionsGPT56); v != "" {
 			return instructionsGPT56
 		}

@@ -38,6 +38,12 @@ const (
 	OpenAIAutoResetStatusFailed    = "failed"
 )
 
+const (
+	autoResetQueryFailed         = "RESET_CREDIT_QUERY_FAILED"
+	autoResetDetailsUnavailable  = "RESET_CREDIT_DETAILS_UNAVAILABLE"
+	autoResetSnapshotWriteFailed = "USAGE_SNAPSHOT_WRITE_FAILED"
+)
+
 // OpenAIAutoResetCreditState 是可返回管理端的脱敏运行态。Attempt* 仅保存不可逆
 // 指纹，用于重启后拒绝切换到另一张卡；不会保存卡 ID 或兑换 ID。
 type OpenAIAutoResetCreditState struct {
@@ -292,12 +298,18 @@ func (s *OpenAIQuotaAutoResetService) evaluateAccount(ctx context.Context, accou
 		return err
 	}
 	needsQuery := openAIAutoResetSnapshotStale(account.Extra, now) || assessment.resetReached
+	// Gateway traffic can keep the usage windows fresh without ever checking
+	// reset credits. Retry a failed credit check on its own freshness interval.
+	failedCheck := state.failedCreditCheck()
+	if failedCheck && openAIAutoResetStateStale(state, now) {
+		needsQuery = true
+	}
 	if assessment.pauseReached && !assessment.resetReached {
 		needsQuery = needsQuery || state == nil || state.Status == OpenAIAutoResetStatusChecking || state.Status == OpenAIAutoResetStatusFailed || openAIAutoResetStateStale(state, now)
 	}
 	if !needsQuery {
 		s.considerPostResetCooldown(account, state, now)
-		if !assessment.pauseReached && state != nil && state.TriggerWindow != "" {
+		if !assessment.pauseReached && state != nil && state.TriggerWindow != "" && !failedCheck {
 			state.TriggerWindow = ""
 			state.ErrorCode = ""
 			state.CheckedAt = now.UTC().Format(time.RFC3339)
@@ -324,13 +336,16 @@ func (s *OpenAIQuotaAutoResetService) evaluateAccount(ctx context.Context, accou
 
 	usage, err := s.quota.QueryUsage(ctx, accountID)
 	if err != nil || usage == nil {
-		return s.failState(ctx, accountID, checking, "RESET_CREDIT_QUERY_FAILED", err)
+		return s.failState(ctx, accountID, checking, autoResetQueryFailed, err)
 	}
 	if err := s.persistFreshUsage(ctx, accountID, usage, now); err != nil {
-		return s.failState(ctx, accountID, checking, "USAGE_SNAPSHOT_WRITE_FAILED", err)
+		if infraerrors.Reason(err) == "OPENAI_QUOTA_RESET_CREDITS_REFRESH_FAILED" {
+			return s.failState(ctx, accountID, checking, autoResetDetailsUnavailable, err)
+		}
+		return s.failState(ctx, accountID, checking, autoResetSnapshotWriteFailed, err)
 	}
 	if usage.RateLimitResetCredits == nil {
-		return s.failState(ctx, accountID, checking, "RESET_CREDIT_DETAILS_UNAVAILABLE", nil)
+		return s.failState(ctx, accountID, checking, autoResetDetailsUnavailable, nil)
 	}
 
 	// 查询期间管理员可能关闭开关；消费前重新读取账号，确保尚未发出的任务可取消。
@@ -827,6 +842,18 @@ func openAIAutoResetStateStale(state *OpenAIAutoResetCreditState, now time.Time)
 	}
 	checkedAt, err := time.Parse(time.RFC3339, state.CheckedAt)
 	return err != nil || now.Sub(checkedAt) >= openAIAutoResetSnapshotTTL
+}
+
+func (state *OpenAIAutoResetCreditState) failedCreditCheck() bool {
+	if state == nil || state.Status != OpenAIAutoResetStatusFailed {
+		return false
+	}
+	switch state.ErrorCode {
+	case autoResetQueryFailed, autoResetDetailsUnavailable, autoResetSnapshotWriteFailed:
+		return true
+	default:
+		return false
+	}
 }
 
 func openAIAutoResetRetryCoolingDown(state *OpenAIAutoResetCreditState, now time.Time) bool {

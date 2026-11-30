@@ -490,13 +490,16 @@ describe('OpenAIQuotaResetCell — 重置次数', () => {
 })
 describe('OpenAIQuotaResetCell 自动用卡运行态', () => {
   it.each([
-    ['checking', 'checking'],
-    ['available', 'available'],
-    ['resetting', 'resetting'],
-    ['success', 'success'],
-    ['no_credit', 'noCredit'],
-    ['failed', 'failed'],
-  ] as const)('展示 %s 状态且不需要暴露卡标识', (status, labelKey) => {
+    ['checking', 'checking', undefined],
+    ['available', 'available', undefined],
+    ['resetting', 'resetting', undefined],
+    ['success', 'success', undefined],
+    ['no_credit', 'noCredit', undefined],
+    ['failed', 'failed', 'OPENAI_AUTO_RESET_UNCONFIRMED'],
+    ['failed', 'queryFailed', 'RESET_CREDIT_QUERY_FAILED'],
+    ['failed', 'queryFailed', 'RESET_CREDIT_DETAILS_UNAVAILABLE'],
+    ['failed', 'snapshotWriteFailed', 'USAGE_SNAPSHOT_WRITE_FAILED'],
+  ] as const)('展示 %s 状态为 %s', (status, labelKey, errorCode) => {
     const account = makeAccount({
       extra: {
         auto_reset_credit_enabled: true,
@@ -506,7 +509,7 @@ describe('OpenAIQuotaResetCell 自动用卡运行态', () => {
           trigger_window: '5h',
           available_count: 1,
           checked_at: '2099-07-03T04:05:06Z',
-          error_code: status === 'failed' ? 'RESET_FAILED' : undefined,
+          error_code: errorCode,
         },
       },
     })

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
@@ -146,6 +147,11 @@ func writeOpenAIResponsesErrorAfterKeepalive(c *gin.Context, statusCode int, bod
 	return true
 }
 
+// writeOpenAICompactSSEFailureWithCode preserves structured compact errors.
+func writeOpenAICompactSSEFailureWithCode(c *gin.Context, statusCode int, code, message string) {
+	writeOpenAIResponsesSSEFailure(c, statusCode, gin.H{"code": code, "message": message})
+}
+
 func writeOpenAIResponsesSSEFailure(c *gin.Context, statusCode int, errorBody gin.H) {
 	if c == nil {
 		return
@@ -161,6 +167,11 @@ func writeOpenAIResponsesSSEFailure(c *gin.Context, statusCode int, errorBody gi
 		}
 		errorBody["code"] = code
 	}
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "server_is_overloaded", "slow_down":
+		code = openAICapacityShedRetryableClientCode
+		errorBody["code"] = code
+	}
 	message, _ := errorBody["message"].(string)
 	if message == "" {
 		message = "Upstream request failed with HTTP " + strconv.Itoa(statusCode)
@@ -168,6 +179,12 @@ func writeOpenAIResponsesSSEFailure(c *gin.Context, statusCode int, errorBody gi
 	}
 	MarkResponseCommitted(c)
 	MarkOpsStreamError(c, code, message, statusCode)
+	model := ""
+	if c.Request != nil {
+		ctx := c.Request.Context()
+		model, _ = ctx.Value(ctxkey.Model).(string)
+		model = compositeClientModel(ctx, model)
+	}
 	payload, err := json.Marshal(map[string]any{
 		"type":            "response.failed",
 		"sequence_number": 0,
@@ -177,6 +194,7 @@ func writeOpenAIResponsesSSEFailure(c *gin.Context, statusCode int, errorBody gi
 			// 严格客户端把 created_at 当必填字段，缺失会反序列化失败，
 			// 终止事件就白发了（退化成盲重连）。与 writeResponsesFailedSSE 对齐。
 			"created_at": time.Now().Unix(),
+			"model":      model,
 			"status":     "failed",
 			"output":     []any{},
 			"error":      errorBody,

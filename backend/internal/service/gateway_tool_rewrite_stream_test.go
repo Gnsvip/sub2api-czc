@@ -643,7 +643,7 @@ func TestHandleStreamingResponse_FlushesCarryOnEndPaths(t *testing.T) {
 		body  func(t *testing.T) io.ReadCloser
 	}{
 		{name: "eof-without-stop", body: func(t *testing.T) io.ReadCloser { return io.NopCloser(strings.NewReader(tnHeldStream(t))) }},
-		{name: "error-event", body: func(t *testing.T) io.ReadCloser { // 上游 error 事件不回帧，只返回错误
+		{name: "error-event", frame: "event: error", body: func(t *testing.T) io.ReadCloser {
 			return io.NopCloser(strings.NewReader(tnHeldStream(t) + tnErrorEvent))
 		}},
 		{name: "read-error", frame: "event: error", body: func(t *testing.T) io.ReadCloser {
@@ -684,9 +684,16 @@ func TestHandleCCStreamingFromAnthropic_FlushesCarryOnEndPaths(t *testing.T) {
 			c, rec := tnStaticContext(t)
 			resp := &http.Response{Header: http.Header{}, Body: tc.body(t)}
 			_, err := (&GatewayService{}).handleCCStreamingFromAnthropic(resp, c, "model", "model", nil, time.Now())
-			require.Error(t, err)
+			if tc.name == "error-event" {
+				// The customized bridge commits the upstream error frame itself.
+				require.NoError(t, err)
+				require.True(t, IsResponseCommitted(c))
+			} else {
+				require.Error(t, err)
+			}
 			body := rec.Body.String()
 			require.Equal(t, "use cc_sess", tnClientJoined(body, "choices.0.delta.content"))
+			require.NotContains(t, body, `"finish_reason":"stop"`)
 			if tc.frame != "" {
 				require.Contains(t, body, tc.frame)
 				require.Less(t, strings.Index(body, "cc_sess"), strings.Index(body, tc.frame), "carry 必须先于结束帧补发")
@@ -713,9 +720,16 @@ func TestHandleResponsesStreamingResponse_FlushesCarryOnEndPaths(t *testing.T) {
 			c, rec := tnStaticContext(t)
 			resp := &http.Response{Header: http.Header{}, Body: tc.body(t)}
 			_, err := (&GatewayService{}).handleResponsesStreamingResponse(resp, c, "claude-sonnet-4.5", "claude-sonnet-4.5", nil, time.Now(), apicompat.ResponsesClientToolMapping{})
-			require.Error(t, err)
+			if tc.name == "error-event" {
+				// A committed response.failed must not trigger a second handler error.
+				require.NoError(t, err)
+				require.True(t, IsResponseCommitted(c))
+			} else {
+				require.Error(t, err)
+			}
 			body := rec.Body.String()
 			require.Equal(t, "use cc_sess", tnClientJoined(body, "delta"))
+			require.NotContains(t, body, "response.completed")
 			if tc.frame != "" {
 				require.Contains(t, body, tc.frame)
 				require.Less(t, strings.Index(body, "cc_sess"), strings.Index(body, tc.frame), "carry 必须先于结束帧补发")

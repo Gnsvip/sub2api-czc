@@ -1192,6 +1192,11 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				outputBlocks, data, usagePatch, eventErr := processSSEEvent(pendingEventLines)
 				clear(pendingEventLines)
 				pendingEventLines = pendingEventLines[:0]
+				if eventErr != nil {
+					// An in-band error ends this attempt before EOF. Flush held tool-name
+					// prefixes before forwarding its terminal frame, not after it.
+					flushCarry()
+				}
 
 				// usage 与首 token 时间按原事件算一次，还原器可能把这一事件拆成多个块或整段扣住。
 				if data != "" {

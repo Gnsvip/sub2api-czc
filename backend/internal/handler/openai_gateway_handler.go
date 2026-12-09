@@ -4426,8 +4426,8 @@ func applyFailoverRetryAfter(c *gin.Context, failoverErr *service.UpstreamFailov
 	if strings.TrimSpace(c.Writer.Header().Get("Retry-After")) != "" {
 		return
 	}
-	if failoverErr != nil && failoverErr.IsOpenAICapacityShed() {
-		c.Header("Retry-After", strconv.Itoa(openAICapacityShedClientRetryAfterSeconds))
+	if seconds := failoverErr.CapacityShedClientRetryAfterSeconds(); seconds > 0 {
+		c.Header("Retry-After", strconv.Itoa(seconds))
 	}
 }
 

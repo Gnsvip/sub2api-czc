@@ -197,6 +197,26 @@ func isOpenAIRequestScopedCapacityShed(upstreamMsg string, upstreamBody []byte) 
 
 const openAIRequestScopedRetryMaxDelay = 8 * time.Second
 
+// CapacityShedClientRetryAfterSeconds returns a short retry hint for exhausted
+// transient capacity. Long upstream windows are not useful to a pool client.
+func (e *UpstreamFailoverError) CapacityShedClientRetryAfterSeconds() int {
+	if !e.IsOpenAICapacityShed() {
+		return 0
+	}
+	delay := e.UpstreamRetryAfter
+	if delay <= 0 {
+		delay, _ = parseUpstreamRetryAfterDelay(e.ResponseHeaders, e.ResponseBody)
+	}
+	if delay > openAIRequestScopedRetryMaxDelay {
+		return 0
+	}
+	maxSeconds := int(openAIRequestScopedRetryMaxDelay / time.Second)
+	if delay <= 0 {
+		return maxSeconds
+	}
+	return ceilRetryAfterSeconds(delay, maxSeconds)
+}
+
 func openAICapacityShedAllowsSameAccountRetry(upstreamRetryAfter time.Duration) bool {
 	return upstreamRetryAfter <= 0 || upstreamRetryAfter <= openAIRequestScopedRetryMaxDelay
 }

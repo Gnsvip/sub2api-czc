@@ -182,7 +182,13 @@ func (s *OpenAIGatewayService) doOpenAIHTTPTransport(request *http.Request, prox
 	// Each OAuth API attempt builds a fresh official HTTP client. Scope the
 	// marker to this clone, including explicitly clearing it on other accounts.
 	if business := codexBusinessHTTPAccount(credentialAccount); business || CodexBusinessHTTPFromContext(request.Context()) {
+		original := request
 		request = request.Clone(WithCodexBusinessHTTP(request.Context(), business))
+		defer func() {
+			if request.GetBody == nil {
+				original.GetBody = nil
+			}
+		}()
 	}
 	// Resolve the HTTP lane from the credential owner's profile. Routing and
 	// concurrency still belong to the selected account, including shadows.

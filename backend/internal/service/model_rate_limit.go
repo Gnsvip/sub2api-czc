@@ -115,7 +115,6 @@ var modelRateLimitDiagnosticReasonPrefixes = []string{
 	upstreamModelNotFoundReason,
 	upstreamModelNotFound401Reason,
 	upstreamCodexPlanGatedModelReason,
-	openAICodexSparkRateLimitReason,
 	openAIImageRateLimitReason,
 	openAIImageCapabilityLossReason,
 	openAIImagesBalanceRateLimitReason,

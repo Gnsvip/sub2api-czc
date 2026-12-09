@@ -156,7 +156,7 @@ func (s *OpenAIGatewayService) performOpenAIWSGeneratePrewarm(
 				return nil, err
 			}
 		}
-		if err := s.checkOpenAIWSOutgoingFrameSize(prewarmFrame); err != nil {
+		if err := s.checkOpenAIWSOutgoingFrameSize(account, prewarmFrame); err != nil {
 			return nil, err
 		}
 	}

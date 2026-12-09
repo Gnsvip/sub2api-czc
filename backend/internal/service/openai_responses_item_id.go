@@ -93,10 +93,10 @@ func sanitizeOpenAIResponsesInputItemIDsForAccount(body []byte, account *Account
 	if !input.IsArray() {
 		return body, false, nil
 	}
-	return sanitizeOpenAIResponsesInputItemIDsWithInput(body, input)
+	return sanitizeOpenAIResponsesInputItemIDsWithInput(body, input, codexNative)
 }
 
-func sanitizeOpenAIResponsesInputItemIDsWithInput(body []byte, input gjson.Result) ([]byte, bool, error) {
+func sanitizeOpenAIResponsesInputItemIDsWithInput(body []byte, input gjson.Result, codexNative bool) ([]byte, bool, error) {
 	if !input.IsArray() {
 		return body, false, nil
 	}

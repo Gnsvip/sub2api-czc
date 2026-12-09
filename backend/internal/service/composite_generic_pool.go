@@ -32,7 +32,7 @@ func GenericCompositePoolActive(ctx context.Context) bool {
 // 候选池 immutable，选号 / sticky / 抢槽后复检都必须重新经过本谓词，防止池外账号
 // 经复检路径混入（池塌缩）。
 func genericCompositePoolAllowsAccount(ctx context.Context, account *Account) bool {
-	if account == nil || !genericCompositePoolAccountServable(account) {
+	if account == nil || account.IsCredentialShadow() || !genericCompositePoolAccountServable(account) {
 		return false
 	}
 	// 本次请求被策略 deny 的平台整平台排除（与 OpenAI 族调度门同语义），覆盖

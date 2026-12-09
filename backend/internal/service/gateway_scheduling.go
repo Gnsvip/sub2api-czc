@@ -1182,7 +1182,7 @@ func (s *GatewayService) listSchedulableAccountsForCompositePool(ctx context.Con
 				continue
 			}
 			// 与 sticky / 负载感知路径同一池成员门；legacy 选号循环不逐账号复检池成员资格，在取号时统一过滤。
-			if !s.gatewayCompositePoolAllowsAccount(ctx, &bucket[i]) {
+			if !genericCompositePoolAllowsAccount(ctx, &bucket[i]) {
 				continue
 			}
 			seen[bucket[i].ID] = struct{}{}
@@ -1197,7 +1197,7 @@ func (s *GatewayService) listSchedulableAccountsForCompositePool(ctx context.Con
 // 同源，供其与 composite 池桶（listSchedulableAccountsForCompositePool）复用。
 func (s *GatewayService) listSchedulableAccountsSinglePlatform(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, error) {
 	if s.schedulerSnapshot != nil {
-		accounts, _, err := s.schedulerSnapshot.ListSchedulableAccounts(ctx, groupID, platform, hasForcePlatform)
+		accounts, err := s.schedulerSnapshot.ListSchedulableAccounts(ctx, groupID, platform, hasForcePlatform)
 		if err != nil {
 			return accounts, err
 		}
@@ -1256,32 +1256,9 @@ func (s *GatewayService) isAccountAllowedForPlatform(account *Account, platform 
 // 账号平台门：composite account_pool 激活时改用候选池成员校验（池 immutable，
 // 防止 sticky 命中池外账号导致池塌缩），单平台请求保持
 // isAccountAllowedForPlatform 原语义（含混合调度展开）。
-func (s *GatewayService) gatewayParentAccountLookup(ctx context.Context) func(int64) *Account {
-	return func(id int64) *Account {
-		if s == nil {
-			return nil
-		}
-		if s.schedulerSnapshot != nil {
-			if a, err := s.schedulerSnapshot.GetAccount(ctx, id); err == nil && a != nil {
-				return a
-			}
-		}
-		if s.accountRepo == nil {
-			return nil
-		}
-		a, _ := s.accountRepo.GetByID(ctx, id)
-		return a
-	}
-}
-
-func (s *GatewayService) gatewayCompositePoolAllowsAccount(ctx context.Context, account *Account) bool {
-	return genericCompositePoolAllowsAccount(ctx, account) &&
-		parentHealthyForShadow(account, s.gatewayParentAccountLookup(ctx))
-}
-
 func (s *GatewayService) gatewaySchedulingPlatformMatchesAccount(ctx context.Context, account *Account, platform string, useMixed bool) bool {
 	if GenericCompositePoolActive(ctx) {
-		return s.gatewayCompositePoolAllowsAccount(ctx, account)
+		return genericCompositePoolAllowsAccount(ctx, account)
 	}
 	return s.isAccountAllowedForPlatform(account, platform, useMixed)
 }

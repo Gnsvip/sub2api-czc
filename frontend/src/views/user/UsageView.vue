@@ -341,7 +341,6 @@ const applyErrorFilters = () => {
 let abortController: AbortController | null = null
 let chartReqSeq = 0
 let statsReqSeq = 0
-let errorReqSeq = 0
 let modelStatsReqSeq = 0
 
 const getGranularityForRange = (start: string, end: string): 'day' | 'hour' => {
@@ -904,8 +903,6 @@ const resetErrorRows = () => {
   if (activeTab.value === 'errors') {
     void loadErrors()
   } else {
-    ++errorReqSeq
-    errorLoading.value = false
     errorRows.value = []
     errorTotal.value = 0
   }
@@ -931,8 +928,8 @@ const loadErrors = async () => {
     errorTotal.value = resp.total
   } catch (error) {
     if (version !== errorRequestVersion) return
-      errorRows.value = []
-      errorTotal.value = 0
+    errorRows.value = []
+    errorTotal.value = 0
     console.error('[UsageView] loadErrors failed:', error)
     appStore.showError(t('usage.errors.failedToLoad'))
   } finally {

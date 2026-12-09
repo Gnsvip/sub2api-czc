@@ -538,7 +538,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	if preflightSize {
 		frame, frameErr := s.marshalOpenAIWSOutgoingFrame(bodyRaw, payload, account)
 		if frameErr == nil {
-			frameErr = s.checkOpenAIWSOutgoingFrameSize(frame)
+			frameErr = s.checkOpenAIWSOutgoingFrameSize(account, frame)
 		}
 		if frameErr != nil {
 			cleanExit = true // No request was written; keep the healthy leased socket.
@@ -628,7 +628,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 				return nil, err
 			}
 		}
-		if err := s.checkOpenAIWSOutgoingFrameSize(frameBytes); err != nil {
+		if err := s.checkOpenAIWSOutgoingFrameSize(account, frameBytes); err != nil {
 			cleanExit = true
 			return nil, err
 		}

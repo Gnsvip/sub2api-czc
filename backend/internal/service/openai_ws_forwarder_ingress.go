@@ -369,8 +369,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				nil,
 			)
 		}
-		frameTurnMetadata := gjson.GetBytes(normalized, "client_metadata."+gjsonEscapeKey(openAIWSTurnMetadataHeader))
-		frameTurnMetadata := strings.TrimSpace(gjson.GetBytes(normalized, "client_metadata."+openAIWSTurnMetadataHeader).String())
+		turnMetadataField := gjson.GetBytes(normalized, "client_metadata."+gjsonEscapeKey(openAIWSTurnMetadataHeader))
+		frameTurnMetadata := strings.TrimSpace(turnMetadataField.String())
 		frameWindowID := strings.TrimSpace(gjson.GetBytes(normalized, "client_metadata.x-codex-window-id").String())
 		if frameTurnMetadata != "" {
 			activeTurnMetadata = frameTurnMetadata
@@ -382,7 +382,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if activeTurnMetadata != "" && strings.TrimSpace(gjson.Get(activeTurnMetadata, "window_id").String()) != frameWindowID {
 				activeTurnMetadata = ""
 			}
-		} else if activeTurnMetadata != "" && !frameTurnMetadata.Exists() {
+		} else if activeTurnMetadata != "" && !turnMetadataField.Exists() {
 			// The Upgrade may describe prewarm. A later frame owns its turn
 			// metadata, including an explicitly empty value.
 			next, setErr := applyPayloadMutation(normalized, "client_metadata."+openAIWSTurnMetadataHeader, activeTurnMetadata)

@@ -495,7 +495,6 @@ func hasOpenAIContentSessionUserAnchor(body []byte) bool {
 	}
 	root := openAIContentSessionSeedRoot(body)
 
-	root := parseRawJSONView(body)
 	if messages := root.Get("messages"); messages.Exists() && messages.IsArray() {
 		anchored := false
 		messages.ForEach(func(_, message gjson.Result) bool {
@@ -588,7 +587,6 @@ func deriveOpenAIStablePrefixSessionSeed(body []byte) string {
 		hasStablePrefix = true
 	}
 
-	root := parseRawJSONView(body)
 	if tools := root.Get("tools"); tools.Exists() && tools.IsArray() {
 		appendJSON("tools", tools)
 	}

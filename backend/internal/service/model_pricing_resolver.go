@@ -261,25 +261,24 @@ func (r *ModelPricingResolver) lookupChannelPricingNormalized(ctx context.Contex
 	if r.channelService == nil {
 		return nil
 	}
-	if pricing := r.channelService.GetChannelModelPricing(ctx, groupID, model); pricing != nil {
+	lookup := func(name string) *ChannelModelPricing {
+		pricing := r.channelService.GetChannelModelPricing(ctx, groupID, name)
 		if channelPricingCustomizesRates(pricing) {
 			return pricing
 		}
+		return nil
 	}
-	// 第二级：OpenAI/Codex 归一重试（issue #5256，行为不变）。
+	if pricing := lookup(model); pricing != nil {
+		return pricing
+	}
 	normalized := normalizeKnownOpenAICodexModel(model)
 	if normalized != "" && !strings.EqualFold(normalized, strings.TrimSpace(model)) {
-		if pricing := r.channelService.GetChannelModelPricing(ctx, groupID, normalized); pricing != nil {
+		if pricing := lookup(normalized); pricing != nil {
 			return pricing
 		}
 	}
-	// 第三级：剥 ":tag" 重试（剥后名必与字面名不同，无需再去重）。
 	if stripped, ok := normalizePricingModelNameForLookup(model); ok {
-		return r.channelService.GetChannelModelPricing(ctx, groupID, stripped)
-	}
-	pricing := nil
-	if pricing != nil && channelPricingCustomizesRates(pricing) {
-		return pricing
+		return lookup(stripped)
 	}
 	return nil
 }

@@ -26,7 +26,7 @@ const concretePlatforms = [
   'command_code',
   'cline',
   'gemini',
-  'antigravity'
+  'antigravity', 'ollama_cloud'
 ]
 
 describe('platform option catalogs', () => {
@@ -59,11 +59,11 @@ describe('platform catalog with a newly registered platform', () => {
     expect(listPlatformIds()).toEqual(concretePlatforms)
     expect(compositePrecedencePlatformIds()).toEqual([
       'anthropic', 'openai', 'grok',
-      'kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go', 'command_code', 'cline', 'gemini', 'antigravity'
+      'kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go', 'command_code', 'cline', 'gemini', 'antigravity', 'ollama_cloud'
     ])
     expect(CONCRETE_PLATFORM_OPTIONS.map((option) => option.label)).toEqual([
       'Anthropic', 'OpenAI', 'Grok',
-      'Kimi', 'Zhipu GLM', 'DeepSeek', 'MiniMax', 'OpenCode', 'Command Code', 'Cline', 'Gemini', 'Antigravity'
+      'Kimi', 'Zhipu GLM', 'DeepSeek', 'MiniMax', 'OpenCode', 'Command Code', 'Cline', 'Gemini', 'Antigravity', 'Ollama Cloud'
     ])
     expect(platformLabel('zhipu')).toBe('Zhipu GLM')
     expect(platformLabel('composite')).toBe('Composite')

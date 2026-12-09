@@ -496,7 +496,7 @@ func applyOpenAIReasoningEffortPolicyForGLMFromContext(ctx context.Context, body
 	if maxRank, hasMax := reasoningEffortRank(maxEffort); hasMax {
 		legalCeiling := ""
 		for _, effort := range []string{"low", "high", "max"} {
-			if effort == "low" && !isGLM53Model(model) {
+			if effort == "low" && !isGLMThreeTierForcedThinkingModel(model) {
 				continue
 			}
 			if rank, _ := reasoningEffortRank(effort); rank <= maxRank {

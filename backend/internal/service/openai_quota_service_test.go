@@ -111,6 +111,10 @@ func TestResetCreditUsesAccountCredentials(t *testing.T) {
 	tokenProvider := NewOpenAITokenProvider(repo, tokenCache, nil)
 	var body map[string]string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/backend-api/wham/rate-limit-reset-credits" {
+			http.NotFound(w, r)
+			return
+		}
 		require.Equal(t, http.MethodPost, r.Method)
 		require.Equal(t, "/backend-api/wham/rate-limit-reset-credits/consume", r.URL.Path)
 		require.Equal(t, "account-reset", r.Header.Get("chatgpt-account-id"))
@@ -184,6 +188,10 @@ func TestResetCreditAgentIdentityUsesAssertionAndRecoversInvalidTaskOnce(t *test
 			_, _ = w.Write([]byte(`{"task_id":"task-reset-new"}`))
 			return
 		}
+		if r.URL.Path == "/backend-api/wham/rate-limit-reset-credits" {
+			http.NotFound(w, r) // no credit details: the reset stays untargeted
+			return
+		}
 		resetCalls++
 		assertions = append(assertions, r.Header.Get("authorization"))
 		require.Equal(t, "account-reset-recovery", r.Header.Get("chatgpt-account-id"))
@@ -243,6 +251,10 @@ func TestResetCreditAgentIdentityReusesConcurrentlyRecoveredTask(t *testing.T) {
 		if strings.Contains(r.URL.Path, "/task/register") {
 			registerCalls++
 			_, _ = w.Write([]byte(`{"task_id":"task-reset-unexpected"}`))
+			return
+		}
+		if r.URL.Path == "/backend-api/wham/rate-limit-reset-credits" {
+			http.NotFound(w, r) // no credit details: the reset stays untargeted
 			return
 		}
 		resetCalls++

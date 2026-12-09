@@ -180,7 +180,7 @@ func TestAnthropicCompatNonFailoverErrorAppliesPassthroughRule(t *testing.T) {
 			}}
 			svc := &GatewayService{
 				cfg: &config.Config{}, httpUpstream: upstream,
-				rateLimitService: NewRateLimitService(&rateLimitAccountRepoStub{}, nil, &config.Config{}, nil, nil),
+				rateLimitService: NewRateLimitService(&rateLimitAccountRepoStub{}, nil, &config.Config{}, nil),
 			}
 			rec := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(rec)

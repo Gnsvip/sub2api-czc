@@ -95,7 +95,7 @@ func TestApplyUsageBillingSetsBalanceNotifyDeductionKey(t *testing.T) {
 		SimpleModeKeyRateLimitOnly: true,
 	}
 
-	_, err := applyUsageBilling(context.Background(), "req-42", nil, p, &billingDeps{deferredService: &DeferredService{}}, repo)
+	_, err := applyUsageBilling(context.Background(), "req-42", nil, p, &billingDeps{deferredService: &DeferredService{}}, repo, nil)
 	require.NoError(t, err)
 	require.Equal(t, "13:req-42", p.DeductionKey)
 }

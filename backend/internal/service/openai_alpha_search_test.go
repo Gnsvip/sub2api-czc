@@ -262,7 +262,7 @@ func TestForwardAlphaSearchAPIKeyMapsModelAndFailsOverOnBadRequest(t *testing.T)
 	cfg := &config.Config{}
 	service := &OpenAIGatewayService{
 		cfg: cfg, httpUpstream: upstream, accountRepo: repo,
-		rateLimitService: NewRateLimitService(repo, nil, cfg, nil, nil),
+		rateLimitService: NewRateLimitService(repo, nil, cfg, nil),
 	}
 	account := &Account{
 		ID:       7,
@@ -777,7 +777,7 @@ func newAlphaSearchAPIKeyBadRequestFixture(t *testing.T, upstreamBody string) (*
 	cfg := &config.Config{}
 	svc := &OpenAIGatewayService{
 		cfg: cfg, httpUpstream: upstream, accountRepo: repo,
-		rateLimitService: NewRateLimitService(repo, nil, cfg, nil, nil),
+		rateLimitService: NewRateLimitService(repo, nil, cfg, nil),
 	}
 	account := &Account{
 		ID:       7,

@@ -237,7 +237,7 @@ func TestRateLimitService_ApplyAccountSchedulingThreshold_OllamaCloudLegacySetsT
 	settingsRepo.data[SettingKeyAccountSchedulingThresholds] = `{"ollama_cloud":80}`
 
 	accountRepo := &rateLimitAccountRepoStub{}
-	rl := NewRateLimitService(accountRepo, nil, &config.Config{}, nil, nil)
+	rl := NewRateLimitService(accountRepo, nil, &config.Config{}, nil)
 	rl.SetSettingService(NewSettingService(settingsRepo, &config.Config{}))
 
 	until := time.Now().UTC().Add(2 * time.Hour)
@@ -280,7 +280,7 @@ func TestRateLimitService_ApplyAccountSchedulingThreshold_OllamaCloudCreditsDoes
 	settingsRepo.data[SettingKeyAccountSchedulingThresholds] = `{"ollama_cloud":80}`
 
 	accountRepo := &rateLimitAccountRepoStub{}
-	rl := NewRateLimitService(accountRepo, nil, &config.Config{}, nil, nil)
+	rl := NewRateLimitService(accountRepo, nil, &config.Config{}, nil)
 	rl.SetSettingService(NewSettingService(settingsRepo, &config.Config{}))
 
 	until := time.Now().UTC().Add(2 * time.Hour)

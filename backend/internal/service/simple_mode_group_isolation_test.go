@@ -56,7 +56,7 @@ func TestSimpleModeGroupIsolationSnapshot(t *testing.T) {
 	bucket := svc.bucketFor(&groupB, PlatformOpenAI, SchedulerModeSingle)
 	require.Equal(t, groupB, bucket.GroupID)
 	require.ElementsMatch(t, []int64{groupA, groupB}, svc.normalizeGroupIDs([]int64{groupA, groupB}))
-	_, _, err := svc.ListSchedulableAccounts(context.Background(), &groupB, PlatformOpenAI, false)
+	_, err := svc.ListSchedulableAccounts(context.Background(), &groupB, PlatformOpenAI, false)
 	require.NoError(t, err)
 	require.Equal(t, 1, repo.callCount(batchAccountQueryKey{groupID: groupB, platform: PlatformOpenAI}))
 
@@ -70,7 +70,7 @@ func TestSimpleModeGroupIsolationSnapshot(t *testing.T) {
 		group *int64
 		id    int64
 	}{{&groupB, 2}, {nil, 3}} {
-		got, _, err := svc.ListSchedulableAccounts(context.Background(), tt.group, PlatformOpenAI, false)
+		got, err := svc.ListSchedulableAccounts(context.Background(), tt.group, PlatformOpenAI, false)
 		require.NoError(t, err)
 		require.Len(t, got, 1)
 		require.Equal(t, tt.id, got[0].ID)

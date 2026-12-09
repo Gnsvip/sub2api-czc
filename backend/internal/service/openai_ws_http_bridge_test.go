@@ -125,7 +125,7 @@ func TestProxyOpenAIWSHTTPBridgeTurnReplaysAssistantAndEncryptedReasoning(t *tes
 	result, err := svc.proxyOpenAIWSHTTPBridgeTurn(
 		context.Background(), c, account, "fixture-token", payload, len(payload),
 		"gpt-5.4", "", "", "", "", 1,
-		func([]byte) error { return nil },
+		nil, func([]byte) error { return nil },
 	)
 	require.NoError(t, err)
 	require.NotNil(t, result)

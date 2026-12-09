@@ -1952,11 +1952,11 @@ func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, 
 		return
 	}
 	if failoverErr.Reason == service.ExcelBPSRateLimitedReason {
-		applyFailoverRetryAfter(c, failoverErr)
+		applyFailoverRetryAfter(c, failoverErr, h.cfg)
 		h.handleStreamingAwareErrorWithCode(c, failoverErr.ClientStatusCode, "rate_limit_error", string(failoverErr.Reason), failoverErr.ClientMessage, streamStarted, false)
 		return
 	}
-	applyFailoverRetryAfter(c, failoverErr)
+	applyFailoverRetryAfter(c, failoverErr, h.cfg)
 	if failoverErr != nil && failoverErr.IsOpenAIRequestBodyTooLarge() {
 		service.SetOpsUpstreamError(c, http.StatusRequestEntityTooLarge, service.OpenAIRequestBodyTooLargeClientMessage, "")
 		h.anthropicStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error",
@@ -4303,11 +4303,11 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		return
 	}
 	if failoverErr.Reason == service.ExcelBPSRateLimitedReason {
-		applyFailoverRetryAfter(c, failoverErr)
+		applyFailoverRetryAfter(c, failoverErr, h.cfg)
 		h.handleStreamingAwareErrorWithCode(c, failoverErr.ClientStatusCode, "rate_limit_error", string(failoverErr.Reason), failoverErr.ClientMessage, streamStarted, false)
 		return
 	}
-	applyFailoverRetryAfter(c, failoverErr)
+	applyFailoverRetryAfter(c, failoverErr, h.cfg)
 	if failoverErr.IsCredentialFailure() {
 		status, message := credentialFailoverClientResponse(failoverErr)
 		h.handleStreamingAwareError(c, status, "upstream_error", message, streamStarted)
@@ -4418,13 +4418,11 @@ func credentialFailoverClientResponse(failoverErr *service.UpstreamFailoverError
 	return http.StatusServiceUnavailable, service.GrokCredentialUnavailableClientMessage
 }
 
-func applyFailoverRetryAfter(c *gin.Context, failoverErr *service.UpstreamFailoverError) {
+func applyFailoverRetryAfter(c *gin.Context, failoverErr *service.UpstreamFailoverError, cfg *config.Config) {
 	if c == nil {
 		return
 	}
-	if failoverErr != nil {
-		copyFailoverRetryAfter(c, failoverErr.ResponseHeaders)
-	}
+	applyRateLimitRetryAfter(c, failoverErr, cfg)
 	if strings.TrimSpace(c.Writer.Header().Get("Retry-After")) != "" {
 		return
 	}

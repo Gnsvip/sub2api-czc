@@ -610,7 +610,7 @@ func TestRateLimitService_HandleUpstreamModelNotFound_PoolMode401FailsOverWithou
 
 func TestOpenAIAccountUpstreamError_PoolModeModelNotFoundStillFailsOver(t *testing.T) {
 	repo := &oauth429RateLimitRepo{}
-	rateLimits := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	rateLimits := NewRateLimitService(repo, nil, &config.Config{}, nil)
 	svc := &OpenAIGatewayService{rateLimitService: rateLimits}
 	rateLimits.SetAccountRuntimeBlocker(svc)
 	account := &Account{

@@ -141,7 +141,7 @@ describe('AccountUsageCell', () => {
   ])('labels Antigravity usage error %s (reauth %s)', async (errorCode, needsReauth, label) => {
     getUsage.mockResolvedValue({ error_code: errorCode, error: 'quota unavailable', needs_reauth: needsReauth })
     const wrapper = mount(AccountUsageCell, {
-      props: { account: makeAccount({ id: 6403 }) },
+      props: { account: makeAccount({ id: 6403, platform: 'antigravity' }) },
       global: { stubs: { AccountQuotaInfo: true } }
     })
     await flushPromises()

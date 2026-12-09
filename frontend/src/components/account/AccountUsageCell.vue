@@ -896,7 +896,7 @@ let visibilityObserver: IntersectionObserver | null = null
 
 // Shared with the list's batch-stat selection so hidden branches never fetch
 // today's metrics solely because the usage column is visible.
-const showUsageWindows = computed(() => props.account.platform === 'gemini' || !accountUsageShowsTodayStats(props.account))
+const showUsageWindows = computed(() => props.account.platform === 'gemini' || (props.account.platform !== 'ollama_cloud' && !accountUsageShowsTodayStats(props.account)))
 
 const shouldFetchUsage = computed(() => {
   if (props.account.platform === 'anthropic') {

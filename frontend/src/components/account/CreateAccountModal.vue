@@ -5192,7 +5192,7 @@ function buildAntigravityExtra(): Record<string, unknown> | undefined {
   const extra: Record<string, unknown> = {}
   if (mixedScheduling.value) extra.mixed_scheduling = true
   if (allowOverages.value) extra.allow_overages = true
-  return Object.keys(extra).length > 0 ? extra : undefined
+  return withUpstreamRequestIdHeader(Object.keys(extra).length > 0 ? extra : undefined)
 }
 
 const buildOpenAICompactModelMapping = () =>

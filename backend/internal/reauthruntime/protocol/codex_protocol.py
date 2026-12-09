@@ -35,35 +35,41 @@ ERRORS = {'oauth_cloudflare_challenge': 'security_check',
     'add_phone_requires_sms_client': 'additional_verification', 'phone_required': 'additional_verification'}
 
 
-def choose_workspace(data, expected='', preferred=''):
-    """Never infer personal fallback from position or an arbitrary team name."""
-    choices = data.get('workspaces') if isinstance(data, dict) else None
-    if not isinstance(choices, list) or not choices:
+PREMIUM = 'self_serve_business_prolite'
+KNOWN_PLANS = PERSONAL | ORGANIZATION | {'prolite', 'promax'}
+
+
+def workspace_choices(data):
+    rows = data.get('workspaces') if isinstance(data, dict) else None
+    if not isinstance(rows, list) or not 0 < len(rows) <= 100:
         raise AuthStop('workspace_unavailable')
-    choices = [item for item in choices if isinstance(item, dict) and isinstance(item.get('id'), str) and item['id']]
-    if not choices or len({item['id'] for item in choices}) != len(choices):
-        raise AuthStop('workspace_unavailable')
-    personal = [item for item in choices if item.get('kind') == 'personal']
-    organizations = [item for item in choices if item.get('kind') in ('organization', 'team', 'business')]
-    selected = next((item for item in choices if item['id'] == (expected or preferred)), None)
-    fallback = False
-    if expected and selected is None:
-        if len(personal) != 1:
+    choices = {}
+    for row in rows:
+        wid = row.get('id') if isinstance(row, dict) else None
+        if not isinstance(wid, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,128}', wid) or wid in choices:
             raise AuthStop('workspace_unavailable')
-        selected, fallback = personal[0], True
-    elif preferred and not expected and selected is None:
-        raise AuthStop('workspace_unavailable')
-    elif not expected and not preferred:
-        if len(personal) + len(organizations) != len(choices):
+        plan = row.get('plan_type') or row.get('chatgpt_plan_type')
+        choices[wid] = plan if isinstance(plan, str) and plan in KNOWN_PLANS else 'unknown'
+    return choices
+
+
+def choose_workspace(data, expected='', preferred=''):
+    choices = workspace_choices(data)
+    if expected or preferred:
+        selected = expected or preferred
+        if selected not in choices:
+            raise AuthStop('workspace_unavailable')
+        reason = 'original' if expected else 'specified'
+    else:
+        matches = [wid for wid, plan in choices.items() if plan == PREMIUM]
+        if len(matches) > 1:
             raise AuthStop('workspace_selection_required')
-        if len(organizations) > 1 or (not organizations and len(personal) != 1):
-            raise AuthStop('workspace_selection_required')
-        selected = organizations[0] if organizations else personal[0]
-    if selected is None:
-        raise AuthStop('workspace_unavailable')
-    return {'workspace': selected['id'], 'personal': selected in personal,
-            'organization': selected in organizations, 'personalOnly': selected in personal and len(choices) == 1,
-            'fallbackFrom': expected if fallback else ''}
+        if 'unknown' in choices.values():
+            raise AuthStop('workspace_plan_pending')
+        if not matches:
+            raise AuthStop('workspace_premium_unavailable')
+        selected, reason = matches[0], 'unique_premium'
+    return {'workspace': selected, 'plan': choices[selected], 'reason': reason}
 
 
 class WorkspaceOAuthClient(OAuthClient):
@@ -72,8 +78,36 @@ class WorkspaceOAuthClient(OAuthClient):
         self.claim, self.selection = claim, None
 
     def _extract_workspace_id_from_session(self):
-        self.selection = choose_workspace(self._decode_oauth_session_cookie(),
-            self.claim.get('expected_workspace', ''), self.claim.get('preferred_workspace_id', ''))
+        data = self._decode_oauth_session_cookie()
+        choices = workspace_choices(data)
+        if 'unknown' in choices.values():
+            # Use only a session for the email that completed sign-in. Never send
+            # a web token to a URL obtained from the response or follow redirects.
+            try:
+                session = self.session.get('https://chatgpt.com/api/auth/session', timeout=8, allow_redirects=False)
+                if session.status_code == 200:
+                    session = session.json()
+                    email = session.get('user', {}).get('email', '')
+                    bearer = session.get('accessToken')
+                    if isinstance(bearer, str) and bearer and email.casefold() == self.claim['login_email'].casefold():
+                        response = self.session.get('https://chatgpt.com/backend-api/accounts/check/v4-2023-04-27',
+                            headers={'Authorization': 'Bearer ' + bearer}, timeout=8, allow_redirects=False)
+                        if response.status_code == 200:
+                            accounts = response.json().get('accounts', {})
+                            for key, entry in accounts.items():
+                                account = entry.get('account', {})
+                                wid = account.get('account_id') or key
+                                plan = account.get('plan_type') or entry.get('entitlement', {}).get('subscription_plan')
+                                if wid in choices and isinstance(plan, str) and plan in KNOWN_PLANS:
+                                    choices[wid] = plan
+            except (AttributeError, TypeError, ValueError, OSError, RuntimeError):
+                pass  # Unavailable or unrecognized metadata stays unknown.
+        choices_data = {'workspaces': [{'id': wid, 'plan_type': plan} for wid, plan in choices.items()]}
+        try:
+            self.selection = choose_workspace(choices_data, self.claim.get('expected_workspace', ''),
+                self.claim.get('preferred_workspace_id', ''))
+        finally:
+            self.report_choices(choices_data['workspaces'], self.selection)
         return self.selection['workspace']
 
     def _extract_workspace_id_from_html(self, _html):
@@ -103,7 +137,7 @@ def decode_token(raw):
         raise AuthStop('identity_mismatch') from None
 
 
-def credentials_from_tokens(tokens, claim, selection=None):
+def credentials_from_tokens(tokens, claim, selection=None, report_final=None):
     if not isinstance(tokens, dict) or not isinstance(tokens.get('refresh_token'), str) or not tokens['refresh_token']:
         raise AuthStop('identity_mismatch')
     access, identity = decode_token(tokens.get('access_token')), decode_token(tokens.get('id_token'))
@@ -116,29 +150,35 @@ def credentials_from_tokens(tokens, claim, selection=None):
     audience = identity.get('aud')
     audience = [audience] if isinstance(audience, str) else audience if isinstance(audience, list) else []
     expected, preferred = claim.get('expected_workspace'), claim.get('preferred_workspace_id')
-    fallback = (bool(expected) and selection.get('fallbackFrom') == expected
-        and selection.get('workspace') == workspace and workspace != expected
-        and a.get('chatgpt_plan_type') in PERSONAL and i.get('chatgpt_plan_type') in PERSONAL)
+    access_plan, id_plan = a.get('chatgpt_plan_type'), i.get('chatgpt_plan_type')
+    if (report_final and email == str(claim.get('login_email', '')).lower()
+            and isinstance(workspace, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,128}', workspace)):
+        observed = access_plan or id_plan
+        if not isinstance(observed, str) or observed not in KNOWN_PLANS or (access_plan and id_plan and access_plan != id_plan):
+            observed = 'unknown'
+        report_final(workspace, observed)
+    if access_plan and id_plan and access_plan != id_plan:
+        raise AuthStop('identity_mismatch')
+    plan = access_plan or id_plan
     if ((access.get('client_id') or access.get('azp')) != OAUTH_CLIENT_ID or OAUTH_CLIENT_ID not in audience
             or not workspace or not user or email != str(claim.get('login_email', '')).lower()
             or (access.get('email') and str(access['email']).lower() != email)
             or (i.get('chatgpt_account_id') and i['chatgpt_account_id'] != workspace)
             or ((i.get('chatgpt_user_id') or i.get('user_id')) and (i.get('chatgpt_user_id') or i.get('user_id')) != user)
-            or (expected and expected != workspace and not fallback)
-            or (selection.get('fallbackFrom') and not fallback)
+            or (expected and expected != workspace)
             or (selection.get('workspace') and selection['workspace'] != workspace)
             or (not expected and preferred and preferred != workspace)
-            or (selection.get('organization') and (a.get('chatgpt_plan_type') not in ORGANIZATION or i.get('chatgpt_plan_type') not in ORGANIZATION))
-            or (selection.get('personal') and (a.get('chatgpt_plan_type') not in PERSONAL or i.get('chatgpt_plan_type') not in PERSONAL))):
+            or (selection.get('plan') not in (None, 'unknown', plan) and plan)):
         raise AuthStop('identity_mismatch')
+    if not plan or plan not in KNOWN_PLANS:
+        raise AuthStop('workspace_plan_pending')
+    if not expected and not preferred and (selection.get('reason') != 'unique_premium' or plan != PREMIUM):
+        raise AuthStop('workspace_selection_required')
+    if not expected and claim.get("workspace_mode") != "reselect" and plan == 'free':
+        raise AuthStop('workspace_premium_unavailable')
     credentials = {key: tokens[key] for key in ('access_token', 'refresh_token', 'id_token')}
     credentials.update(client_id=OAUTH_CLIENT_ID, email=identity['email'], chatgpt_account_id=workspace,
-        chatgpt_user_id=user, expires_at=access['exp'], plan_type=a.get('chatgpt_plan_type', ''))
-    if fallback:
-        credentials['codex_workspace_fallback_from'] = expected
-        credentials['codex_personal_workspace_only'] = selection.get('personalOnly') is True
-    elif not expected and selection.get('personalOnly'):
-        credentials['codex_personal_workspace_only'] = True
+        chatgpt_user_id=user, expires_at=access['exp'], plan_type=plan)
     return credentials
 
 
@@ -245,6 +285,8 @@ def authorize(claim, progress):
         oauth = WorkspaceOAuthClient({'oauth_phone_strategy': 'sms', 'sub2api_oauth_max_hops': 20,
             'sub2api_oauth_impersonates': 'chrome133a', 'sub2api_redirect_uri': OAUTH_REDIRECT_URI},
             claim=claim, proxy=claim.get('proxy_url', ''), verbose=False)
+        oauth.report_choices = lambda choices, selection: progress.emit('workspaces', choices=choices,
+            selected=(selection or {}).get('workspace', ''), reason=(selection or {}).get('reason', ''))
         oauth.session.close()
         oauth.session = chat.session
         chat.session.observer = progress.observe
@@ -262,7 +304,12 @@ def authorize(claim, progress):
         if not result.get('callback_url_validated') or not result.get('code') or result.get('state') != state:
             raise AuthStop('identity_mismatch')
         tokens = oauth._exchange_code_for_tokens(result['code'], verifier, chat.ua, chat.impersonate)
-        return credentials_from_tokens(tokens, claim, oauth.selection)
+        # Direct OAuth callbacks may omit the workspace picker page. Resolve
+        # the candidate set before accepting a first grant or a correction.
+        if not oauth.selection and not claim.get('expected_workspace'):
+            oauth._extract_workspace_id_from_session()
+        return credentials_from_tokens(tokens, claim, oauth.selection,
+            lambda wid, plan: progress.emit('workspace_result', final=wid, plan=plan))
     finally:
         if chat is not None:
             chat.session.close()

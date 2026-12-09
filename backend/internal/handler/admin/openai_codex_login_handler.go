@@ -68,7 +68,21 @@ func (h *OpenAIOAuthHandler) QueueCodexLogin(c *gin.Context) {
 	if !ok {
 		return
 	}
-	task, err := h.openaiOAuthService.QueueCodexLogin(c.Request.Context(), id)
+	var target []string
+	if c.Request.Body != nil && c.Request.ContentLength != 0 {
+		var input struct {
+			Workspace string `json:"reselect_workspace_id"`
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1024)
+		if c.ShouldBindJSON(&input) != nil {
+			response.BadRequest(c, "工作空间选择格式错误")
+			return
+		}
+		if input.Workspace != "" {
+			target = []string{input.Workspace}
+		}
+	}
+	task, err := h.openaiOAuthService.QueueCodexLogin(c.Request.Context(), id, target...)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

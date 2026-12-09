@@ -1,3 +1,10 @@
+import type { AdminUsageLog } from '@/types'
+
+export function accountBilled(row?: Partial<Pick<AdminUsageLog, 'account_stats_cost' | 'free_fast_cost' | 'total_cost' | 'account_rate_multiplier'>> | null): number {
+  const base = row?.account_stats_cost ?? row?.free_fast_cost?.total_cost ?? row?.total_cost ?? 0
+  return base * (row?.account_rate_multiplier ?? 1)
+}
+
 export const TOKENS_PER_MILLION = 1_000_000
 
 interface TokenPriceFormatOptions {

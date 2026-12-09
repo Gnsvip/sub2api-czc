@@ -7,9 +7,9 @@
       <span class="input-hint">填写 TOTP 密钥，不是 6 位验证码；账号名称留空时使用邮箱。</span>
     </label>
     <details class="text-sm">
-      <summary class="cursor-pointer text-gray-500">工作区：优先 Business</summary>
-      <label class="mt-2 block"><span class="input-label">指定工作区 ID（选填）</span><input v-model="preferredWorkspaceID" class="input" maxlength="128" autocomplete="off" :disabled="submitting" data-testid="codex-preferred-workspace" placeholder="多个 Business 工作区时填写" /></label>
-      <p class="input-hint">留空优先 Business；只有个人工作区时会提示。此设置用于本次添加的账号。</p>
+      <summary class="cursor-pointer text-gray-500">首次授权工作空间</summary>
+      <label class="mt-2 block"><span class="input-label">指定工作区 ID（选填）</span><input v-model="preferredWorkspaceID" class="input" maxlength="128" autocomplete="off" :disabled="submitting" data-testid="codex-preferred-workspace" placeholder="首次留空优先唯一的 Business Premium" /></label>
+      <p class="input-hint">留空时自动选择唯一的 Business Premium。多个符合条件的空间需要分别选择。</p>
     </details>
     <label class="flex items-center gap-2 text-sm">
       <input v-model="autoRecover" type="checkbox" :disabled="submitting" /> 掉授权后自动恢复
@@ -27,12 +27,15 @@
           <span :class="result.task?.status === 'succeeded' ? 'text-green-600' : result.error_code || result.task?.status === 'failed' ? 'text-red-600' : 'text-gray-500'">{{ result.error_code ? '未启动' : codexLoginTaskLabel(result.task) }}</span>
         </div>
         <p v-if="result.error_code || result.task?.error_code" class="text-xs text-red-600">{{ codexLoginError(result.error_code || result.task?.error_code) }}</p>
+        <CodexLoginSettings v-if="result.account_id && result.task?.status === 'failed' && result.task.workspace_review?.choices?.length"
+          :account-id="result.account_id" @authorized="onChoiceAuthorized(result)" />
       </li>
     </ul>
   </section>
 </template>
 
 <script setup lang="ts">
+import CodexLoginSettings from './CodexLoginSettings.vue'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { createCodexLoginAccounts, getCodexLoginStatus, codexLoginTaskLabel, codexLoginError, type CodexLoginCreateOptions, type CodexLoginResult, type CodexLoginStatus } from '@/api/admin/codexLogin'
 
@@ -49,6 +52,16 @@ const runtime = ref<CodexLoginStatus['runtime']>()
 let timer: ReturnType<typeof setTimeout> | undefined
 let disposed = false
 let generation = 0
+
+async function onChoiceAuthorized(result: CodexLoginResult) {
+  if (!result.account_id) return
+  emit('created')
+  try {
+    result.task = (await getCodexLoginStatus(result.account_id)).task
+  } catch {
+    error.value = '授权已成功，暂时无法刷新任务状态。'
+  }
+}
 
 async function poll() {
   const current = generation

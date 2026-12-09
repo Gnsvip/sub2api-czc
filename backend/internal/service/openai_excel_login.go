@@ -38,16 +38,17 @@ type ExcelLoginInput struct {
 	Revision   int64  `json:"revision"`
 }
 type ExcelLoginTask struct {
-	Diagnostic     *CodexBrowserDiagnostic `json:"diagnostic,omitempty"`
-	OAuthProfile   string                  `json:"oauth_profile"`
-	ID             int64                   `json:"id"`
-	AccountID      int64                   `json:"account_id"`
-	Status         string                  `json:"status"`
-	Stage          string                  `json:"stage"`
-	ErrorCode      string                  `json:"error_code,omitempty"`
-	WorkerID       string                  `json:"-"`
-	ConfigRevision int64                   `json:"-"`
-	UpdatedAt      time.Time               `json:"updated_at"`
+	WorkspaceReview CodexWorkspaceReview    `json:"workspace_review,omitzero"`
+	Diagnostic      *CodexBrowserDiagnostic `json:"diagnostic,omitempty"`
+	OAuthProfile    string                  `json:"oauth_profile"`
+	ID              int64                   `json:"id"`
+	AccountID       int64                   `json:"account_id"`
+	Status          string                  `json:"status"`
+	Stage           string                  `json:"stage"`
+	ErrorCode       string                  `json:"error_code,omitempty"`
+	WorkerID        string                  `json:"-"`
+	ConfigRevision  int64                   `json:"-"`
+	UpdatedAt       time.Time               `json:"updated_at"`
 }
 type ExcelLoginRepository interface {
 	GetExcelLoginConfig(context.Context, int64) (*ExcelLoginConfig, error)
@@ -63,6 +64,7 @@ type ExcelLoginRepository interface {
 	FinishExcelLogin(context.Context, int64, string, map[string]any, string, ExcelBPSCredentialState) (bool, error)
 }
 type ExcelLoginStatus struct {
+	BoundWorkspace     string               `json:"bound_workspace,omitempty"`
 	ExpiresAt          *int64               `json:"expires_at,omitempty"`
 	AutoPauseOnExpired *bool                `json:"auto_pause_on_expired,omitempty"`
 	Config             *ExcelLoginConfig    `json:"config"`
@@ -72,6 +74,7 @@ type ExcelLoginStatus struct {
 
 // Secret fields exist only on the authenticated internal worker response.
 type ExcelLoginClaim struct {
+	WorkspaceMode        string `json:"workspace_mode,omitempty"`
 	OAuthProfile         string `json:"oauth_profile"`
 	ExpectedWorkspace    string `json:"expected_workspace"`
 	PreferredWorkspaceID string `json:"preferred_workspace_id,omitempty"`
@@ -404,7 +407,7 @@ func ParseCodexBrowserDiagnostic(raw string) *CodexBrowserDiagnostic {
 		return nil
 	}
 	switch m[3] {
-	case "browser_unavailable", "browser_start_failed", "browser_dependency_failed", "security_check", "additional_verification", "password_rejected", "totp_rejected", "identity_mismatch", "workspace_unavailable", "workspace_selection_required", "proxy_unavailable", "timeout", "transport_error", "account_blocked", "rate_limited", "service_error", "verification_failed", "worker_failed":
+	case "browser_unavailable", "browser_start_failed", "browser_dependency_failed", "security_check", "additional_verification", "password_rejected", "totp_rejected", "identity_mismatch", "workspace_unavailable", "workspace_selection_required", "workspace_plan_pending", "workspace_premium_unavailable", "proxy_unavailable", "timeout", "transport_error", "account_blocked", "rate_limited", "service_error", "verification_failed", "worker_failed":
 	default:
 		return nil
 	}
@@ -460,7 +463,7 @@ func safeLoginFailureCode(reason string) string {
 	switch reason {
 	case "browser_unavailable", "browser_start_failed", "browser_dependency_failed":
 		return reason
-	case "timeout", "password_rejected", "totp_rejected", "proxy_unavailable", "identity_mismatch", "workspace_unavailable", "workspace_selection_required", "security_check", "additional_verification", "verification_failed", "account_changed", "config_changed", "credentials_unavailable", "account_blocked", "transport_error", "rate_limited", "service_error":
+	case "timeout", "password_rejected", "totp_rejected", "proxy_unavailable", "identity_mismatch", "workspace_unavailable", "workspace_selection_required", "workspace_plan_pending", "workspace_premium_unavailable", "security_check", "additional_verification", "verification_failed", "account_changed", "config_changed", "credentials_unavailable", "account_blocked", "transport_error", "rate_limited", "service_error":
 		return reason
 	default:
 		return "worker_failed"

@@ -625,7 +625,7 @@ func TestHostedResponsesSearchBillsEachRoundWithoutFalseLongContextTier(t *testi
 	require.InDelta(t, cost.TotalCost, claudeCost.TotalCost, 1e-12)
 
 	channels := newChannelServiceWithCache(11, &Channel{ID: 33, Status: StatusActive, ApplyPricingToAccountStats: true})
-	stats := responsesWebSearchAccountStatsCost(context.Background(), channels, billing, 1, 11, combined.hostedSearchRounds, combined.hostedSearchRoundCosts, cost.TotalCost, at, true)
+	stats := responsesWebSearchAccountStatsCost(context.Background(), channels, billing, 1, 11, combined.hostedSearchRounds, combined.hostedSearchRoundCosts, cost.TotalCost, at, true, false)
 	require.NotNil(t, stats)
 	require.InDelta(t, cost.TotalCost, *stats, 1e-12)
 }

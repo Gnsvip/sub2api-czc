@@ -6,6 +6,7 @@ export interface CodexLoginTask {
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
   stage: string
   error_code?: string
+  workspace_review?: { mode?: string; target?: string; choices?: { id: string; plan_type: string }[]; selected?: string; reason?: string; final?: string; plan?: string }
   diagnostic?: {
     stage: string
     action: string
@@ -17,6 +18,7 @@ export interface CodexLoginTask {
   }
 }
 export interface CodexLoginStatus {
+  bound_workspace?: string
   expires_at?: number | null
   auto_pause_on_expired?: boolean
   config: { enabled: boolean; login_email: string; password_configured: boolean; totp_configured: boolean; revision: number; preferred_workspace_id?: string }
@@ -60,8 +62,8 @@ export async function saveCodexLogin(id: number, input: { enabled: boolean; logi
   const { data } = await apiClient.put<CodexLoginStatus>(`/admin/openai/accounts/${id}/codex-login`, input)
   return data
 }
-export async function runCodexLogin(id: number) {
-  const { data } = await apiClient.post<CodexLoginTask>(`/admin/openai/accounts/${id}/codex-login/run`)
+export async function runCodexLogin(id: number, reselect?: string) {
+  const { data } = await apiClient.post<CodexLoginTask>(`/admin/openai/accounts/${id}/codex-login/run`, reselect ? { reselect_workspace_id: reselect } : undefined)
   return data
 }
 
@@ -72,7 +74,9 @@ export function codexLoginError(code?: string): string {
     totp_rejected: '2FA 验证失败，请检查 TOTP 密钥',
     identity_mismatch: '登录身份或所选工作区校验失败',
     workspace_unavailable: '未找到可用或指定的工作区，请检查设置或手动授权',
-    workspace_selection_required: '有多个工作区，请填写工作区 ID 后重试',
+    workspace_selection_required: '请明确选择工作空间后重新授权',
+    workspace_plan_pending: '套餐待确认，未更新账号',
+    workspace_premium_unavailable: '没有可用的 Business Premium 工作空间',
     security_check: '登录被上游安全校验拦截，请通过账号菜单“重新授权”完成验证',
     account_blocked: '上游账号已停用或拒绝授权，需要人工处理',
     additional_verification: '需要人工完成额外验证',

@@ -1178,7 +1178,7 @@ func openAIResponsesWebSearchTokens(usage OpenAIUsage) UsageTokens {
 	}
 }
 
-func responsesWebSearchAccountStatsCost[T any](ctx context.Context, channels *ChannelService, billing *BillingService, accountID, groupID int64, rounds []*T, roundCosts []*CostBreakdown, _ float64, pricingAt time.Time, longContext bool) *float64 {
+func responsesWebSearchAccountStatsCost[T any](ctx context.Context, channels *ChannelService, billing *BillingService, accountID, groupID int64, rounds []*T, roundCosts []*CostBreakdown, _ float64, pricingAt time.Time, longContext bool, standardTier bool) *float64 {
 	if len(roundCosts) != len(rounds) {
 		return nil
 	}
@@ -1228,6 +1228,9 @@ func responsesWebSearchAccountStatsCost[T any](ctx context.Context, channels *Ch
 		count := imageCount
 		if count < 1 {
 			count = 1
+		}
+		if standardTier {
+			tier = ""
 		}
 		cost := resolveAccountStatsCost(ctx, channels, billing, accountID, groupID, upstreamModel, tokens, count, roundCost, tier, pricingAt, longContext, upstreamPriceFactor, effort)
 		if cost == nil {

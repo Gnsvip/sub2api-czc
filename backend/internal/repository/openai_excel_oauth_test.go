@@ -119,7 +119,7 @@ func TestExcelLoginPostgresQueueAndGrantGuards(t *testing.T) {
 	ctx := context.Background()
 	_, err = db.Exec(`CREATE TABLE accounts(id BIGINT PRIMARY KEY,platform TEXT DEFAULT 'openai',type TEXT DEFAULT 'oauth',status TEXT DEFAULT 'active',error_message TEXT,schedulable BOOLEAN DEFAULT TRUE,proxy_id BIGINT,expires_at TIMESTAMPTZ,auto_pause_on_expired BOOLEAN DEFAULT TRUE,credentials JSONB,extra JSONB,deleted_at TIMESTAMPTZ,updated_at TIMESTAMPTZ DEFAULT NOW()); CREATE TABLE scheduler_outbox(id BIGSERIAL PRIMARY KEY,event_type TEXT,account_id BIGINT,group_id BIGINT,payload JSONB,dedup_key TEXT); CREATE UNIQUE INDEX dedup ON scheduler_outbox(dedup_key) WHERE dedup_key IS NOT NULL`)
 	require.NoError(t, err)
-	for _, migration := range []string{"276_excel_bps_independent_grant.sql", "277_excel_bps_authorization_queue.sql", "278_excel_bps_auto_policy.sql", "282_codex_automatic_authorization.sql", "283_codex_preferred_workspace.sql", "284_codex_browser_diagnostic.sql"} {
+	for _, migration := range []string{"276_excel_bps_independent_grant.sql", "277_excel_bps_authorization_queue.sql", "278_excel_bps_auto_policy.sql", "282_codex_automatic_authorization.sql", "283_codex_preferred_workspace.sql", "284_codex_browser_diagnostic.sql", "286_codex_workspace_review.sql"} {
 		raw, e := os.ReadFile("../../migrations/" + migration)
 		require.NoError(t, e)
 		_, e = db.Exec(string(raw))
@@ -386,7 +386,7 @@ func TestExcelLoginPostgresQueueAndGrantGuards(t *testing.T) {
 		_, e := db.Exec(`UPDATE openai_excel_login_tasks SET status='cancelled' WHERE status IN ('queued','running')`)
 		require.NoError(t, e)
 		codexCandidate := map[string]any{"client_id": openai.ClientID, "refresh_token": "codex-refresh", "email": "user@example.com", "chatgpt_account_id": "workspace", "chatgpt_user_id": "user"}
-		auth := map[string]any{"chatgpt_account_id": "workspace", "chatgpt_user_id": "user"}
+		auth := map[string]any{"chatgpt_account_id": "workspace", "chatgpt_user_id": "user", "chatgpt_plan_type": "pro"}
 		codexCandidate["access_token"] = jwt(map[string]any{"client_id": openai.ClientID, "exp": time.Now().Add(time.Hour).Unix(), "https://api.openai.com/auth": auth})
 		codexCandidate["id_token"] = jwt(map[string]any{"aud": []string{openai.ClientID}, "exp": time.Now().Add(time.Hour).Unix(), "email": "user@example.com", "https://api.openai.com/auth": auth})
 		healthyAstra := func() *service.CodexLoginAstraResult {
@@ -554,6 +554,12 @@ func TestExcelLoginPostgresQueueAndGrantGuards(t *testing.T) {
 				_, e = db.Exec(`INSERT INTO openai_excel_oauth_credentials(account_id,credentials_ciphertext) VALUES($1,'preserve-excel')`, id)
 				require.NoError(t, e)
 				worker := "worker-a"
+				if scenario == "first authorization without pending flag" || scenario == "wrong first workspace" {
+					require.NoError(t, repo.RecordCodexWorkspace(ctx, queued.ID, worker, service.CodexWorkspaceReview{
+						Selected: "workspace", Reason: "specified",
+						Choices: []service.CodexWorkspaceChoice{{ID: "workspace", Plan: "pro"}},
+					}))
+				}
 				switch scenario {
 				case "other worker":
 					worker = "worker-b"
@@ -1008,7 +1014,7 @@ func TestExcelLoginPostgresQueueAndGrantGuards(t *testing.T) {
 				require.Equal(t, int64(5), proxyID)
 			}
 		})
-		t.Run("personal fallback persists the new workspace and result without removing the pause", func(t *testing.T) {
+		t.Run("personal fallback cannot overwrite the bound workspace", func(t *testing.T) {
 			const id int64 = 1120
 			newAccount(id, true, false)
 			queued, e := repo.QueueCodexLogin(ctx, id, false)
@@ -1022,22 +1028,31 @@ func TestExcelLoginPostgresQueueAndGrantGuards(t *testing.T) {
 			personal["access_token"] = jwt(map[string]any{"client_id": openai.ClientID, "exp": time.Now().Add(time.Hour).Unix(), "https://api.openai.com/auth": personalAuth})
 			personal["id_token"] = jwt(map[string]any{"aud": []string{openai.ClientID}, "exp": time.Now().Add(time.Hour).Unix(), "email": "user@example.com", "https://api.openai.com/auth": personalAuth})
 			ok, e := repo.FinishCodexLogin(ctx, queued.ID, "personal-fallback", personal, healthyAstra())
+			require.Error(t, e)
+			require.False(t, ok)
+			var workspace string
+			require.NoError(t, db.QueryRow(`SELECT credentials->>'chatgpt_account_id' FROM accounts WHERE id=$1`, id).Scan(&workspace))
+			require.Equal(t, "workspace", workspace)
+			failed, e := repo.FailExcelLogin(ctx, queued.ID, "personal-fallback", "identity_mismatch")
+			require.NoError(t, e)
+			require.True(t, failed)
+			_, e = db.Exec(`UPDATE openai_excel_login_tasks SET updated_at=NOW()-interval '2 minutes' WHERE id=$1`, queued.ID)
+			require.NoError(t, e)
+			correction, e := repo.QueueCodexLogin(ctx, id, true, "personal")
+			require.NoError(t, e)
+			claimed, e = repo.ClaimCodexLogin(ctx, "correction")
+			require.NoError(t, e)
+			require.Equal(t, correction.ID, claimed.ID)
+			review := service.CodexWorkspaceReview{Choices: []service.CodexWorkspaceChoice{{ID: "personal", Plan: "free"}}, Selected: "personal", Reason: "specified"}
+			require.NoError(t, repo.RecordCodexWorkspace(ctx, correction.ID, "correction", review))
+			delete(personal, service.CodexWorkspaceFallbackFrom)
+			ok, e = repo.FinishCodexLogin(ctx, correction.ID, "correction", personal, nil)
 			require.NoError(t, e)
 			require.True(t, ok)
-			var workspace, plan, status string
-			var schedulable, leakedMarker bool
-			var proxyID int64
-			require.NoError(t, db.QueryRow(`SELECT credentials->>'chatgpt_account_id',credentials->>'plan_type',status,schedulable,proxy_id,credentials ? 'codex_workspace_fallback_from' OR credentials ? 'codex_personal_workspace_only' FROM accounts WHERE id=$1`, id).Scan(&workspace, &plan, &status, &schedulable, &proxyID, &leakedMarker))
+			ok, e = repo.FinishCodexLogin(ctx, queued.ID, "personal-fallback", codexCandidate, healthyAstra())
+			require.False(t, ok)
+			require.NoError(t, db.QueryRow(`SELECT credentials->>'chatgpt_account_id' FROM accounts WHERE id=$1`, id).Scan(&workspace))
 			require.Equal(t, "personal", workspace)
-			require.Equal(t, "free", plan)
-			require.Equal(t, service.StatusActive, status)
-			require.False(t, schedulable)
-			require.EqualValues(t, 5, proxyID)
-			require.False(t, leakedMarker)
-			finished, e := repo.GetCodexLoginTask(ctx, id)
-			require.NoError(t, e)
-			require.Equal(t, "succeeded", finished.Status)
-			require.Equal(t, "succeeded_personal_workspace_only_free_plan", finished.Stage)
 		})
 		t.Run("initial attempt plus three retries after 60 seconds and success resets budget", func(t *testing.T) {
 			const id int64 = 1100

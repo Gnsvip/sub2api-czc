@@ -54,14 +54,20 @@ func (r *openAIExcelOAuthRepository) SaveExcelLoginConfig(ctx context.Context, c
 	return true, tx.Commit()
 }
 
-const excelLoginTaskColumns = `id,account_id,status,stage,error_code,worker_id,config_revision,updated_at,oauth_profile,diagnostic`
+const excelLoginTaskColumns = `id,account_id,status,stage,error_code,worker_id,config_revision,updated_at,oauth_profile,diagnostic,workspace_review`
 
 func scanExcelLoginTask(row interface{ Scan(...any) error }) (*service.ExcelLoginTask, error) {
 	t := &service.ExcelLoginTask{}
 	var diagnostic string
-	err := row.Scan(&t.ID, &t.AccountID, &t.Status, &t.Stage, &t.ErrorCode, &t.WorkerID, &t.ConfigRevision, &t.UpdatedAt, &t.OAuthProfile, &diagnostic)
+	var review []byte
+	err := row.Scan(&t.ID, &t.AccountID, &t.Status, &t.Stage, &t.ErrorCode, &t.WorkerID, &t.ConfigRevision, &t.UpdatedAt, &t.OAuthProfile, &diagnostic, &review)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
+	}
+	if err == nil && len(review) > 0 {
+		if err := json.Unmarshal(review, &t.WorkspaceReview); err != nil {
+			return nil, err
+		}
 	}
 	if parsed := service.ParseCodexBrowserDiagnostic(diagnostic); parsed != nil && parsed.Reason == t.ErrorCode {
 		t.Diagnostic = parsed

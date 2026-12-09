@@ -10,12 +10,23 @@
         <label class="block"><span class="input-label">密码</span><input v-model="password" type="password" class="input" autocomplete="new-password" :placeholder="state.config.password_configured ? '已保存；留空不修改' : '请输入密码'" /></label>
         <label class="block"><span class="input-label">TOTP 密钥</span><input v-model="totp" type="password" class="input" autocomplete="new-password" :placeholder="state.config.totp_configured ? '已保存；留空不修改' : '未开启二次验证可留空'" /></label>
         <label v-if="state.config.totp_configured" class="flex items-center gap-2 text-xs"><input v-model="clearTOTP" type="checkbox" /> 清除已保存的 TOTP 密钥</label>
-        <label class="block"><span class="input-label">首次授权工作区 ID（选填）</span><input v-model="preferredWorkspaceID" class="input" maxlength="128" autocomplete="off" placeholder="留空优先 Business；重新授权保留原工作区" data-testid="codex-preferred-workspace" /></label>
+        <p v-if="state.bound_workspace" class="text-sm">当前工作空间 · {{ state.bound_workspace }}</p>
+        <label class="block"><span class="input-label">目标工作空间</span>
+          <select v-if="state.task?.workspace_review?.choices?.length" v-model="preferredWorkspaceID" class="input" data-testid="codex-workspace-choices">
+            <option value="">请选择工作空间</option>
+            <option v-for="choice in state.task.workspace_review.choices" :key="choice.id" :value="choice.id">
+              {{ choice.id }} · {{ choice.plan_type === 'unknown' ? '套餐待确认' : openAIPlanTypeLabel(choice.plan_type) || choice.plan_type }}
+            </option>
+          </select>
+          <input v-else v-model="preferredWorkspaceID" class="input" maxlength="128" autocomplete="off" placeholder="填写工作空间 ID，首次留空优先唯一的 Business Premium" data-testid="codex-preferred-workspace" />
+        </label>
+        <p v-if="state.task?.workspace_review?.final" class="text-xs">授权结果 · {{ state.task.workspace_review.final }} · {{ openAIPlanTypeLabel(state.task.workspace_review.plan) || '套餐待确认' }}</p>
         <p class="text-xs text-gray-500">{{ codexLoginTaskLabel(state.task) }}<span v-if="state.task?.error_code"> · {{ codexLoginError(state.task.error_code) }}</span></p>
         <p v-if="state.runtime.state === 'unavailable'" class="text-xs text-amber-600">登录运行环境暂不可用。</p>
         <p class="text-xs text-gray-500">其他账号修改请先保存。授权成功后会刷新并关闭编辑窗口。</p>
         <div class="flex gap-2">
           <button type="button" class="btn btn-secondary" :disabled="loading" data-testid="codex-login-save" @click="save(false)">保存登录设置</button>
+          <button v-if="state.bound_workspace" type="button" class="btn btn-secondary" :disabled="loading || !preferredWorkspaceID.trim() || preferredWorkspaceID.trim() === state.bound_workspace || ['queued','running'].includes(state.task?.status || '')" @click="save(true, true)">重新选择工作空间并授权</button>
           <button type="button" class="btn btn-primary" :disabled="loading || ['queued','running'].includes(state.task?.status || '')" data-testid="codex-login-run" @click="save(true)">立即授权</button>
         </div>
       </template>
@@ -25,6 +36,7 @@
 </template>
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
+import { openAIPlanTypeLabel } from '@/utils/planType'
 import { useAppStore } from '@/stores/app'
 import CodexAccountExpiryField from './CodexAccountExpiryField.vue'
 import { getCodexLoginStatus, saveCodexLogin, runCodexLogin, codexLoginError, codexLoginTaskLabel, type CodexLoginStatus } from '@/api/admin/codexLogin'
@@ -74,21 +86,22 @@ function onToggle(event: Event) {
   password.value = ''; totp.value = ''; clearTOTP.value = false; error.value = ''
   if (opened.value) { loading.value = true; void load(true).finally(() => { if (current === generation) loading.value = false }) }
 }
-async function save(run: boolean) {
+async function save(run: boolean, reselect = false) {
   if (!state.value || loading.value) return
   loading.value = true; error.value = ''; clearTimeout(timer)
   const current = generation
   const accountId = props.accountId
   const savingExpiry = expiryEdited.value
   try {
-    const saved = await saveCodexLogin(accountId, { enabled: enabled.value, login_email: email.value, password: password.value, totp_secret: totp.value, clear_totp: clearTOTP.value, revision: state.value.config.revision, preferred_workspace_id: preferredWorkspaceID.value.trim(), ...(expiryEdited.value ? { expires_at: expiresAt.value ?? 0 } : {}) })
+    const target = preferredWorkspaceID.value.trim()
+    const saved = await saveCodexLogin(accountId, { enabled: enabled.value, login_email: email.value, password: password.value, totp_secret: totp.value, clear_totp: clearTOTP.value, revision: state.value.config.revision, ...(state.value.bound_workspace ? {} : { preferred_workspace_id: target }), ...(expiryEdited.value ? { expires_at: expiresAt.value ?? 0 } : {}) })
     if (current !== generation || !opened.value) return
     state.value = saved; password.value = ''; totp.value = ''; clearTOTP.value = false
     expiresAt.value = saved.expires_at ?? null; expiryEdited.value = false
     if (savingExpiry) emit('expiry-saved', expiresAt.value)
     emit('saved', saved.config.enabled)
     if (run) {
-      const task = await runCodexLogin(accountId)
+      const task = await runCodexLogin(accountId, reselect ? target : undefined)
       if (current !== generation || !opened.value) return
       state.value.task = task
     }

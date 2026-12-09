@@ -1338,11 +1338,15 @@ func (s *UsageLogRepoSuite) TestGetAccountWindowStats() {
 	s.createUsageLog(user, apiKey, account, 10, 20, 0.5, now.Add(-5*time.Minute))
 	s.createUsageLog(user, apiKey, account, 15, 25, 0.6, now.Add(-3*time.Minute))
 	s.createUsageLog(user, apiKey, account, 20, 30, 0.7, now.Add(-30*time.Minute)) // outside window
+	_, err := s.tx.ExecContext(s.ctx, `UPDATE usage_logs SET free_fast_cost='{"total_cost":0.25}',account_rate_multiplier=2,account_stats_cost=NULL WHERE account_id=$1 AND total_cost=0.5`, account.ID)
+	s.Require().NoError(err)
 
 	stats, err := s.repo.GetAccountWindowStats(s.ctx, account.ID, windowStart)
 	s.Require().NoError(err, "GetAccountWindowStats")
 	s.Require().Equal(int64(2), stats.Requests)
 	s.Require().Equal(int64(70), stats.Tokens) // (10+20) + (15+25)
+	s.Require().InDelta(1.1, stats.Cost, 1e-9)
+	s.Require().InDelta(1.1, stats.StandardCost, 1e-9)
 }
 
 func (s *UsageLogRepoSuite) TestActiveFiveHourResetExcludesPreviousWindowCost() {

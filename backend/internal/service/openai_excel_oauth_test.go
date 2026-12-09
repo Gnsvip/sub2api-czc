@@ -930,7 +930,7 @@ func TestCodexLoginAstraGateBeforeCredentialCommit(t *testing.T) {
 			repo.config = &ExcelLoginConfig{AccountID: 42, LoginEmail: "user@example.com", Revision: 1}
 			repo.task = &ExcelLoginTask{ID: 9, AccountID: 42, OAuthProfile: "codex", Status: "running", WorkerID: "worker", ConfigRevision: 1}
 			if tc.initial {
-				repo.task.WorkspaceReview = CodexWorkspaceReview{Reason: "unique_premium", Selected: "acct-1"}
+				repo.task.WorkspaceReview = CodexWorkspaceReview{Mode: "initial", Reason: "unique_premium", Selected: "acct-1", Choices: []CodexWorkspaceChoice{{ID: "personal", Plan: "free"}, {ID: "acct-1", Plan: codexBusinessPremium}}}
 			}
 			verified, probed := false, false
 			grant.oauth.codexLoginVerify = func(context.Context, *Account) error { verified = true; return nil }

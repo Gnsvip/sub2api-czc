@@ -1063,7 +1063,8 @@ describe('Free Fast customer cost display', () => {
       expect(detail).toContain(free ? '$0.20000000' : '$0.40000000')
       expect(detail).toContain(free ? '$0.80000000' : '$1.60000000')
       expect(detail).toContain(free ? '$6.25000000' : '$12.50000000')
-      expect(detail).toContain('$50.00000000') // account billing retains Priority cost
+      expect(detail).toContain(free ? '$25.00000000' : '$50.00000000')
+      if (free) expect(detail).not.toContain('$50.00000000')
       if (!free) expect(detail).not.toContain('Standard pricing')
       expect(row.total_cost).toBe(50)
       expect(row.input_cost).toBe(8)

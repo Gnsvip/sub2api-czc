@@ -63,12 +63,12 @@ CROSS JOIN LATERAL (
   SELECT
     COUNT(*) FILTER (WHERE created_at >= w.start_time),
     COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) FILTER (WHERE created_at >= w.start_time), 0),
-    COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)) FILTER (WHERE created_at >= w.start_time), 0),
+    COALESCE(SUM(COALESCE(account_stats_cost, (free_fast_cost->>'total_cost')::numeric, total_cost) * COALESCE(account_rate_multiplier, 1)) FILTER (WHERE created_at >= w.start_time), 0),
     COALESCE(SUM(total_cost) FILTER (WHERE created_at >= w.start_time), 0),
     COALESCE(SUM(actual_cost) FILTER (WHERE created_at >= w.start_time), 0),
     COUNT(*) FILTER (WHERE created_at >= w.secondary_start_time),
     COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) FILTER (WHERE created_at >= w.secondary_start_time), 0),
-    COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)) FILTER (WHERE created_at >= w.secondary_start_time), 0),
+    COALESCE(SUM(COALESCE(account_stats_cost, (free_fast_cost->>'total_cost')::numeric, total_cost) * COALESCE(account_rate_multiplier, 1)) FILTER (WHERE created_at >= w.secondary_start_time), 0),
     COALESCE(SUM(total_cost) FILTER (WHERE created_at >= w.secondary_start_time), 0),
     COALESCE(SUM(actual_cost) FILTER (WHERE created_at >= w.secondary_start_time), 0)
   FROM usage_logs

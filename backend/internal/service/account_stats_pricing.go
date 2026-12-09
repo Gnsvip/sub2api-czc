@@ -298,6 +298,10 @@ func applyAccountStatsCost(
 	if usageLog != nil && usageLog.ServiceTier != nil {
 		serviceTier = *usageLog.ServiceTier
 	}
+	if usageLog != nil && usageLog.FreeFastCost != nil {
+		serviceTier = ""
+		totalCost = usageLog.FreeFastCost.TotalCost
+	}
 	if usageLog != nil && usageLog.ReasoningEffort != nil {
 		reasoningEffort = *usageLog.ReasoningEffort
 	}

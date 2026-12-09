@@ -538,7 +538,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	if preflightSize {
 		frame, frameErr := s.marshalOpenAIWSOutgoingFrame(bodyRaw, payload, account)
 		if frameErr == nil {
-			frameErr = s.checkOpenAIWSOutgoingFrameSize(frame)
+			frameErr = s.checkOpenAIWSOutgoingFrameSize(account, frame)
 		}
 		if frameErr != nil {
 			cleanExit = true // No request was written; keep the healthy leased socket.
@@ -628,7 +628,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 				return nil, err
 			}
 		}
-		if err := s.checkOpenAIWSOutgoingFrameSize(frameBytes); err != nil {
+		if err := s.checkOpenAIWSOutgoingFrameSize(account, frameBytes); err != nil {
 			cleanExit = true
 			return nil, err
 		}
@@ -829,6 +829,9 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	emitStreamMessage := func(message []byte, forceFlush bool) {
 		if clientDisconnected {
 			return
+		}
+		if stripped, ok := stripOpenAISafetyReviewDetailsForClient(message); ok {
+			message = stripped
 		}
 		frame := make([]byte, 0, len(message)+8)
 		frame = append(frame, "data: "...)
@@ -1351,7 +1354,7 @@ readLoop:
 			responseID = strings.TrimSpace(gjson.GetBytes(finalResponse, "id").String())
 		}
 
-		c.Data(http.StatusOK, "application/json", finalResponse)
+		c.Data(http.StatusOK, "application/json", stripOpenAISafetyReviewDetailsFromFailedResponseForClient(finalResponse))
 	} else {
 		flushStreamWriter(true)
 	}

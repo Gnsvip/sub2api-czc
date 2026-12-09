@@ -874,6 +874,8 @@ type ContentModerationService struct {
 	secondLayerShadowSubmitted    atomic.Int64
 	secondLayerShadowCompleted    atomic.Int64
 	secondLayerShadowInFlight     atomic.Int64
+	cleanupCancel                 context.CancelFunc
+	cleanupDone                   sync.WaitGroup
 	backgroundStartOnce           sync.Once
 	backgroundStopOnce            sync.Once
 	backgroundCancel              context.CancelFunc
@@ -948,7 +950,13 @@ func NewContentModerationService(
 	}
 	svc.conversationTerminator = DefaultGatewayKillSwitchRegistry()
 	if settingRepo != nil && repo != nil {
-		go svc.cleanupWorker()
+		cleanupCtx, cancel := context.WithCancel(context.Background())
+		svc.cleanupCancel = cancel
+		svc.cleanupDone.Add(1)
+		go func() {
+			defer svc.cleanupDone.Done()
+			svc.cleanupWorker(cleanupCtx)
+		}()
 	}
 	return svc
 }
@@ -987,6 +995,7 @@ func (s *ContentModerationService) stopBackgroundHealthWorkers() {
 	if s == nil {
 		return
 	}
+	s.backgroundStartOnce.Do(func() {})
 	s.backgroundStopOnce.Do(func() {
 		if s.backgroundCancel != nil {
 			s.backgroundCancel()
@@ -1794,11 +1803,15 @@ func (s *ContentModerationService) GetStatus(ctx context.Context) (*ContentModer
 	}, nil
 }
 
-func (s *ContentModerationService) cleanupWorker() {
+func (s *ContentModerationService) cleanupWorker(ctx context.Context) {
 	timer := time.NewTimer(contentModerationCleanupDelay)
 	defer timer.Stop()
 	for {
-		<-timer.C
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
 		s.runCleanupOnce()
 		timer.Reset(contentModerationCleanupInterval)
 	}

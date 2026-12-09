@@ -3365,7 +3365,16 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		filterEnabled := "(" + passthrough + " AND " + effectiveExtra + " -> 'openai_passthrough_model_filter' = 'true'::jsonb)"
 		credentialPatch := credentialPlaceholder + "::jsonb"
 		credentialPatch = "CASE WHEN platform = 'openai' AND type = 'oauth' THEN CASE WHEN " + filterEnabled + " THEN (" + credentialPatch + " - 'compact_model_mapping') ELSE (" + credentialPatch + " - 'model_mapping' - 'compact_model_mapping') END ELSE " + credentialPatch + " END"
-		setClauses = append(setClauses, "credentials = COALESCE(credentials, '{}'::jsonb) || ("+credentialPatch+")")
+		credExpr := "COALESCE(credentials, '{}'::jsonb) || (" + credentialPatch + ")"
+		if base, ok := updates.Credentials["base_url"].(string); ok && strings.TrimSpace(base) != "" {
+			if _, specified := updates.Credentials["api_base_urls"]; !specified {
+				baseExpr := "btrim(" + credentialPlaceholder + "::jsonb ->> 'base_url')"
+				anthropicBase := "COALESCE(NULLIF(regexp_replace(" + baseExpr + ", '/v1/?$', ''), ''), " + baseExpr + ")"
+				credExpr = "CASE WHEN platform = 'ollama_cloud' AND jsonb_typeof(credentials -> 'api_base_urls') = 'object' THEN (" + credExpr +
+					") || jsonb_build_object('api_base_urls', jsonb_build_object('chat_completions', " + baseExpr + ", 'responses', " + baseExpr + ", 'anthropic', " + anthropicBase + ")) ELSE " + credExpr + " END"
+			}
+		}
+		setClauses = append(setClauses, "credentials = "+credExpr)
 	}
 
 	ollamaGroupIdentityChanges := make([]string, 0, 2)
@@ -3374,8 +3383,8 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 	}
 	if _, ok := updates.Credentials["base_url"]; ok {
 		ollamaGroupIdentityChanges = append(ollamaGroupIdentityChanges,
-			"NOT ("+ollamaCloudBaseURLMatchesSQL("credentials ->> 'base_url'")+
-				" AND "+ollamaCloudBaseURLMatchesSQL(credentialPlaceholder+"::jsonb ->> 'base_url'")+")")
+			"COALESCE(NOT ("+ollamaCloudBaseURLMatchesSQL("credentials ->> 'base_url'")+
+				" AND "+ollamaCloudBaseURLMatchesSQL(credentialPlaceholder+"::jsonb ->> 'base_url'")+"), true)")
 	}
 
 	// OpenCode Go 身份清理与 Ollama 同范式但更精确：仅当旧行按新谓词属于 OpenCode

@@ -22,8 +22,9 @@ func (s *OpenAIGatewayService) shouldPreflightOpenAIHTTPToWS(c *gin.Context, acc
 		openAIWSPayloadString(request, "previous_response_id") == ""
 }
 
-func (s *OpenAIGatewayService) checkOpenAIWSOutgoingFrameSize(frame []byte) error {
-	if int64(len(frame)) >= s.openAIWSHTTPBridgeThresholdBytes() {
+func (s *OpenAIGatewayService) checkOpenAIWSOutgoingFrameSize(account *Account, frame []byte) error {
+	threshold, _ := s.openAIWSHTTPBridgeThreshold(account)
+	if int64(len(frame)) >= threshold {
 		return wrapOpenAIWSFallback("payload_too_large", errors.New("outgoing websocket frame exceeds HTTP bridge threshold"))
 	}
 	return nil

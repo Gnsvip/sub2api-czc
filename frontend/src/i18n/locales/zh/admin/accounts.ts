@@ -135,6 +135,16 @@ export default {
       usageWindowsHint: '“5h / 7d”是上游账号（如 OpenAI ChatGPT、Claude）官方的滚动用量窗口限制，由上游对账号设定，并非 sub2api 配置，也与你映射的模型无关。窗口滚动到期后用量会自动重置，无法在 sub2api 端解除该限制。',
       ollamaCloud: {
         title: 'Ollama Cloud 用量',
+        accountMode: {
+          title: '账号模式',
+          legacy: 'Legacy（滚动窗口）',
+          legacyDesc: '按官方 5h / 7d 滚动窗口配额计费与监控',
+          credits: 'Credits（月度信用池）',
+          creditsDesc: '按月度美元信用额度计费与监控',
+          monthlyCreditUsd: '月度信用额度（USD）',
+          monthlyCreditUsdPlaceholder: '例如 60',
+          monthlyCreditUsdInvalid: '月度信用额度须为正数'
+        },
         sessionSecurityHint: '浏览器会话会加密落库，且只发送到固定的 Ollama 官方设置页。',
         configured: '已配置',
         notConfigured: '未配置',
@@ -154,6 +164,7 @@ export default {
         sevenDay: '7 天',
         sevenDayShort: '7d',
         balance: '余额',
+        monthlyPoolShort: '月池',
         models: '模型',
         status: '状态',
         updatedAt: '更新时间',
@@ -161,6 +172,11 @@ export default {
         unauthorized: '会话已过期',
         failed: '刷新失败',
         windowWithReset: '已用 {percent}，{reset} 重置',
+        eligibleReason: {
+          platform_not_eligible: '平台不在 Ollama Cloud 用量白名单内',
+          wrong_account_type: '仅 API Key 账号支持用量查询',
+          unsupported_base_url: 'base_url 非官方 ollama.com，无法查询用量'
+        },
         loadFailed: '加载 Ollama Cloud 用量设置失败',
         sessionSaved: 'Ollama 浏览器会话已保存',
         sessionSaveFailed: '保存 Ollama 浏览器会话失败',
@@ -330,6 +346,7 @@ export default {
         deepseek: 'DeepSeek',
         minimax: 'MiniMax',
         opencode_go: 'OpenCode',
+        ollama_cloud: 'Ollama Cloud',
       },
       cnProviders: {
         accountMode: {
@@ -368,6 +385,7 @@ export default {
             example: '示例：…/organization/org-0610bE2D…/projects/proj_0798F20…/api_keys → org-0610bE2D… 填「组织 ID」，proj_0798F20… 填「项目 ID」',
           },
         },
+        schedulingThresholdCreateHint: '可选：为该账号覆盖平台级自动停调阈值（按上游原生窗口百分比）。不勾选则跟随系统设置。',
         balance: '余额 --',
         window5h: '5h',
         windowWeekly: '7d',
@@ -654,6 +672,8 @@ export default {
       copyLink: '复制链接',
       linkCopied: '链接已复制',
       needsReauth: '需要重新授权',
+      accessTokenExpired: '访问令牌已过期',
+      usageAuthenticationFailed: '额度查询认证失败',
       rateLimited: '限流中',
       usageError: '获取失败',
       testing: '测试中...',
@@ -879,6 +899,8 @@ export default {
         creditsEnableConfirmTitle: '允许消耗点数？',
         creditsEnableConfirmMessage: '开启后，该账号套餐额度用尽时请求会继续发往上游，OpenAI 将自动扣除账号中购买的点数（Fast 模式按 2 倍、Ultrafast 按 6 倍扣除）。开启后立即生效，并解除当前因额度用尽产生的限流。确认开启？',
         creditsEnableConfirm: '确认开启',
+        codexRequestCompression: '压缩 Codex 请求（zstd）',
+        codexRequestCompressionDesc: '对发往 ChatGPT Codex Responses 端点的 HTTP 请求体做 zstd 压缩，与官方 Codex 客户端使用 ChatGPT 登录时的行为一致，可大幅减少长对话的上行流量。WebSocket 流量与 /compact 不受影响。',
         codexFingerprintMode: 'Codex 指纹收敛',
         codexFingerprintModeDesc: '多人共享同一 OAuth 账号时，将各用户的设备/会话标识收敛为账号级恒定值，减少上游可见的设备数和会话数。默认完全收敛（installation / session / thread 全部收敛）；关闭则原样透传客户端标识。部分账号开启收敛后出现过额度缩水，请按自己的实测结果选择。',
         codexFingerprintOff: '关闭（透传）',

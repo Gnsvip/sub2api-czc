@@ -38,7 +38,7 @@ func newExcelBPSRateLimitedFailoverError(retryAfter string) *UpstreamFailoverErr
 	}
 	// The BPS body may echo request data and is never forwarded. Only a valid
 	// Retry-After survives; the handler checks it again before responding.
-	if _, ok := excelBPSRetryAfter(retryAfter, time.Now()); ok {
+	if delay, ok := excelBPSRetryAfter(retryAfter, time.Now()); ok && delay <= 7*24*time.Hour {
 		failoverErr.ResponseHeaders = http.Header{"Retry-After": {strings.TrimSpace(retryAfter)}}
 	}
 	return failoverErr

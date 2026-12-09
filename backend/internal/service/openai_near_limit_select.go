@@ -76,7 +76,7 @@ func (s *OpenAIGatewayService) trySelectOpenAINearLimitTarget(
 			_ = s.setStickySessionAccountID(ctx, groupID, sessionHash, acc.ID, openaiStickySessionTTL)
 		}
 		logOpenAINearLimitPrioritized(cand)
-		selection, err := s.newAcquiredSelectionResult(ctx, acc, wrapped)
+		selection, err := s.newAcquiredSelectionResult(ctx, groupID, acc, wrapped)
 		if err != nil {
 			wrapped()
 			continue

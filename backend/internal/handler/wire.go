@@ -125,12 +125,14 @@ func ProvideGatewayHandler(
 	cfg *config.Config,
 	settingService *service.SettingService,
 	geminiCachedContentService *service.GeminiCachedContentService,
+	openAIHandler *OpenAIGatewayHandler,
 ) *GatewayHandler {
 	SetSecurityPolicyService(securityPolicyService)
 	h := NewGatewayHandlerWithGoogleServices(gatewayService, openAIGatewayService, geminiCompatService, antigravityGatewayService,
 		userService, concurrencyService, billingCacheService, usageService, apiKeyService, usageRecordWorkerPool,
 		errorPassthroughService, contentModerationService, userMsgQueueService, cfg, settingService)
 	h.geminiCachedContentService = geminiCachedContentService
+	h.openAIHandler = openAIHandler
 	return h
 }
 

@@ -46,6 +46,7 @@ const (
 	PlatformOpenCodeGo  = domain.PlatformOpenCodeGo
 	PlatformGemini      = domain.PlatformGemini
 	PlatformAntigravity = domain.PlatformAntigravity
+	PlatformOllamaCloud = domain.PlatformOllamaCloud
 )
 
 // AllPlatforms 返回所有支持的平台列表（平台清单，按展示顺序）。

@@ -8,7 +8,7 @@
     </label>
     <details class="text-sm">
       <summary class="cursor-pointer text-gray-500">工作区：优先 Business</summary>
-      <label class="mt-2 block"><span class="input-label">指定工作区 ID（选填）</span><input v-model="preferredWorkspaceID" class="input" maxlength="128" autocomplete="off" :disabled="submitting" data-testid="codex-preferred-workspace" placeholder="多个 Business 工作区时填写" /></label>
+      <label class="mt-2 block"><span class="input-label">指定工作区 ID（选填）</span><input v-model="preferredWorkspaceID" class="input" maxlength="128" autocomplete="off" :disabled="submitting" data-testid="codex-preferred-workspace" placeholder="首次留空优先唯一的 Business Premium" /></label>
       <p class="input-hint">留空优先 Business；只有个人工作区时会提示。此设置用于本次添加的账号。</p>
     </details>
     <label class="flex items-center gap-2 text-sm">

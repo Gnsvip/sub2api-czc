@@ -713,8 +713,8 @@ func TestCodexLoginRejectsExcelAndDifferentIdentity(t *testing.T) {
 		name, from, workspace, user, email, plan string
 		allowed                                  bool
 	}{
-		{"same person personal fallback", "workspace", "personal", "user", "one@example.com", "free", true},
-		{"personal paid plan", "workspace", "personal", "user", "one@example.com", "pro", true},
+		{"same person personal fallback", "workspace", "personal", "user", "one@example.com", "free", false},
+		{"personal paid plan", "workspace", "personal", "user", "one@example.com", "pro", false},
 		{"no fallback evidence", "", "personal", "user", "one@example.com", "free", false},
 		{"wrong original", "another", "personal", "user", "one@example.com", "free", false},
 		{"another person", "workspace", "personal", "other-user", "one@example.com", "free", false},
@@ -884,14 +884,16 @@ func TestCodexLoginSecretsVerificationAndBPSIsolation(t *testing.T) {
 		require.Equal(t, "free", candidate.GetCredential("plan_type"))
 		return nil
 	}
+	_, err = oauth.CompleteCodexLogin(ctx, 9, "worker", personal)
+	require.Error(t, err)
+	require.Equal(t, "acct-1", reader.account.GetCredential("chatgpt_account_id"))
+	// Only an explicit administrator task permits changing workspace.
+	delete(personal, CodexWorkspaceFallbackFrom)
+	repo.task.WorkspaceReview.Target = "personal"
 	result, err = oauth.CompleteCodexLogin(ctx, 9, "worker", personal)
 	require.NoError(t, err)
 	require.Equal(t, "succeeded_personal_workspace_only_free_plan", result.Stage)
-	require.Equal(t, "acct-1", repo.write[CodexWorkspaceFallbackFrom])
 	require.Equal(t, "", repo.write["organization_id"])
-	require.Equal(t, "", repo.write["subscription_expires_at"])
-	require.Nil(t, repo.write["subscription_is_delinquent"])
-	require.Equal(t, "acct-1", reader.account.GetCredential("chatgpt_account_id"))
 	for _, mode := range []string{OpenAIAuthModeAgentIdentity, OpenAIAuthModePersonalAccessToken} {
 		reader.account.Credentials["auth_mode"] = mode
 		_, err = oauth.CodexLoginStatus(ctx, 42)
@@ -908,11 +910,10 @@ func TestCodexLoginAstraGateBeforeCredentialCommit(t *testing.T) {
 		{"degraded recovery", "degraded", "succeeded_astra_degraded", "pro", "", false, false},
 		{"unknown recovery", "unknown", "succeeded_astra_unknown", "pro", "", false, false},
 		{"verifier unavailable", "unknown", "succeeded_astra_unknown", "pro", "", false, true},
-		{"first authorization unchanged", "", "succeeded", "pro", "", true, false},
+		{"first premium authorization", "", "succeeded", codexBusinessPremium, "", true, false},
 		{"free recovery skips Astra", "healthy", "succeeded_free_plan", "free", "pro", false, false},
 		{"free recovery without Astra verifier", "unknown", "succeeded_free_plan", "free", "", false, true},
 		{"paid token ignores reported free plan", "healthy", "succeeded", "plus", "free", false, false},
-		{"first free authorization unchanged", "", "succeeded", "free", "", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			grant, reader, base := newExcelGrantTestService(t)
@@ -924,6 +925,9 @@ func TestCodexLoginAstraGateBeforeCredentialCommit(t *testing.T) {
 			}
 			repo.config = &ExcelLoginConfig{AccountID: 42, LoginEmail: "user@example.com", Revision: 1}
 			repo.task = &ExcelLoginTask{ID: 9, AccountID: 42, OAuthProfile: "codex", Status: "running", WorkerID: "worker", ConfigRevision: 1}
+			if tc.initial {
+				repo.task.WorkspaceReview = CodexWorkspaceReview{Reason: "unique_premium", Selected: "acct-1"}
+			}
 			verified, probed := false, false
 			grant.oauth.codexLoginVerify = func(context.Context, *Account) error { verified = true; return nil }
 			credentials := codexLoginTestCredentials(t, openai.ClientID, "acct-1", "user-1", "user@example.com", tc.plan)
@@ -1088,10 +1092,10 @@ func TestCodexLoginFirstWorkspacePreferenceAndPersonalNotice(t *testing.T) {
 		name, preferred, plan, stage string
 		reject                       bool
 	}{
-		{"automatic business", "", "team", "succeeded", false},
+		{"unconfirmed automatic business", "", "team", "", true},
 		{"specified business", "workspace", "business", "succeeded", false},
 		{"wrong specified workspace", "another", "team", "", true},
-		{"only personal", "", "free", "succeeded_personal_workspace_only", false},
+		{"only personal", "", "free", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			grant, reader, base := newExcelGrantTestService(t)

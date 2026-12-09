@@ -65,11 +65,12 @@ func (h *OpenAIOAuthHandler) ExcelLoginWorkerAuth(c *gin.Context) {
 }
 
 type excelLoginWorkerInput struct {
-	WorkerID    string         `json:"worker_id"`
-	Stage       string         `json:"stage"`
-	Reason      string         `json:"reason"`
-	Evidence    string         `json:"evidence"`
-	Credentials map[string]any `json:"credentials"`
+	WorkspaceReview service.CodexWorkspaceReview `json:"workspace_review"`
+	WorkerID        string                       `json:"worker_id"`
+	Stage           string                       `json:"stage"`
+	Reason          string                       `json:"reason"`
+	Evidence        string                       `json:"evidence"`
+	Credentials     map[string]any               `json:"credentials"`
 }
 
 func (h *OpenAIOAuthHandler) ExcelLoginClaim(c *gin.Context) {
@@ -120,6 +121,8 @@ func (h *OpenAIOAuthHandler) ExcelLoginWorkerUpdate(c *gin.Context) {
 		return
 	case "progress":
 		err = h.openaiOAuthService.ProgressExcelLogin(c.Request.Context(), id, input.WorkerID, input.Stage)
+	case "workspaces":
+		err = h.openaiOAuthService.RecordCodexWorkspace(c.Request.Context(), id, input.WorkerID, input.WorkspaceReview)
 	case "observe":
 		err = h.openaiOAuthService.ObserveCodexLoginForbidden(c.Request.Context(), id, input.WorkerID, input.Evidence)
 	case "fail":

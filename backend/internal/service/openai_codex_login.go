@@ -107,7 +107,8 @@ type CodexLoginRepository interface {
 	GetCodexLoginTask(context.Context, int64) (*ExcelLoginTask, error)
 	GetLoginTaskByID(context.Context, int64) (*ExcelLoginTask, error)
 	FindCodexLoginAccount(context.Context, string) (int64, error)
-	QueueCodexLogin(context.Context, int64, bool) (*ExcelLoginTask, error)
+	RecordCodexWorkspace(context.Context, int64, string, CodexWorkspaceReview) error
+	QueueCodexLogin(context.Context, int64, bool, ...string) (*ExcelLoginTask, error)
 	ListCodexLoginCandidates(context.Context) ([]int64, error)
 	HasActiveCodexLogins(context.Context) (bool, error)
 	ClaimCodexLogin(context.Context, string) (*ExcelLoginTask, error)
@@ -271,7 +272,7 @@ func (s *OpenAIOAuthService) CodexLoginStatus(ctx context.Context, id int64) (*E
 	if err != nil {
 		return nil, err
 	}
-	state := &ExcelLoginStatus{Config: c, Task: t, Runtime: s.ExcelLoginRuntimeStatus(), AutoPauseOnExpired: &a.AutoPauseOnExpired}
+	state := &ExcelLoginStatus{BoundWorkspace: a.GetCredential("chatgpt_account_id"), Config: c, Task: t, Runtime: s.ExcelLoginRuntimeStatus(), AutoPauseOnExpired: &a.AutoPauseOnExpired}
 	if a.ExpiresAt != nil {
 		expiresAt := a.ExpiresAt.Unix()
 		state.ExpiresAt = &expiresAt
@@ -358,7 +359,7 @@ func (s *OpenAIOAuthService) SaveCodexLogin(ctx context.Context, id int64, input
 	}
 	return s.CodexLoginStatus(ctx, id)
 }
-func (s *OpenAIOAuthService) QueueCodexLogin(ctx context.Context, id int64) (*ExcelLoginTask, error) {
+func (s *OpenAIOAuthService) QueueCodexLogin(ctx context.Context, id int64, reselect ...string) (*ExcelLoginTask, error) {
 	a, err := s.codexLoginAccount(ctx, id)
 	if err != nil {
 		return nil, err
@@ -370,7 +371,14 @@ func (s *OpenAIOAuthService) QueueCodexLogin(ctx context.Context, id int64) (*Ex
 	if err != nil {
 		return nil, err
 	}
-	t, err := r.QueueCodexLogin(ctx, id, true)
+	if len(reselect) > 0 {
+		target, err := NormalizeCodexPreferredWorkspaceID(reselect[0])
+		if err != nil || target == "" || a.GetCredential("chatgpt_account_id") == "" {
+			return nil, infraerrors.BadRequest("CODEX_RESELECT_INVALID", "请选择已绑定账号和目标工作空间")
+		}
+		reselect[0] = target
+	}
+	t, err := r.QueueCodexLogin(ctx, id, true, reselect...)
 	if err != nil {
 		return nil, err
 	}
@@ -484,7 +492,11 @@ func (s *OpenAIOAuthService) ClaimCodexLogin(ctx context.Context, worker string)
 	if p != nil {
 		proxy = p.URL()
 	}
-	return &ExcelLoginClaim{OAuthProfile: "codex", ExpectedWorkspace: a.GetCredential("chatgpt_account_id"), PreferredWorkspaceID: c.PreferredWorkspaceID, TaskID: t.ID, AccountID: a.ID, LoginEmail: c.LoginEmail, CredentialMode: "password_totp", Engine: "local_worker", Password: password, TOTPSecret: secret, ProxyURL: proxy}, nil
+	expected, preferred := a.GetCredential("chatgpt_account_id"), c.PreferredWorkspaceID
+	if t.WorkspaceReview.Target != "" {
+		expected, preferred = "", t.WorkspaceReview.Target
+	}
+	return &ExcelLoginClaim{OAuthProfile: "codex", ExpectedWorkspace: expected, PreferredWorkspaceID: preferred, TaskID: t.ID, AccountID: a.ID, LoginEmail: c.LoginEmail, CredentialMode: "password_totp", Engine: "local_worker", Password: password, TOTPSecret: secret, ProxyURL: proxy}, nil
 }
 func (s *OpenAIOAuthService) IsCodexLoginTask(ctx context.Context, id int64) (bool, error) {
 	r, err := s.codexLoginRepo()
@@ -548,6 +560,10 @@ func codexLoginTokenInfo(c map[string]any) (*OpenAITokenInfo, error) {
 	}
 	userInfo := it.GetUserInfo()
 	plan := strings.ToLower(strings.TrimSpace(firstNonEmptyExcel(userInfo.PlanType, at.OpenAIAuth.ChatGPTPlanType)))
+	accessPlan := strings.ToLower(strings.TrimSpace(at.OpenAIAuth.ChatGPTPlanType))
+	if accessPlan != "" && plan != accessPlan {
+		return nil, invalid
+	}
 	onlyPersonal, _ := c[CodexPersonalWorkspaceOnly].(bool)
 	if (onlyPersonal || excelMapString(c, CodexWorkspaceFallbackFrom) != "") && (!codexPersonalPlan(at.OpenAIAuth.ChatGPTPlanType) || !codexPersonalPlan(userInfo.PlanType)) {
 		return nil, invalid
@@ -569,16 +585,8 @@ func ValidateCodexLoginIdentity(stored, candidate map[string]any) (*OpenAITokenI
 }
 
 func validateCodexLoginIdentity(stored, candidate map[string]any, info *OpenAITokenInfo) error {
-	from := excelMapString(candidate, CodexWorkspaceFallbackFrom)
-	if from != "" {
-		// Only the same stored person/email may fall back to a verified personal
-		// workspace. A missing binding, another team or an unsolicited change fails.
-		if from != excelMapString(stored, "chatgpt_account_id") || from == info.ChatGPTAccountID ||
-			excelMapString(stored, "email") == "" || excelMapString(stored, "chatgpt_user_id") == "" || !codexPersonalPlan(info.PlanType) {
-			return errors.New("invalid Codex personal workspace fallback")
-		}
-		stored = maps.Clone(stored)
-		stored["chatgpt_account_id"] = info.ChatGPTAccountID
+	if excelMapString(candidate, CodexWorkspaceFallbackFrom) != "" {
+		return errors.New("personal workspace fallback is disabled")
 	}
 	return validateExcelIdentity(&Account{Credentials: stored}, info)
 }
@@ -600,7 +608,7 @@ func (s *OpenAIOAuthService) CompleteCodexLogin(ctx context.Context, id int64, w
 	}
 	info, err := codexLoginTokenInfo(c)
 	if err == nil {
-		err = validateCodexLoginIdentity(a.Credentials, c, info)
+		err = validateCodexLoginIdentity(codexWorkspaceBinding(a.Credentials, t.WorkspaceReview.Target), c, info)
 	}
 	if err != nil {
 		_ = s.FailExcelLogin(ctx, id, worker, "identity_mismatch")
@@ -613,6 +621,20 @@ func (s *OpenAIOAuthService) CompleteCodexLogin(ctx context.Context, id int64, w
 	if cfg == nil || cfg.Revision != t.ConfigRevision {
 		return nil, infraerrors.Conflict("CODEX_LOGIN_CONFIG_CHANGED", "登录设置已变更，未覆盖新设置")
 	}
+	if info.PlanType == "" || info.PlanType == "unknown" {
+		_ = s.FailExcelLogin(ctx, id, worker, "workspace_plan_pending")
+		return nil, infraerrors.BadRequest("CODEX_PLAN_PENDING", "套餐待确认，未更新账号")
+	}
+	initial := a.GetCredential("chatgpt_account_id") == ""
+	if initial && (info.PlanType == "free" || (cfg.PreferredWorkspaceID == "" &&
+		(info.PlanType != codexBusinessPremium || t.WorkspaceReview.Reason != "unique_premium" || t.WorkspaceReview.Selected != info.ChatGPTAccountID))) {
+		_ = s.FailExcelLogin(ctx, id, worker, "workspace_premium_unavailable")
+		return nil, infraerrors.BadRequest("CODEX_PREMIUM_UNAVAILABLE", "未确认唯一的 Business Premium 工作空间")
+	}
+	if t.WorkspaceReview.Selected != "" && t.WorkspaceReview.Selected != info.ChatGPTAccountID {
+		_ = s.FailExcelLogin(ctx, id, worker, "identity_mismatch")
+		return nil, infraerrors.BadRequest("CODEX_WORKSPACE_MISMATCH", "最终工作空间与选择不一致")
+	}
 	if a.GetCredential("chatgpt_account_id") == "" && cfg.PreferredWorkspaceID != "" && cfg.PreferredWorkspaceID != info.ChatGPTAccountID {
 		_ = s.FailExcelLogin(ctx, id, worker, "identity_mismatch")
 		return nil, infraerrors.BadRequest("CODEX_LOGIN_IDENTITY_MISMATCH", "授权工作区与指定工作区不一致")
@@ -622,7 +644,7 @@ func (s *OpenAIOAuthService) CompleteCodexLogin(ctx context.Context, id int64, w
 		return nil, infraerrors.BadRequest("CODEX_LOGIN_IDENTITY_MISMATCH", "授权邮箱与登录资料不一致")
 	}
 	safe := s.BuildAccountCredentials(info)
-	if excelMapString(c, CodexWorkspaceFallbackFrom) != "" {
+	if t.WorkspaceReview.Target != "" {
 		// A new workspace must not inherit the old team's billing metadata.
 		safe["organization_id"] = info.OrganizationID
 		safe["subscription_expires_at"] = info.SubscriptionExpiresAt
@@ -660,10 +682,6 @@ func (s *OpenAIOAuthService) CompleteCodexLogin(ctx context.Context, id int64, w
 			probeCancel()
 		}
 		astra = &result
-	}
-	if from := excelMapString(c, CodexWorkspaceFallbackFrom); from != "" {
-		safe[CodexWorkspaceFallbackFrom] = from
-		safe[CodexPersonalWorkspaceOnly], _ = c[CodexPersonalWorkspaceOnly].(bool)
 	}
 	if only, _ := c[CodexPersonalWorkspaceOnly].(bool); only {
 		safe[CodexPersonalWorkspaceOnly] = true

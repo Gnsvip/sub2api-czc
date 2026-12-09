@@ -64,34 +64,18 @@ class CodexProtocolTest(unittest.TestCase):
         cls.protocol, cls.http = codex_protocol, http_client
 
     def test_workspace_selection_preserves_business_and_original_identity(self):
-        p = {'id': 'personal', 'kind': 'personal', 'name': 'Personal'}
-        org = {'id': 'business', 'kind': 'organization', 'name': 'Custom name'}
-        for choices in ([p, org], [org, p]):
-            selection = self.protocol.choose_workspace({'workspaces': choices})
-            self.assertEqual(selection['workspace'], 'business')
-            self.assertTrue(selection['organization'])
-            selected = self.protocol.choose_workspace({'workspaces': choices}, 'personal', 'business')
-            self.assertEqual(selected['workspace'], 'personal', 'reauth ignores initial preference')
-        original = self.protocol.choose_workspace({'workspaces': [p, org]}, 'business')
-        self.assertEqual(original['workspace'], 'business')
-        fallback = self.protocol.choose_workspace({'workspaces': [p]}, 'former-business')
-        self.assertEqual(fallback['fallbackFrom'], 'former-business')
-        self.assertTrue(fallback['personalOnly'])
-        self.assertTrue(self.protocol.choose_workspace({'workspaces': [p]})['personalOnly'])
-
-    def test_workspace_selection_does_not_guess_or_choose_another_team(self):
-        choices = [{'id': 'a', 'kind': 'organization'}, {'id': 'b', 'kind': 'organization'}]
-        cases = [({'workspaces': choices}, '', '', 'workspace_selection_required'),
-                 ({'workspaces': choices}, 'gone', '', 'workspace_unavailable'),
-                 ({'workspaces': choices}, '', 'gone', 'workspace_unavailable'),
-                 ({'workspace_id': 'unclassified'}, '', '', 'workspace_unavailable'),
-                 ({'workspaces': [{'id': 'unknown'}]}, '', '', 'workspace_selection_required'),
-                 ({'workspaces': [choices[0], choices[0]]}, 'a', '', 'workspace_unavailable')]
-        for data, expected, preferred, code in cases:
+        free = {'id': 'personal', 'plan_type': 'free'}
+        premium = {'id': 'team', 'plan_type': self.protocol.PREMIUM}
+        for choices in ([free, premium], [premium, free]):
+            self.assertEqual(self.protocol.choose_workspace({'workspaces': choices})['workspace'], 'team')
+            self.assertEqual(self.protocol.choose_workspace({'workspaces': choices}, 'personal', 'team')['workspace'], 'personal')
+        for choices, expected, code in [
+                ([premium, dict(premium, id='other')], '', 'workspace_selection_required'),
+                ([free], 'old', 'workspace_unavailable'), ([free], '', 'workspace_premium_unavailable'),
+                ([premium, {'id': 'other'}], '', 'workspace_plan_pending'),
+                ([premium, premium], '', 'workspace_unavailable')]:
             with self.subTest(code=code), self.assertRaisesRegex(self.http.AuthStop, code):
-                self.protocol.choose_workspace(data, expected, preferred)
-        selected = self.protocol.choose_workspace({'workspaces': choices}, '', 'b')
-        self.assertEqual(selected['workspace'], 'b')
+                self.protocol.choose_workspace({'workspaces': choices}, expected)
 
     def token_fixture(self, plan='self_serve_business_prolite', workspace='business'):
         p = self.protocol
@@ -120,28 +104,18 @@ class CodexProtocolTest(unittest.TestCase):
             with self.subTest(field=field, side=side), self.assertRaisesRegex(self.http.AuthStop, 'identity_mismatch'):
                 p.credentials_from_tokens(self.tokens(a, i), claim)
 
-    def test_personal_fallback_requires_selection_and_both_token_plans(self):
+    def test_cross_workspace_and_conflicting_token_plan_rejected(self):
         p = self.protocol
-        claim = {'login_email': 'test@example.invalid', 'expected_workspace': 'old', 'preferred_workspace_id': 'ignored'}
-        a, i = self.token_fixture('plus', 'personal')
-        selection = p.choose_workspace({'workspaces': [{'id': 'personal', 'kind': 'personal'}]}, 'old')
-        credentials = p.credentials_from_tokens(self.tokens(a, i), claim, selection)
-        self.assertEqual(credentials['codex_workspace_fallback_from'], 'old')
-        self.assertTrue(credentials['codex_personal_workspace_only'])
-        for bad in (None, {**selection, 'fallbackFrom': 'wrong'}, {**selection, 'workspace': 'wrong'}):
-            with self.assertRaisesRegex(self.http.AuthStop, 'identity_mismatch'):
-                p.credentials_from_tokens(self.tokens(a, i), claim, bad)
+        a, i = self.token_fixture('free', 'personal')
+        with self.assertRaisesRegex(self.http.AuthStop, 'identity_mismatch'):
+            p.credentials_from_tokens(self.tokens(a, i), {'login_email': 'test@example.invalid', 'expected_workspace': 'old'})
+        a, i = self.token_fixture()
         i[p.AUTH]['chatgpt_plan_type'] = 'team'
         with self.assertRaisesRegex(self.http.AuthStop, 'identity_mismatch'):
-            p.credentials_from_tokens(self.tokens(a, i), claim, selection)
-
-    def test_initial_preferred_workspace_and_organization_plan_are_checked(self):
-        p = self.protocol
-        a, i = self.token_fixture()
-        for claim, selection in [({'login_email': 'test@example.invalid', 'preferred_workspace_id': 'wrong'}, None),
-                                  ({'login_email': 'test@example.invalid'}, {'workspace': 'business', 'personal': True})]:
-            with self.assertRaisesRegex(self.http.AuthStop, 'identity_mismatch'):
-                p.credentials_from_tokens(self.tokens(a, i), claim, selection)
+            p.credentials_from_tokens(self.tokens(a, i), {'login_email': 'test@example.invalid', 'preferred_workspace_id': 'business'})
+        a, i = self.token_fixture('', 'team')
+        with self.assertRaisesRegex(self.http.AuthStop, 'workspace_plan_pending'):
+            p.credentials_from_tokens(self.tokens(a, i), {'login_email': 'test@example.invalid', 'expected_workspace': 'team'})
 
     def test_auth_transport_blocks_foreign_destinations_and_post_redirects(self):
         http = self.http

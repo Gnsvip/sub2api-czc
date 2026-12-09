@@ -15,7 +15,7 @@ import threading
 import time
 
 FAILURES = frozenset({"security_check", "additional_verification", "password_rejected", "totp_rejected",
-                     "identity_mismatch", "workspace_unavailable", "workspace_selection_required", "proxy_unavailable", "timeout", "transport_error",
+                     "identity_mismatch", "workspace_unavailable", "workspace_selection_required", "workspace_plan_pending", "workspace_premium_unavailable", "proxy_unavailable", "timeout", "transport_error",
                      "account_blocked", "rate_limited", "service_error", "verification_failed", "worker_failed"})
 STAGES = frozenset({"starting", "protocol_connecting", "email_submitted",
                    "password_submitted", "mfa_submitted", "waiting_callback", "exchanging_token",
@@ -249,6 +249,10 @@ def run_protocol(api, claim, worker, root=None):
                 if event.get("type") == "stage" and event.get("stage") in STAGES:
                     last_stage = event["stage"]
                     worker._best_effort_progress(api, task_id, event["stage"])
+                elif event.get("type") == "workspaces":
+                    api._post(f"/api/v1/internal/openai-reauth/{task_id}/workspaces",
+                              {"worker_id": api.config.worker_id, "workspace_review": {
+                                  key: event.get(key) for key in ("choices", "selected", "reason")}})
                 elif event.get("type") == "forbidden":
                     evidence = event.get("evidence")
                     if valid_evidence(evidence):

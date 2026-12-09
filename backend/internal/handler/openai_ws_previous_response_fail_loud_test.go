@@ -65,7 +65,7 @@ func TestOpenAIResponsesWebSocket_FirstFrameStickyMissFailsLoudlyWithPreviousRes
 	cfg.Gateway.MaxAccountSwitches = 2
 
 	accountRepo := &openAIWSFailoverHandlerAccountRepoStub{accounts: accounts}
-	rateLimitSvc := service.NewRateLimitService(accountRepo, nil, cfg, nil, nil)
+	rateLimitSvc := service.NewRateLimitService(accountRepo, nil, cfg, nil)
 	billingCacheSvc := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
 	t.Cleanup(billingCacheSvc.Stop)
 	gatewaySvc := service.NewOpenAIGatewayService(
@@ -228,7 +228,7 @@ func TestOpenAIResponsesWebSocket_FirstFrameStickyHitContinuesWithPreviousRespon
 	cfg.Gateway.MaxAccountSwitches = 2
 
 	accountRepo := &openAIWSFailoverHandlerAccountRepoStub{accounts: accounts}
-	rateLimitSvc := service.NewRateLimitService(accountRepo, nil, cfg, nil, nil)
+	rateLimitSvc := service.NewRateLimitService(accountRepo, nil, cfg, nil)
 	billingCacheSvc := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
 	t.Cleanup(billingCacheSvc.Stop)
 	gatewaySvc := service.NewOpenAIGatewayService(

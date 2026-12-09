@@ -291,7 +291,7 @@ func newCompositePoolPolicyTestRouter(t *testing.T, in poolPolicyRouterInput) (*
 	)
 
 	handlers := &handler.Handlers{
-		Gateway: handler.NewGatewayHandler(
+		Gateway: handler.NewGatewayHandlerWithGoogleServices(
 			genericGateway, openAIGateway, nil, nil, nil,
 			concurrencyService, billingCache, nil, nil, nil, nil, nil, nil,
 			cfg, nil,

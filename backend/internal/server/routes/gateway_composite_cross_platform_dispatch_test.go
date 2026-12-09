@@ -457,7 +457,7 @@ func TestCompositeAmbiguousModelChatCompletionsForwardedViaOpenAIGatewayUpstream
 	)
 
 	handlers := &handler.Handlers{
-		Gateway: handler.NewGatewayHandler(
+		Gateway: handler.NewGatewayHandlerWithGoogleServices(
 			genericGateway, nil, nil, nil, nil,
 			concurrencyService, billingCache, nil, nil, nil, nil, nil, nil,
 			cfg, nil,

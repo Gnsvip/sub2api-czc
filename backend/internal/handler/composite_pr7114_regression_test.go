@@ -221,7 +221,7 @@ func TestClaudeCodeOnlyFallback_ExplicitCompositeRouteSecondAttemptFailoverSucce
 		Endpoint:       service.CompositeRouteEndpointAny,
 		Enabled:        true,
 	}}})
-	rateLimitSvc := service.NewRateLimitService(nil, nil, cfg, nil, nil)
+	rateLimitSvc := service.NewRateLimitService(nil, nil, cfg, nil)
 	gwSvc := service.NewGatewayService(
 		nil, groupRepo, usageRepo, nil, nil, nil, nil, nil, cfg, snap, nil, bs, rateLimitSvc, nil, nil,
 		gwUpstream, nil, nil, nil, nil, nil, nil, nil, nil, nil, compositeResolver, nil, nil,

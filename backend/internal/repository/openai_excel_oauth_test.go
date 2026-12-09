@@ -386,7 +386,7 @@ func TestExcelLoginPostgresQueueAndGrantGuards(t *testing.T) {
 		_, e := db.Exec(`UPDATE openai_excel_login_tasks SET status='cancelled' WHERE status IN ('queued','running')`)
 		require.NoError(t, e)
 		codexCandidate := map[string]any{"client_id": openai.ClientID, "refresh_token": "codex-refresh", "email": "user@example.com", "chatgpt_account_id": "workspace", "chatgpt_user_id": "user"}
-		auth := map[string]any{"chatgpt_account_id": "workspace", "chatgpt_user_id": "user"}
+		auth := map[string]any{"chatgpt_account_id": "workspace", "chatgpt_user_id": "user", "chatgpt_plan_type": "pro"}
 		codexCandidate["access_token"] = jwt(map[string]any{"client_id": openai.ClientID, "exp": time.Now().Add(time.Hour).Unix(), "https://api.openai.com/auth": auth})
 		codexCandidate["id_token"] = jwt(map[string]any{"aud": []string{openai.ClientID}, "exp": time.Now().Add(time.Hour).Unix(), "email": "user@example.com", "https://api.openai.com/auth": auth})
 		healthyAstra := func() *service.CodexLoginAstraResult {
@@ -554,6 +554,12 @@ func TestExcelLoginPostgresQueueAndGrantGuards(t *testing.T) {
 				_, e = db.Exec(`INSERT INTO openai_excel_oauth_credentials(account_id,credentials_ciphertext) VALUES($1,'preserve-excel')`, id)
 				require.NoError(t, e)
 				worker := "worker-a"
+				if scenario == "first authorization without pending flag" || scenario == "wrong first workspace" {
+					require.NoError(t, repo.RecordCodexWorkspace(ctx, queued.ID, worker, service.CodexWorkspaceReview{
+						Selected: "workspace", Reason: "specified",
+						Choices: []service.CodexWorkspaceChoice{{ID: "workspace", Plan: "pro"}},
+					}))
+				}
 				switch scenario {
 				case "other worker":
 					worker = "worker-b"

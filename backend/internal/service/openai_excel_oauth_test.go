@@ -889,7 +889,11 @@ func TestCodexLoginSecretsVerificationAndBPSIsolation(t *testing.T) {
 	require.Equal(t, "acct-1", reader.account.GetCredential("chatgpt_account_id"))
 	// Only an explicit administrator task permits changing workspace.
 	delete(personal, CodexWorkspaceFallbackFrom)
-	repo.task.WorkspaceReview.Target = "personal"
+	repo.task.WorkspaceReview = CodexWorkspaceReview{Mode: "reselect", Target: "personal", Selected: "personal", Reason: "specified",
+		Choices: []CodexWorkspaceChoice{{ID: "personal", Plan: codexBusinessPremium}}}
+	_, err = oauth.CompleteCodexLogin(ctx, 9, "worker", personal)
+	require.Error(t, err, "a token for a different plan must not replace the previous credentials")
+	repo.task.WorkspaceReview.Choices[0].Plan = "free"
 	result, err = oauth.CompleteCodexLogin(ctx, 9, "worker", personal)
 	require.NoError(t, err)
 	require.Equal(t, "succeeded_personal_workspace_only_free_plan", result.Stage)

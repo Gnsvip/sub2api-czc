@@ -184,7 +184,7 @@ def run_protocol(api, claim, worker, root=None):
     if sys.platform.startswith("linux"):
         command = [python, str(Path(__file__).resolve()), "--protocol-supervisor", str(os.getpid()), *command]
     payload = {key: str(claim.get(key) or "") for key in
-               ("login_email", "password", "totp_secret", "proxy_url", "expected_workspace", "preferred_workspace_id")}
+               ("login_email", "password", "totp_secret", "proxy_url", "expected_workspace", "preferred_workspace_id", "workspace_mode")}
     # No credentials in argv, process environment, screenshots, traces or files.
     with tempfile.TemporaryDirectory(prefix="sub2api-codex-protocol-") as temp:
         env = {"PATH": os.defpath, "LANG": "C.UTF-8", "HOME": temp, "TMPDIR": temp,
@@ -249,6 +249,10 @@ def run_protocol(api, claim, worker, root=None):
                 if event.get("type") == "stage" and event.get("stage") in STAGES:
                     last_stage = event["stage"]
                     worker._best_effort_progress(api, task_id, event["stage"])
+                elif event.get("type") == "workspace_result":
+                    api._post(f"/api/v1/internal/openai-reauth/{task_id}/workspaces",
+                              {"worker_id": api.config.worker_id, "workspace_review": {
+                                  key: event.get(key) for key in ("final", "plan")}})
                 elif event.get("type") == "workspaces":
                     api._post(f"/api/v1/internal/openai-reauth/{task_id}/workspaces",
                               {"worker_id": api.config.worker_id, "workspace_review": {

@@ -496,7 +496,7 @@ func (s *OpenAIOAuthService) ClaimCodexLogin(ctx context.Context, worker string)
 	if t.WorkspaceReview.Target != "" {
 		expected, preferred = "", t.WorkspaceReview.Target
 	}
-	return &ExcelLoginClaim{OAuthProfile: "codex", ExpectedWorkspace: expected, PreferredWorkspaceID: preferred, TaskID: t.ID, AccountID: a.ID, LoginEmail: c.LoginEmail, CredentialMode: "password_totp", Engine: "local_worker", Password: password, TOTPSecret: secret, ProxyURL: proxy}, nil
+	return &ExcelLoginClaim{OAuthProfile: "codex", ExpectedWorkspace: expected, PreferredWorkspaceID: preferred, WorkspaceMode: t.WorkspaceReview.Mode, TaskID: t.ID, AccountID: a.ID, LoginEmail: c.LoginEmail, CredentialMode: "password_totp", Engine: "local_worker", Password: password, TOTPSecret: secret, ProxyURL: proxy}, nil
 }
 func (s *OpenAIOAuthService) IsCodexLoginTask(ctx context.Context, id int64) (bool, error) {
 	r, err := s.codexLoginRepo()
@@ -621,7 +621,7 @@ func (s *OpenAIOAuthService) CompleteCodexLogin(ctx context.Context, id int64, w
 	if cfg == nil || cfg.Revision != t.ConfigRevision {
 		return nil, infraerrors.Conflict("CODEX_LOGIN_CONFIG_CHANGED", "登录设置已变更，未覆盖新设置")
 	}
-	if info.PlanType == "" || info.PlanType == "unknown" {
+	if !knownCodexWorkspacePlan(info.PlanType) {
 		_ = s.FailExcelLogin(ctx, id, worker, "workspace_plan_pending")
 		return nil, infraerrors.BadRequest("CODEX_PLAN_PENDING", "套餐待确认，未更新账号")
 	}
@@ -631,9 +631,9 @@ func (s *OpenAIOAuthService) CompleteCodexLogin(ctx context.Context, id int64, w
 		_ = s.FailExcelLogin(ctx, id, worker, "workspace_premium_unavailable")
 		return nil, infraerrors.BadRequest("CODEX_PREMIUM_UNAVAILABLE", "未确认唯一的 Business Premium 工作空间")
 	}
-	if t.WorkspaceReview.Selected != "" && t.WorkspaceReview.Selected != info.ChatGPTAccountID {
+	if !t.WorkspaceReview.MatchesToken(info) {
 		_ = s.FailExcelLogin(ctx, id, worker, "identity_mismatch")
-		return nil, infraerrors.BadRequest("CODEX_WORKSPACE_MISMATCH", "最终工作空间与选择不一致")
+		return nil, infraerrors.BadRequest("CODEX_WORKSPACE_MISMATCH", "最终工作空间或套餐与选择不一致")
 	}
 	if a.GetCredential("chatgpt_account_id") == "" && cfg.PreferredWorkspaceID != "" && cfg.PreferredWorkspaceID != info.ChatGPTAccountID {
 		_ = s.FailExcelLogin(ctx, id, worker, "identity_mismatch")

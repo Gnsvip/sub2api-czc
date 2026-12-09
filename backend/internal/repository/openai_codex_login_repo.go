@@ -294,18 +294,25 @@ func (r *openAIExcelOAuthRepository) FinishCodexLogin(ctx context.Context, id in
 	if err != nil {
 		return false, err
 	}
-	var active int64
-	err = tx.QueryRowContext(ctx, `SELECT t.id FROM openai_excel_login_tasks t JOIN openai_codex_login_configs c ON c.account_id=t.account_id JOIN accounts a ON a.id=t.account_id
+	var lockedReview []byte
+	err = tx.QueryRowContext(ctx, `SELECT t.workspace_review FROM openai_excel_login_tasks t JOIN openai_codex_login_configs c ON c.account_id=t.account_id JOIN accounts a ON a.id=t.account_id
  WHERE t.id=$1 AND t.oauth_profile='codex' AND t.worker_id=$2 AND t.status='running' AND t.created_at>NOW()-INTERVAL '30 minutes' AND c.revision=t.config_revision
  AND MD5(a.credentials::text)=t.expected_credentials_hash
  AND `+codexLoginTaskWithinExpirySQL+`
  AND `+codexLoginAccountStateSQL+`=(t.expected_account_state-'manual_authorization')
- AND (COALESCE(a.credentials->>'chatgpt_account_id','')<>'' OR c.preferred_workspace_id='' OR c.preferred_workspace_id=$3) FOR UPDATE OF c,t`, id, worker, tokenInfo.ChatGPTAccountID).Scan(&active)
+ AND (COALESCE(a.credentials->>'chatgpt_account_id','')<>'' OR c.preferred_workspace_id='' OR c.preferred_workspace_id=$3) FOR UPDATE OF c,t`, id, worker, tokenInfo.ChatGPTAccountID).Scan(&lockedReview)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
+	}
+	var reviewed service.CodexWorkspaceReview
+	if err := json.Unmarshal(lockedReview, &reviewed); err != nil {
+		return false, err
+	}
+	if !reviewed.MatchesToken(tokenInfo) || (reviewed.Mode == "initial" && tokenInfo.PlanType == "free") {
+		return false, nil
 	}
 	// Merge only verified token fields; preserve model mappings, proxy/group settings
 	// and any explicit administrator scheduling pause.
@@ -367,7 +374,7 @@ func (r *openAIExcelOAuthRepository) FinishCodexLogin(ctx context.Context, id in
 	if err = enqueueSchedulerOutbox(ctx, tx, service.SchedulerOutboxEventAccountChanged, &accountID, nil, nil); err != nil {
 		return false, err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE openai_excel_login_tasks SET status='succeeded',stage=$2,error_code='',workspace_review=workspace_review||jsonb_build_object('final',$3::text,'plan',$4::text),updated_at=NOW() WHERE id=$1`, id, service.CodexLoginCompletionStage(candidate, astra, freePlanRecovery), tokenInfo.ChatGPTAccountID, tokenInfo.PlanType)
+	_, err = tx.ExecContext(ctx, `UPDATE openai_excel_login_tasks SET status='succeeded',stage=$2,error_code='',workspace_review=CASE WHEN workspace_review->>'mode'='reauthorization' AND COALESCE(workspace_review->>'selected','')='' THEN workspace_review||jsonb_build_object('selected',$3::text,'reason','original') ELSE workspace_review END||jsonb_build_object('final',$3::text,'plan',$4::text),updated_at=NOW() WHERE id=$1`, id, service.CodexLoginCompletionStage(candidate, astra, freePlanRecovery), tokenInfo.ChatGPTAccountID, tokenInfo.PlanType)
 	if err != nil {
 		return false, err
 	}
@@ -379,7 +386,11 @@ func (r *openAIExcelOAuthRepository) RecordCodexWorkspace(ctx context.Context, i
 	if err != nil {
 		return err
 	}
-	result, err := r.db.ExecContext(ctx, `UPDATE openai_excel_login_tasks SET workspace_review=(workspace_review-'choices'-'selected'-'reason')||$3::jsonb WHERE id=$1 AND worker_id=$2 AND status='running' AND oauth_profile='codex'`, id, worker, data)
+	query := `UPDATE openai_excel_login_tasks SET workspace_review=(workspace_review-'choices'-'selected'-'reason')||$3::jsonb WHERE id=$1 AND worker_id=$2 AND status='running' AND oauth_profile='codex'`
+	if review.Final != "" {
+		query = `UPDATE openai_excel_login_tasks SET workspace_review=workspace_review||$3::jsonb WHERE id=$1 AND worker_id=$2 AND status='running' AND oauth_profile='codex'`
+	}
+	result, err := r.db.ExecContext(ctx, query, id, worker, data)
 	if err != nil {
 		return err
 	}

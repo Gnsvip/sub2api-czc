@@ -74,6 +74,7 @@ type ExcelLoginStatus struct {
 
 // Secret fields exist only on the authenticated internal worker response.
 type ExcelLoginClaim struct {
+	WorkspaceMode        string `json:"workspace_mode,omitempty"`
 	OAuthProfile         string `json:"oauth_profile"`
 	ExpectedWorkspace    string `json:"expected_workspace"`
 	PreferredWorkspaceID string `json:"preferred_workspace_id,omitempty"`

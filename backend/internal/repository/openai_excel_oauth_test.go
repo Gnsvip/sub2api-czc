@@ -1027,6 +1027,26 @@ func TestExcelLoginPostgresQueueAndGrantGuards(t *testing.T) {
 			var workspace string
 			require.NoError(t, db.QueryRow(`SELECT credentials->>'chatgpt_account_id' FROM accounts WHERE id=$1`, id).Scan(&workspace))
 			require.Equal(t, "workspace", workspace)
+			failed, e := repo.FailExcelLogin(ctx, queued.ID, "personal-fallback", "identity_mismatch")
+			require.NoError(t, e)
+			require.True(t, failed)
+			_, e = db.Exec(`UPDATE openai_excel_login_tasks SET updated_at=NOW()-interval '2 minutes' WHERE id=$1`, queued.ID)
+			require.NoError(t, e)
+			correction, e := repo.QueueCodexLogin(ctx, id, true, "personal")
+			require.NoError(t, e)
+			claimed, e = repo.ClaimCodexLogin(ctx, "correction")
+			require.NoError(t, e)
+			require.Equal(t, correction.ID, claimed.ID)
+			review := service.CodexWorkspaceReview{Choices: []service.CodexWorkspaceChoice{{ID: "personal", Plan: "free"}}, Selected: "personal", Reason: "specified"}
+			require.NoError(t, repo.RecordCodexWorkspace(ctx, correction.ID, "correction", review))
+			delete(personal, service.CodexWorkspaceFallbackFrom)
+			ok, e = repo.FinishCodexLogin(ctx, correction.ID, "correction", personal, nil)
+			require.NoError(t, e)
+			require.True(t, ok)
+			ok, e = repo.FinishCodexLogin(ctx, queued.ID, "personal-fallback", codexCandidate, healthyAstra())
+			require.False(t, ok)
+			require.NoError(t, db.QueryRow(`SELECT credentials->>'chatgpt_account_id' FROM accounts WHERE id=$1`, id).Scan(&workspace))
+			require.Equal(t, "personal", workspace)
 		})
 		t.Run("initial attempt plus three retries after 60 seconds and success resets budget", func(t *testing.T) {
 			const id int64 = 1100

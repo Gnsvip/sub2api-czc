@@ -100,7 +100,7 @@ class WorkspaceOAuthClient(OAuthClient):
                                 plan = account.get('plan_type') or entry.get('entitlement', {}).get('subscription_plan')
                                 if wid in choices and isinstance(plan, str) and plan in KNOWN_PLANS:
                                     choices[wid] = plan
-            except (Exception,):
+            except (AttributeError, TypeError, ValueError, OSError, RuntimeError):
                 pass  # Unavailable or unrecognized metadata stays unknown.
         choices_data = {'workspaces': [{'id': wid, 'plan_type': plan} for wid, plan in choices.items()]}
         try:
@@ -137,7 +137,7 @@ def decode_token(raw):
         raise AuthStop('identity_mismatch') from None
 
 
-def credentials_from_tokens(tokens, claim, selection=None):
+def credentials_from_tokens(tokens, claim, selection=None, report_final=None):
     if not isinstance(tokens, dict) or not isinstance(tokens.get('refresh_token'), str) or not tokens['refresh_token']:
         raise AuthStop('identity_mismatch')
     access, identity = decode_token(tokens.get('access_token')), decode_token(tokens.get('id_token'))
@@ -151,6 +151,12 @@ def credentials_from_tokens(tokens, claim, selection=None):
     audience = [audience] if isinstance(audience, str) else audience if isinstance(audience, list) else []
     expected, preferred = claim.get('expected_workspace'), claim.get('preferred_workspace_id')
     access_plan, id_plan = a.get('chatgpt_plan_type'), i.get('chatgpt_plan_type')
+    if (report_final and email == str(claim.get('login_email', '')).lower()
+            and isinstance(workspace, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,128}', workspace)):
+        observed = access_plan or id_plan
+        if not isinstance(observed, str) or observed not in KNOWN_PLANS or (access_plan and id_plan and access_plan != id_plan):
+            observed = 'unknown'
+        report_final(workspace, observed)
     if access_plan and id_plan and access_plan != id_plan:
         raise AuthStop('identity_mismatch')
     plan = access_plan or id_plan
@@ -168,7 +174,7 @@ def credentials_from_tokens(tokens, claim, selection=None):
         raise AuthStop('workspace_plan_pending')
     if not expected and not preferred and (selection.get('reason') != 'unique_premium' or plan != PREMIUM):
         raise AuthStop('workspace_selection_required')
-    if not expected and plan == 'free':
+    if not expected and claim.get("workspace_mode") != "reselect" and plan == 'free':
         raise AuthStop('workspace_premium_unavailable')
     credentials = {key: tokens[key] for key in ('access_token', 'refresh_token', 'id_token')}
     credentials.update(client_id=OAUTH_CLIENT_ID, email=identity['email'], chatgpt_account_id=workspace,
@@ -298,7 +304,12 @@ def authorize(claim, progress):
         if not result.get('callback_url_validated') or not result.get('code') or result.get('state') != state:
             raise AuthStop('identity_mismatch')
         tokens = oauth._exchange_code_for_tokens(result['code'], verifier, chat.ua, chat.impersonate)
-        return credentials_from_tokens(tokens, claim, oauth.selection)
+        # Direct OAuth callbacks may omit the workspace picker page. Resolve
+        # the candidate set before accepting a first grant or a correction.
+        if not oauth.selection and not claim.get('expected_workspace'):
+            oauth._extract_workspace_id_from_session()
+        return credentials_from_tokens(tokens, claim, oauth.selection,
+            lambda wid, plan: progress.emit('workspace_result', final=wid, plan=plan))
     finally:
         if chat is not None:
             chat.session.close()

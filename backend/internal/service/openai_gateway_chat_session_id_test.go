@@ -83,7 +83,12 @@ func TestOpenAIChatSessionIDHeaderDisabledKeepsHeaders(t *testing.T) {
 	for name, account := range disabled {
 		t.Run(name, func(t *testing.T) {
 			got := sendOpenAIChatSessionTestRequest(t, 7, account, client, `{"model":"deepseek-v4.1-flash","prompt_cache_key":"pck-1"}`)
-			require.Equal(t, want, got)
+			expected := want.Clone()
+			if account.IsOpenAIApiKey() {
+				// The custom base URL keeps the caller-supplied session header when derivation is off.
+				expected.Set("X-Session-ID", "client-session")
+			}
+			require.Equal(t, expected, got)
 		})
 	}
 }

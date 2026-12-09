@@ -208,22 +208,10 @@ func (s *GatewayService) ForwardAsChatCompletions(
 			}
 		}
 
-		recordConvertedUpstreamHTTPError(c, account, resp, upstreamMsg)
 		// Non-failover error: keep the upstream status in Ops, but do not leak
 		// upstream-only statuses or messages (for example 410 Gone from a
 		// migrated base URL) to the client. Configured passthrough rules win.
-		setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, "")
-		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
-			ProxyID:            opsUpstreamProxyID(account),
-			ProxyName:          opsUpstreamProxyName(account),
-			Platform:           account.Platform,
-			AccountID:          account.ID,
-			AccountName:        account.Name,
-			UpstreamStatusCode: resp.StatusCode,
-			UpstreamRequestID:  resp.Header.Get("x-request-id"),
-			Kind:               "http_error",
-			Message:            upstreamMsg,
-		})
+		recordConvertedUpstreamHTTPError(c, account, resp, upstreamMsg)
 		if status, errType, errMsg, matched := applyErrorPassthroughRule(
 			c, account.Platform, resp.StatusCode, respBody,
 			http.StatusBadGateway, convertedUpstreamErrorCode(resp.StatusCode), "Upstream request failed",
@@ -233,7 +221,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		}
 
 		statusCode, message := mapCompatClientError(resp.StatusCode, upstreamMsg)
-		writeGatewayCCError(c, statusCode, "server_error", message)
+		writeGatewayCCError(c, statusCode, convertedUpstreamErrorCode(statusCode), message)
 		return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 	}
 

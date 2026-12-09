@@ -226,18 +226,7 @@ func (s *GatewayService) forwardAsResponsesWithoutHostedWebSearch(
 		// Non-failover error: keep the upstream status in Ops, but do not leak
 		// upstream-only statuses or messages (for example 410 Gone from a
 		// migrated base URL) to the client. Configured passthrough rules win.
-		setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, "")
-		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
-			ProxyID:            opsUpstreamProxyID(account),
-			ProxyName:          opsUpstreamProxyName(account),
-			Platform:           account.Platform,
-			AccountID:          account.ID,
-			AccountName:        account.Name,
-			UpstreamStatusCode: resp.StatusCode,
-			UpstreamRequestID:  resp.Header.Get("x-request-id"),
-			Kind:               "http_error",
-			Message:            upstreamMsg,
-		})
+		recordConvertedUpstreamHTTPError(c, account, resp, upstreamMsg)
 		if status, errType, errMsg, matched := applyErrorPassthroughRule(
 			c, account.Platform, resp.StatusCode, respBody,
 			http.StatusBadGateway, "server_error", "Upstream request failed",
@@ -247,8 +236,7 @@ func (s *GatewayService) forwardAsResponsesWithoutHostedWebSearch(
 		}
 
 		statusCode, message := mapCompatClientError(resp.StatusCode, upstreamMsg)
-		recordConvertedUpstreamHTTPError(c, account, resp, upstreamMsg)
-		writeResponsesError(c, statusCode, convertedUpstreamErrorCode(resp.StatusCode), message)
+		writeResponsesError(c, statusCode, convertedUpstreamErrorCode(statusCode), message)
 		return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 	}
 

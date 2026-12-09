@@ -434,6 +434,7 @@ func TestCompositeAmbiguousModelChatCompletionsForwardedViaOpenAIGatewayUpstream
 	compositeResolver := service.NewCompositeRouteResolver(nil)
 
 	cfg := &config.Config{RunMode: config.RunModeSimple}
+	cfg.Gateway.OpenAITiboRoute.Enabled = new(false)
 	cfg.Gateway.MaxBodySize = 1024 * 1024
 	cfg.Gateway.TextMaxBodySize = 1024 * 1024
 	cfg.Gateway.MaxAccountSwitches = 3

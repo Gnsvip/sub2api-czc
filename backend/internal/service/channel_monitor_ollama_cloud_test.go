@@ -29,10 +29,8 @@ func TestOllamaCloudMonitorProviderAllowlists(t *testing.T) {
 	require.NoError(t, validateCheckMode(MonitorProviderOllamaCloud, MonitorCheckModeQuotaProbe))
 }
 
-// 行为钉：opencode_go 在 handler binding 里放行、但 service 层 monitorProviders
-// 没有（upstream 有单独修复，本分支尚未合入）——钉住现状，防止被误认为本批回归。
-func TestOpenCodeGoMonitorProviderStillMissingFromServiceAllowlist(t *testing.T) {
-	require.ErrorIs(t, validateProvider("opencode_go"), ErrChannelMonitorInvalidProvider)
+func TestOpenCodeGoMonitorProviderRemainsAvailable(t *testing.T) {
+	require.NoError(t, validateProvider("opencode_go"))
 }
 
 // --- 探活 adapter ---

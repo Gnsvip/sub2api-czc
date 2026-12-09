@@ -1766,6 +1766,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					result.wsReplayInput = nil
 					result.wsReplayInputExists = false
 				}
+				if terminateOnRelayedError && !turnInterrupt.requested {
+					return settledTerminal(), nil
+				}
 				if turnInterrupt.ready() {
 					if !turnInterrupt.reusable() {
 						lease.MarkBroken()

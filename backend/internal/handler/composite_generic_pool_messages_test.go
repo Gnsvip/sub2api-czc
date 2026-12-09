@@ -161,6 +161,9 @@ func newCompositePoolMessagesHarness(t *testing.T, accounts []*service.Account) 
 	group := &service.Group{ID: groupID, Platform: service.PlatformComposite, Status: service.StatusActive, Hydrated: true}
 
 	cfg := &config.Config{RunMode: config.RunModeSimple}
+	// This harness counts client forwarding attempts. Route health probes have their own tests.
+	probeEnabled := false
+	cfg.Gateway.OpenAITiboRoute.Enabled = &probeEnabled
 	cfg.Security = config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{Enabled: false}}
 
 	usageRepo := &compositePoolUsageLogRepo{}

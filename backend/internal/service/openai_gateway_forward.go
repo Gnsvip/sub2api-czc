@@ -958,9 +958,6 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 		if requestView.HasSafetyIdentifier {
 			markPatchDelete("safety_identifier")
 		}
-		if requestView.HasPromptCacheOptions {
-			markPatchDelete("prompt_cache_options")
-		}
 	}
 	// Ollama Cloud（实际 Responses 上游为 ollama.com）输出上限 clamp：对 Codex 与
 	// 非 Codex 客户端一律执行（真实 Codex 客户端同样会带超限 max_output_tokens 被

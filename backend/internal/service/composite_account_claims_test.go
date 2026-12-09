@@ -97,6 +97,8 @@ func TestCompositeAccountClaimsModel_OpenAIOAuthKeepsServableRestriction(t *test
 			"model_mapping": map[string]any{"deepseek-v4-pro": "deepseek-v4-pro"},
 		},
 	}
+	require.False(t, CompositeAccountClaimsModel(mapped, "deepseek-v4-pro"), "native OAuth ignores legacy mappings")
+	mapped.Extra = map[string]any{"openai_passthrough": true, "openai_passthrough_model_filter": true}
 	require.True(t, CompositeAccountClaimsModel(mapped, "deepseek-v4-pro"))
 }
 

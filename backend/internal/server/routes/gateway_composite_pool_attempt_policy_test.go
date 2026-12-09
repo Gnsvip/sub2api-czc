@@ -380,6 +380,7 @@ func newCompositePoolAttemptPolicyRouter(t *testing.T, in attemptPolicyRouterInp
 	}
 
 	cfg := &config.Config{RunMode: config.RunModeStandard}
+	cfg.Gateway.OpenAITiboRoute.Enabled = new(false)
 	cfg.Default.RateMultiplier = 1
 	cfg.Gateway.MaxBodySize = 1024 * 1024
 	cfg.Gateway.TextMaxBodySize = 1024 * 1024

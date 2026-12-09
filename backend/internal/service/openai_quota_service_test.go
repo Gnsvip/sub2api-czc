@@ -111,6 +111,10 @@ func TestResetCreditUsesAccountCredentials(t *testing.T) {
 	tokenProvider := NewOpenAITokenProvider(repo, tokenCache, nil)
 	var body map[string]string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/backend-api/wham/rate-limit-reset-credits" {
+			http.NotFound(w, r)
+			return
+		}
 		require.Equal(t, http.MethodPost, r.Method)
 		require.Equal(t, "/backend-api/wham/rate-limit-reset-credits/consume", r.URL.Path)
 		require.Equal(t, "account-reset", r.Header.Get("chatgpt-account-id"))

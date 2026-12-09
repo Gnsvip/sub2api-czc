@@ -18,6 +18,7 @@ import (
 
 func newWSFailLoudTestConfig() *config.Config {
 	cfg := &config.Config{}
+	cfg.Gateway.OpenAITiboRoute.Enabled = new(false)
 	cfg.Security.URLAllowlist.Enabled = false
 	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
 	cfg.Gateway.OpenAIWS.Enabled = true
@@ -346,6 +347,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_PreflightPingFai
 	}()
 
 	cfg := newWSFailLoudTestConfig()
+	cfg.Gateway.OpenAIWS.ClientPingEnabled = true
 	firstConn := &openAIWSPreflightFailConn{
 		events: [][]byte{
 			[]byte(`{"type":"response.completed","response":{"id":"resp_ping_delta_1","model":"gpt-5.1","usage":{"input_tokens":1,"output_tokens":1}}}`),

@@ -85,7 +85,7 @@ func newOpenAIResetRetryForward(t *testing.T, upstream HTTPUpstream, ctx context
 	}
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body)).WithContext(ctx)
 	c.Request.Header.Set("Content-Type", "application/json")
-	return c, rec, body, &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+	return c, rec, body, &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream, tiboRouteDisabled: true}
 }
 
 func newOpenAIResetRetryAccount() *Account {

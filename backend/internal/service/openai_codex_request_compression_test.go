@@ -179,7 +179,11 @@ func TestDoOpenAIUpstreamSendsCompressedCodexPassthroughBody(t *testing.T) {
 
 	req, err := svc.buildUpstreamRequestOpenAIPassthrough(context.Background(), c, account, body, "oauth-token")
 	require.NoError(t, err)
-	// The builder leaves the body untouched; compression happens on send.
+	prepared, err := req.GetBody()
+	require.NoError(t, err)
+	defer prepared.Close()
+	expected := readRequestBody(t, prepared)
+	// Compression must preserve the request after the Codex builder applies defaults.
 	require.Empty(t, req.Header.Get("Content-Encoding"))
 
 	resp, err := svc.doOpenAIUpstream(req, "", account)
@@ -188,7 +192,7 @@ func TestDoOpenAIUpstreamSendsCompressedCodexPassthroughBody(t *testing.T) {
 
 	require.Equal(t, "zstd", upstream.header.Get("Content-Encoding"))
 	require.Equal(t, int64(len(upstream.body)), upstream.length)
-	require.Equal(t, body, decodeZstd(t, upstream.body))
+	require.Equal(t, expected, decodeZstd(t, upstream.body))
 }
 
 func TestDoOpenAIUpstreamKeepsCodexBodyWhenAccountSwitchOff(t *testing.T) {

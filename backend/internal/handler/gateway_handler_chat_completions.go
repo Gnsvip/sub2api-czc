@@ -557,7 +557,11 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 
 		if err != nil {
-			submitForwardUsage(result)
+			if delegatedResult != nil {
+				submitDelegatedUsage()
+			} else {
+				submitForwardUsage(result)
+			}
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
 				if c.Writer.Size() != writerSizeBeforeForward {
@@ -588,11 +592,6 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				zap.Error(err),
 			)
 			h.gatewayService.ReleaseStickySessionAfterCommittedNoContent(context.WithoutCancel(c.Request.Context()), apiKey.GroupID, selectionSessionHash, account.ID, err)
-			// 委派链流中断与 OpenAI handler 同语义：上游已计量的部分 usage 照常入账（#5148）；
-			// failover 错误恒定 result=nil，不会重复计费。
-			if delegatedResult != nil {
-				submitDelegatedUsage()
-			}
 			return
 		}
 

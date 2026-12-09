@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/stretchr/testify/require"
 )
 
@@ -66,6 +67,7 @@ func TestGetModelPricing_OllamaCloudModelsWithDynamicCatalogLoaded(t *testing.T)
 // 家族 catch-all / 静态兜底三态各钉一例（值 = 目录 gpt-5.4 卡 $2.5/$15）。
 func TestGetModelPricing_OpenAIChainUnaffectedByOllamaExclusion(t *testing.T) {
 	bs := newTestBillingServiceWithOpenAILadderCatalog(t)
+	bs.pricingService.pricingData[openai.DefaultTestModel] = &LiteLLMModelPricing{InputCostPerToken: 2.5e-6, OutputCostPerToken: 1.5e-5}
 
 	tests := []struct {
 		model     string
@@ -103,7 +105,7 @@ func TestGetModelPricing_OpenAIChainUnaffectedByOllamaExclusion(t *testing.T) {
 //     ollama 专属价卡（$0.15/$0.60 与 $0.07/$0.30 per MTok）。
 //   - Antigravity 侧（"gpt-oss-120b-medium"，domain/constants.go 默认模型映射目标名）：
 //     不在排除内，恢复进 OpenAI 链的既有行为 —— 经 matchOpenAIModel 末端 catch-all
-//     解析到 DefaultTestModel("gpt-5.4") 的目录卡 $2.5/$15 per MTok。收窄前该名被
+//     解析到当前 DefaultTestModel 的目录卡。收窄前该名被
 //     全局前缀排除拦下，非 Ollama 路径 fail-open 成 0 元记账。
 func TestGetModelPricing_GptOssExclusionNarrowedToColonNamespace(t *testing.T) {
 	bs := newTestBillingServiceWithOpenAILadderCatalog(t)
@@ -136,19 +138,17 @@ func TestGetModelPricing_GptOssExclusionNarrowedToColonNamespace(t *testing.T) {
 
 	t.Run("hyphen form back on the OpenAI chain", func(t *testing.T) {
 		const antigravityModel = "gpt-oss-120b-medium"
-		// PricingService 层直接命中 OpenAI 链 catch-all 的 gpt-5.4 目录卡。
+		// Seed a distinct price for the fork's default model to identify the actual fallback.
+		card := &LiteLLMModelPricing{InputCostPerToken: 3e-6, OutputCostPerToken: 17e-6}
+		bs.pricingService.pricingData[openai.DefaultTestModel] = card
 		ps := bs.pricingService.GetModelPricing(antigravityModel)
-		require.NotNil(t, ps, "hyphen-form name must re-enter the OpenAI fallback chain")
-		require.InDelta(t, 2.5e-6, ps.InputCostPerToken, 1e-12)
-		require.InDelta(t, 1.5e-5, ps.OutputCostPerToken, 1e-12)
+		require.Same(t, card, ps, "hyphen-form name must re-enter the OpenAI fallback chain")
 
 		pricing, err := bs.getModelPricingAt(antigravityModel, ollamaPricingAt)
 		require.NoError(t, err)
 		require.NotNil(t, pricing)
-		require.InDelta(t, 2.5e-6, pricing.InputPricePerToken, 1e-12,
-			"antigravity hyphen-form name must resolve via the OpenAI catch-all (gpt-5.4), not fail open")
-		require.InDelta(t, 1.5e-5, pricing.OutputPricePerToken, 1e-12,
-			"antigravity hyphen-form name must resolve via the OpenAI catch-all (gpt-5.4), not fail open")
+		require.InDelta(t, card.InputCostPerToken, pricing.InputPricePerToken, 1e-12)
+		require.InDelta(t, card.OutputCostPerToken, pricing.OutputPricePerToken, 1e-12)
 	})
 }
 
@@ -174,6 +174,7 @@ func TestGetModelPricing_TaggedNamesNeverGuessedFromStrippedName(t *testing.T) {
 	pricing, err = bs.getModelPricingAt("gpt-oss:20b", ollamaPricingAt)
 	require.NoError(t, err)
 	require.InDelta(t, 0.07e-6, pricing.InputPricePerToken, 1e-12)
+	bs.pricingService.pricingData[openai.DefaultTestModel] = &LiteLLMModelPricing{InputCostPerToken: 3e-6, OutputCostPerToken: 17e-6}
 	_, err = bs.getModelPricingAt("gpt-oss-120b-medium", ollamaPricingAt)
 	require.NoError(t, err)
 }

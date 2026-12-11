@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -142,8 +143,8 @@ func TestParsePaymentConfig(t *testing.T) {
 		if !cfg.Enabled {
 			t.Fatal("expected Enabled=true")
 		}
-		if cfg.MinAmount != 10 {
-			t.Fatalf("MinAmount = %v, want 10", cfg.MinAmount)
+		if cfg.MinAmount != 5 {
+			t.Fatalf("MinAmount = %v, want 5", cfg.MinAmount)
 		}
 		if cfg.MaxAmount != 1000 {
 			t.Fatalf("MaxAmount = %v, want 1000", cfg.MaxAmount)
@@ -475,21 +476,58 @@ func TestUpdatePaymentConfig_PersistsVisibleMethodRouting(t *testing.T) {
 	}
 }
 
-func TestUpdatePaymentConfigEnforcesMinimumRechargeAmount(t *testing.T) {
-	repo := &paymentConfigSettingRepoStub{values: map[string]string{}}
+func TestConfigurableMinimumRechargeAmount(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name   string
+		min    float64
+		stored string
+		accept float64
+		reject float64
+	}{
+		{"cleared", 0, "0.00", 0.01, 0},
+		{"one yuan", 1, "1.00", 1, 0.99},
+		{"fraction", 0.29, "0.29", 0.29, 0.28},
+		{"existing minimum", 10, "10.00", 10, 9.99},
+		{"higher minimum", 20, "20.00", 20, 19.99},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &paymentConfigSettingRepoStub{values: map[string]string{SettingMinRechargeAmount: "10.00"}}
+			svc := &PaymentConfigService{settingRepo: repo}
+			if err := svc.UpdatePaymentConfig(ctx, UpdatePaymentConfigRequest{MinAmount: &tc.min}); err != nil {
+				t.Fatal(err)
+			}
+			if got := repo.values[SettingMinRechargeAmount]; got != tc.stored {
+				t.Fatalf("stored minimum = %q, want %q", got, tc.stored)
+			}
+			cfg := svc.parsePaymentConfig(repo.values)
+			if cfg.MinAmount != tc.min {
+				t.Fatalf("loaded minimum = %v, want %v", cfg.MinAmount, tc.min)
+			}
+			s := &PaymentService{}
+			if _, err := s.validateOrderInput(ctx, CreateOrderRequest{OrderType: payment.OrderTypeBalance, Amount: tc.accept}, cfg); err != nil {
+				t.Fatalf("amount %v should be accepted: %v", tc.accept, err)
+			}
+			if _, err := s.validateOrderInput(ctx, CreateOrderRequest{OrderType: payment.OrderTypeBalance, Amount: tc.reject}, cfg); err == nil {
+				t.Fatalf("amount %v should be rejected", tc.reject)
+			}
+		})
+	}
+}
+
+func TestInvalidMinimumRechargeAmountPreservesSetting(t *testing.T) {
+	repo := &paymentConfigSettingRepoStub{values: map[string]string{SettingMinRechargeAmount: "1.00"}}
 	svc := &PaymentConfigService{settingRepo: repo}
-	requested := 1.0
-
-	if err := svc.UpdatePaymentConfig(context.Background(), UpdatePaymentConfigRequest{MinAmount: &requested}); err != nil {
-		t.Fatalf("UpdatePaymentConfig returned error: %v", err)
+	for _, invalid := range []float64{-1, 0.001, math.NaN(), math.Inf(1)} {
+		if err := svc.UpdatePaymentConfig(context.Background(), UpdatePaymentConfigRequest{MinAmount: &invalid}); err == nil {
+			t.Fatalf("accepted invalid minimum %v", invalid)
+		}
 	}
-	if got := repo.values[SettingMinRechargeAmount]; got != "10.00" {
-		t.Fatalf("stored minimum recharge amount = %q, want 10.00", got)
+	if err := svc.UpdatePaymentConfig(context.Background(), UpdatePaymentConfigRequest{}); err != nil {
+		t.Fatal(err)
 	}
-
-	cfg := svc.parsePaymentConfig(map[string]string{SettingMinRechargeAmount: "1.00"})
-	if cfg.MinAmount != defaultMinRechargeAmount {
-		t.Fatalf("parsed minimum recharge amount = %v, want %v", cfg.MinAmount, defaultMinRechargeAmount)
+	if got := repo.values[SettingMinRechargeAmount]; got != "1.00" {
+		t.Fatalf("existing minimum changed to %q", got)
 	}
 }
 

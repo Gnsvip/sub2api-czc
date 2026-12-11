@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/shopspring/decimal"
+
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentproviderinstance"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
@@ -252,9 +254,8 @@ func (s *PaymentConfigService) GetPaymentConfig(ctx context.Context) (*PaymentCo
 
 func (s *PaymentConfigService) parsePaymentConfig(vals map[string]string) *PaymentConfig {
 	minAmount := pcParseFloat(vals[SettingMinRechargeAmount], defaultMinRechargeAmount)
-	// Recharge amounts below 10 CNY are no longer supported. Keep this floor
-	// effective for installations that still have the legacy setting persisted.
-	if math.IsNaN(minAmount) || math.IsInf(minAmount, 0) || minAmount < defaultMinRechargeAmount {
+	// Missing or invalid legacy settings retain the original default. An explicit zero disables the minimum.
+	if math.IsNaN(minAmount) || math.IsInf(minAmount, 0) || minAmount < 0 {
 		minAmount = defaultMinRechargeAmount
 	}
 	cfg := &PaymentConfig{
@@ -385,8 +386,12 @@ func (s *PaymentConfigService) UpdatePaymentConfig(ctx context.Context, req Upda
 	}
 	if req.MinAmount != nil {
 		minAmount := *req.MinAmount
-		if math.IsNaN(minAmount) || math.IsInf(minAmount, 0) || minAmount < defaultMinRechargeAmount {
-			minAmount = defaultMinRechargeAmount
+		if math.IsNaN(minAmount) || math.IsInf(minAmount, 0) || minAmount < 0 {
+			return infraerrors.BadRequest("INVALID_MIN_RECHARGE_AMOUNT", "minimum recharge amount must be a non-negative number")
+		}
+		amount := decimal.NewFromFloat(minAmount)
+		if !amount.Equal(amount.Round(2)) {
+			return infraerrors.BadRequest("INVALID_MIN_RECHARGE_AMOUNT", "minimum recharge amount allows at most 2 decimal places")
 		}
 		m[SettingMinRechargeAmount] = strconv.FormatFloat(minAmount, 'f', 2, 64)
 	}

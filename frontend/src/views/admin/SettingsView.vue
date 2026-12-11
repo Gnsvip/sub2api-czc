@@ -8020,6 +8020,7 @@
                       t("admin.settings.payment.minAmount")
                     }}</label
                     ><input
+                      name="payment_min_amount"
                       :value="form.payment_min_amount || ''"
                       @input="
                         form.payment_min_amount =
@@ -8029,7 +8030,7 @@
                       "
                       type="number"
                       step="0.01"
-                      min="10"
+                      min="0"
                       class="input"
                       :placeholder="t('admin.settings.payment.noLimit')"
                     />

@@ -1241,6 +1241,23 @@ describe("admin SettingsView payment visible method controls", () => {
     );
   });
 
+  it.each([["1", 1], ["", 0]] as const)(
+    "saves a recharge minimum of %j from the payment tab",
+    async (input, expected) => {
+      const wrapper = mountView();
+      await flushPromises();
+      await openPaymentTab(wrapper);
+      const minimum = wrapper.get('input[name="payment_min_amount"]');
+      expect(minimum.attributes("min")).toBe("0");
+      await minimum.setValue(input);
+      await wrapper.get("form").trigger("submit.prevent");
+      await flushPromises();
+      expect(updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ payment_min_amount: expected }),
+      );
+    },
+  );
+
   it("drops incomplete recharge bonus rows and submits an empty list when cleared", async () => {
     getSettings.mockResolvedValueOnce({
       ...baseSettingsResponse,

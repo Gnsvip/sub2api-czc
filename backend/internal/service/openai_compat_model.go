@@ -8,7 +8,7 @@ import (
 )
 
 func NormalizeOpenAICompatRequestedModel(model string) string {
-	if base := openai.CanonicalGPT62Model(model); base != "" {
+	if base := openai.CanonicalGPT62Or63Model(model); base != "" {
 		return base
 	}
 	if openai.IsGPT61TerraModelSpelling(model) {
@@ -30,7 +30,7 @@ func NormalizeOpenAICompatRequestedModel(model string) string {
 }
 
 func applyOpenAICompatModelNormalization(req *apicompat.AnthropicRequest) {
-	if req != nil && (openai.IsGPT62ModelSpelling(req.Model) || openai.IsGPT61SolModelSpelling(req.Model) || openai.IsGPT61TerraModelSpelling(req.Model)) {
+	if req != nil && (openai.IsGPT62Or63Model(req.Model) || openai.IsGPT61SolModelSpelling(req.Model) || openai.IsGPT61TerraModelSpelling(req.Model)) {
 		canonical := openai.CanonicalizeOpenAIModelAliasSpelling(req.Model)
 		baseModel := NormalizeOpenAICompatRequestedModel(req.Model)
 		if effort, ok := strings.CutPrefix(canonical, baseModel+"-"); ok && effort != "openai-compact" {

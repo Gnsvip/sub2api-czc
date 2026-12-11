@@ -574,11 +574,7 @@ func newConfiguredCodexModelDescriptor(modelID string) configuredCodexModelDescr
 		}
 	}
 
-	if base := openai.CanonicalGPT62Model(modelID); base != "" {
-		metadata := openai.CodexGPT62SolMetadata
-		if base == "gpt-6.2-astra" {
-			metadata = openai.CodexGPT62AstraMetadata
-		}
+	if metadata := openai.CodexGPT62Or63Metadata(modelID); metadata != nil {
 		if err := json.Unmarshal(metadata, &descriptor); err != nil {
 			panic(err)
 		}
@@ -705,7 +701,7 @@ func configuredCodexGPTReasoningLevels(modelID string) []configuredCodexReasonin
 			Description: "Maximum reasoning depth for complex tasks",
 		})
 	}
-	if openai.IsGPT62ModelSpelling(modelID) || isOpenAIGPT6AstraModel(modelID) || openai.IsGPT61SolModelSpelling(modelID) || normalized == "gpt-5.6-sol" || normalized == "gpt-5.6-terra" {
+	if openai.IsGPT62Or63Model(modelID) || isOpenAIGPT6AstraModel(modelID) || openai.IsGPT61SolModelSpelling(modelID) || normalized == "gpt-5.6-sol" || normalized == "gpt-5.6-terra" {
 		levels = append(levels, configuredCodexReasoningLevel{
 			Effort:      "ultra",
 			Description: "Maximum reasoning with automatic task delegation",
@@ -2305,6 +2301,7 @@ func CodexModelsManifestETag(body []byte) string {
 }
 
 var apiKeyCodexModelsWithoutResponsesLite = map[string]struct{}{
+	"gpt-6.3-astra": {},
 	"gpt-6.2-astra": {},
 	"gpt-6.2-sol":   {},
 	"gpt-6.1-terra": {},
@@ -2665,6 +2662,10 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 			continue
 		}
 
+		capabilityModel := slug
+		if account != nil {
+			capabilityModel = account.GetMappedModel(slug)
+		}
 		descriptor := newConfiguredCodexModelDescriptor(slug)
 		// A subscription descriptor alone cannot establish audio support for an API key.
 		descriptor.InputModalities = codexAudioInputModalities(descriptor.InputModalities, false)
@@ -2674,6 +2675,11 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 		}
 		if forceOfficialImage {
 			descriptor.InputModalities = []string{"text", "image"}
+			if openai.CanonicalGPT62Or63Model(capabilityModel) == "gpt-6.3-astra" {
+				var declared []string
+				_ = json.Unmarshal(model["input_modalities"], &declared)
+				descriptor.InputModalities = codexAudioInputModalities(descriptor.InputModalities, accountCodexModelSupportsAudioInput(account, capabilityModel, declared))
+			}
 			descriptor.SupportsImageDetailOriginal = true
 		}
 		defaultBody, err := json.Marshal(descriptor)
@@ -2685,10 +2691,6 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 			return nil, fmt.Errorf("decode default model %q: %w", slug, err)
 		}
 
-		capabilityModel := slug
-		if account != nil {
-			capabilityModel = account.GetMappedModel(slug)
-		}
 		capabilities := accountCodexToolCapabilities(account, capabilityModel)
 		modelChanged := applyCodexToolCapabilities(model, capabilities, false)
 		if completeDescriptor {
@@ -2699,7 +2701,7 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 			modelChanged = merged || modelChanged
 		}
 		if forceOfficialImage {
-			modalities, err := json.Marshal([]string{"text", "image"})
+			modalities, err := json.Marshal(descriptor.InputModalities)
 			if err != nil {
 				return nil, fmt.Errorf("encode input modalities for model %q: %w", slug, err)
 			}

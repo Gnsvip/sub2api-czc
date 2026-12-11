@@ -41,7 +41,7 @@ func normalizeKnownOpenAICodexModel(model string) string {
 		}
 	}
 
-	if model := openai.CanonicalGPT62Model(normalized); model != "" {
+	if model := openai.CanonicalGPT62Or63Model(normalized); model != "" {
 		return model
 	}
 	if openai.IsGPT61TerraModelSpelling(normalized) {
@@ -203,5 +203,5 @@ func firstUsageBillingModel(candidates []string) string {
 }
 
 func isOpenAIGPT6Model(model string) bool {
-	return openai.IsGPT62ModelSpelling(model) || openai.IsGPT61TerraModelSpelling(model) || isOpenAIGPT6AstraModel(model) || openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61SolModelSpelling(model)
+	return openai.IsGPT62Or63Model(model) || openai.IsGPT61TerraModelSpelling(model) || isOpenAIGPT6AstraModel(model) || openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61SolModelSpelling(model)
 }

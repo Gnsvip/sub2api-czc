@@ -6,15 +6,17 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 )
 
-// Official Standard API prices, verified 2026-11-18:
+// Official Standard API prices:
+// https://developers.openai.com/api/docs/models/gpt-6.3-astra
 // https://developers.openai.com/api/docs/models/gpt-6.2-astra
 // https://developers.openai.com/api/docs/models/gpt-6.2-sol
-var openAIGPT62FallbackPricing = map[string]*LiteLLMModelPricing{
-	"gpt-6.2-astra": newGPT62OfficialPricing(8e-6, 40e-6, 0.4e-6),
-	"gpt-6.2-sol":   newGPT62OfficialPricing(2e-6, 10e-6, 0.1e-6),
+var openAIGPT62Or63FallbackPricing = map[string]*LiteLLMModelPricing{
+	"gpt-6.3-astra": newGPT62Or63OfficialPricing(8e-6, 40e-6, 0.4e-6),
+	"gpt-6.2-astra": newGPT62Or63OfficialPricing(8e-6, 40e-6, 0.4e-6),
+	"gpt-6.2-sol":   newGPT62Or63OfficialPricing(2e-6, 10e-6, 0.1e-6),
 }
 
-func newGPT62OfficialPricing(input, output, cacheRead float64) *LiteLLMModelPricing {
+func newGPT62Or63OfficialPricing(input, output, cacheRead float64) *LiteLLMModelPricing {
 	return &LiteLLMModelPricing{
 		InputCostPerToken: input, OutputCostPerToken: output,
 		CacheReadInputTokenCost: cacheRead, CacheCreationInputTokenCost: input * 1.25,
@@ -27,14 +29,14 @@ func newGPT62OfficialPricing(input, output, cacheRead float64) *LiteLLMModelPric
 
 // Default site pricing follows the existing family policy: Astra 1.5x,
 // Sol 2x. Callers must not apply this override to operator-defined price cards.
-func applyGPT62APIBillingRates(model string, pricing *ModelPricing) {
-	base := openai.CanonicalGPT62Model(model)
-	rates := openAIGPT62FallbackPricing[base]
+func applyGPT62Or63APIBillingRates(model string, pricing *ModelPricing) {
+	base := openai.CanonicalGPT62Or63Model(model)
+	rates := openAIGPT62Or63FallbackPricing[base]
 	if pricing == nil || rates == nil {
 		return
 	}
 	multiplier := gpt6SolAPIBillingMultiplier
-	if base == "gpt-6.2-astra" {
+	if base == "gpt-6.2-astra" || base == "gpt-6.3-astra" {
 		multiplier = gpt6AstraAPIBillingMultiplier
 	}
 	pricing.InputPricePerToken = rates.InputCostPerToken * multiplier

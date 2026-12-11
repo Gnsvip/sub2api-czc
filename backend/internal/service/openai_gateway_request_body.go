@@ -1950,7 +1950,7 @@ func normalizeOpenAIOAuthResponsesCompatibilityBodyWithMetadata(body []byte, pre
 }
 
 func normalizeGPT6ResponsesSampling(body []byte, model string) ([]byte, bool, error) {
-	if (!openai.IsGPT62ModelSpelling(model) && !openai.IsGPT6SolOrLunaModelSpelling(model) && !openai.IsGPT61SolModelSpelling(model)) || gjson.GetBytes(body, "reasoning.effort").String() == "none" {
+	if (!openai.IsGPT62Or63Model(model) && !openai.IsGPT6SolOrLunaModelSpelling(model) && !openai.IsGPT61SolModelSpelling(model)) || gjson.GetBytes(body, "reasoning.effort").String() == "none" {
 		return body, false, nil
 	}
 	out := body
@@ -2811,7 +2811,7 @@ func openAIGroupForcedServiceTier(ctx context.Context, account *Account, model s
 	}
 	if group.ForceOpenAIUltrafast && openAIModelSupportsUltrafast(model) {
 		// Resolve the published Pro entitlement first, then account-specific grants.
-		if base := openai.GPT62ModelID(model); base != "" && account.IsOpenAIOAuthLike() {
+		if base := openai.CanonicalGPT62Or63Model(model); base != "" && account.IsOpenAIOAuthLike() {
 			if gpt62PlanIncludesUltrafast(account, base) {
 				return OpenAIFastTierUltrafast
 			}
@@ -3509,7 +3509,7 @@ func validateGPT61CompatRequest(body []byte, model string) error {
 }
 
 func validateGPT61RawEffort(body []byte, model string) error {
-	if !openai.IsGPT62ModelSpelling(model) && !openai.IsGPT61SolModelSpelling(model) && !openai.IsGPT61TerraModelSpelling(model) {
+	if !openai.IsGPT62Or63Model(model) && !openai.IsGPT61SolModelSpelling(model) && !openai.IsGPT61TerraModelSpelling(model) {
 		return nil
 	}
 	for _, path := range []string{"reasoning.effort", "reasoning_effort", "output_config.effort"} {

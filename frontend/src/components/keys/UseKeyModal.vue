@@ -1352,6 +1352,10 @@ function generateOpenCodeConfig(platform: string, baseUrl: string, apiKey: strin
     variants: { low: {}, medium: {}, high: {}, xhigh: {}, max: {} }
   }
   const openaiModels = {
+    'gpt-6.3-astra': {
+      name: 'GPT-6.3 Astra',
+      ...solAstraOptions
+    },
     'gpt-6.2-astra': {
       name: 'GPT-6.2 Astra',
       limit: { context: 1050000, output: 128000 },

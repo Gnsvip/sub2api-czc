@@ -13,13 +13,16 @@ import (
 func TestCodexCatalogAudioInput(t *testing.T) {
 	const sol = "gpt-6.2-sol"
 	const astra = "gpt-6.2-astra"
-	manifest, err := json.Marshal(map[string][]json.RawMessage{"models": {openai.CodexGPT62SolMetadata, openai.CodexGPT62AstraMetadata}})
+	const astra63 = "gpt-6.3-astra"
+	manifest, err := json.Marshal(map[string][]json.RawMessage{"models": {openai.CodexGPT62SolMetadata, openai.CodexGPT62AstraMetadata, openai.CodexGPT63AstraMetadata}})
 	require.NoError(t, err)
 	_, metadata, err := extractUpstreamModelCatalog(manifest, false)
 	require.NoError(t, err)
 	t.Run("sync keeps the declared input modalities", func(t *testing.T) {
 		require.Equal(t, []string{"text", "image", "audio"}, metadata[sol].InputModalities)
 		require.Equal(t, []string{"text", "image"}, metadata[astra].InputModalities)
+		require.Equal(t, []string{"text", "image", "audio"}, metadata[astra63].InputModalities)
+		require.Contains(t, metadata[astra63].SupportedReasoningLevels, "persistent")
 	})
 	subscription := Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
 	synced := Account{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
@@ -45,6 +48,8 @@ func TestCodexCatalogAudioInput(t *testing.T) {
 		{"native compatible route declares audio", sol, []Account{native}, []any{"text", "image", "audio"}},
 		{"mixed native and chat bridge", sol, []Account{native, bridged}, []any{"text", "image"}},
 		{"empty group has no audio route", sol, nil, []any{"text", "image"}},
+		{"6.3 Astra native OpenAI routes", astra63, []Account{subscription, key}, []any{"text", "image", "audio"}},
+		{"6.3 Astra group with Chat fallback", astra63, []Account{synced, bridged}, []any{"text", "image"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := &GatewayService{accountRepo: codexModelsVisibilityAccountRepo{byGroup: map[int64][]Account{1: tc.accounts}}}
@@ -99,6 +104,34 @@ func TestCodexCatalogAudioFromLiveAPIKeyManifest(t *testing.T) {
 				require.Equal(t, tc.want, decodeCodexManifestModels(t, response.Body)[0]["input_modalities"])
 			})
 		}
+	}
+}
+
+func TestGPT63OfficialAPIKeyManifest(t *testing.T) {
+	for _, tc := range []struct {
+		name, entry string
+		extra       map[string]any
+		audio       bool
+	}{
+		{"official defaults", `{"slug":"gpt-6.3-astra"}`, nil, true},
+		{"declared modalities", `{"slug":"gpt-6.3-astra","input_modalities":["text","image"]}`, nil, false},
+		{"chat fallback", `{"slug":"gpt-6.3-astra","input_modalities":["text","image","audio"]}`, map[string]any{"openai_responses_supported": false}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Extra: tc.extra}
+			response := &OpenAIModelsResponse{Body: []byte(`{"models":[` + tc.entry + `]}`)}
+			require.NoError(t, (&OpenAIGatewayService{}).CompleteAPIKeyCodexModelsManifestForClient(response, account))
+			model := decodeCodexManifestModels(t, response.Body)[0]
+			want := []any{"text", "image"}
+			if tc.audio {
+				want = append(want, "audio")
+			}
+			require.Equal(t, want, model["input_modalities"])
+			require.Equal(t, false, model["use_responses_lite"])
+			tiers := model["service_tiers"].([]any)
+			require.Len(t, tiers, 1)
+			require.Equal(t, "priority", tiers[0].(map[string]any)["id"])
+		})
 	}
 }
 

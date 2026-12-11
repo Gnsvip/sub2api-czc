@@ -23,8 +23,8 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-func TestGPT62IdentityEffortAndCompatibility(t *testing.T) {
-	for _, base := range []string{"gpt-6.2-astra", "gpt-6.2-sol"} {
+func TestGPT62And63IdentityEffortAndCompatibility(t *testing.T) {
+	for _, base := range []string{"gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"} {
 		t.Run(base, func(t *testing.T) {
 			require.Contains(t, openai.DefaultModelIDs(), base)
 			require.True(t, isOpenAIOAuthServableModel(base))
@@ -58,8 +58,8 @@ func TestGPT62IdentityEffortAndCompatibility(t *testing.T) {
 				require.ErrorContains(t, err, base+" does not support")
 			}
 			require.Error(t, validateGPT61CompatRequest([]byte(`{"thinking":{"type":"disabled"}}`), base))
-			require.False(t, openai.IsGPT62ModelSpelling(base+"-preview"))
-			require.False(t, openai.IsGPT62ModelSpelling(base+"-ultra"))
+			require.False(t, openai.IsGPT62Or63Model(base+"-preview"))
+			require.False(t, openai.IsGPT62Or63Model(base+"-ultra"))
 			require.Equal(t, base, normalizeKnownOpenAICodexModel(base+"-openai-compact"))
 			body := []byte(`{"temperature":0.7,"top_p":0.9,"logprobs":true,"top_logprobs":1,"include":["reasoning.encrypted_content","message.output_text.logprobs"],"input":[{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AAAA"}]}]}`)
 			got, changed, err := normalizeGPT6ResponsesSampling(body, base)
@@ -76,12 +76,13 @@ func TestGPT62IdentityEffortAndCompatibility(t *testing.T) {
 	require.Equal(t, "gpt-6.1-sol", normalizeKnownOpenAICodexModel("gpt-6.1-sol"))
 }
 
-func TestGPT62OfficialCatalogAndRouteCapabilities(t *testing.T) {
+func TestGPT62And63OfficialCatalogAndRouteCapabilities(t *testing.T) {
 	for _, tc := range []struct {
 		model    string
 		window   int
 		metadata []byte
 	}{
+		{"gpt-6.3-astra", 272000, openai.CodexGPT63AstraMetadata},
 		{"gpt-6.2-astra", 272000, openai.CodexGPT62AstraMetadata},
 		{"gpt-6.2-sol", 500000, openai.CodexGPT62SolMetadata},
 	} {
@@ -95,7 +96,11 @@ func TestGPT62OfficialCatalogAndRouteCapabilities(t *testing.T) {
 			require.Equal(t, tc.model, m["slug"])
 			require.EqualValues(t, tc.window, m["context_window"])
 			require.EqualValues(t, 872000, m["max_context_window"])
-			require.Equal(t, []string{"low", "medium", "high", "xhigh", "max", "ultra"}, effortsFromManifestModel(t, m))
+			efforts := []string{"low", "medium", "high", "xhigh", "max", "ultra"}
+			if tc.model == "gpt-6.3-astra" {
+				efforts = append(efforts, "persistent")
+			}
+			require.Equal(t, efforts, effortsFromManifestModel(t, m))
 			require.Equal(t, gjson.GetBytes(tc.metadata, "input_modalities").Value(), m["input_modalities"])
 			require.Equal(t, "xhigh", m["multi_agent_reasoning_effort"])
 			require.Equal(t, "v2", m["multi_agent_version"])
@@ -114,7 +119,7 @@ func TestGPT62OfficialCatalogAndRouteCapabilities(t *testing.T) {
 				require.Equal(t, accountType == AccountTypeOAuth, string(caps["use_responses_lite"]) == "true")
 				require.Contains(t, string(caps["supports_search_tool"]), "true")
 				if accountType == AccountTypeAPIKey {
-					require.Contains(t, string(caps["service_tiers"]), "ultrafast")
+					require.Equal(t, tc.model != "gpt-6.3-astra", strings.Contains(string(caps["service_tiers"]), "ultrafast"))
 					adjusted, err := adjustAPIKeyCodexModelsManifest(body, account)
 					require.NoError(t, err)
 					require.False(t, gjson.GetBytes(adjusted, "models.0.use_responses_lite").Bool())
@@ -126,8 +131,8 @@ func TestGPT62OfficialCatalogAndRouteCapabilities(t *testing.T) {
 	}
 }
 
-func TestGPT62ChatOnlyRouteRejectsTools(t *testing.T) {
-	for _, model := range []string{"gpt-6.2-astra", "gpt-6.2-sol"} {
+func TestGPT62And63ChatOnlyRouteRejectsTools(t *testing.T) {
+	for _, model := range []string{"gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"} {
 		for _, protocol := range []string{"chat", "responses", "messages"} {
 			body := `{"model":"public","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}]}`
 			if protocol == "responses" {
@@ -156,11 +161,12 @@ func TestGPT62ChatOnlyRouteRejectsTools(t *testing.T) {
 	}
 }
 
-func TestGPT62PricingFallbackTiersAndOverrides(t *testing.T) {
+func TestGPT62And63PricingFallbackTiersAndOverrides(t *testing.T) {
 	for _, tc := range []struct {
 		model                string
 		input, output, cache float64
 	}{
+		{"gpt-6.3-astra", 12e-6, 60e-6, 0.6e-6},
 		{"gpt-6.2-astra", 12e-6, 60e-6, 0.6e-6},
 		{"gpt-6.2-sol", 4e-6, 20e-6, 0.2e-6},
 	} {
@@ -174,11 +180,18 @@ func TestGPT62PricingFallbackTiersAndOverrides(t *testing.T) {
 				require.InDelta(t, tc.cache, pricing.CacheReadPricePerToken, 1e-12)
 				require.InDelta(t, tc.input*1.25, pricing.CacheCreationPricePerToken, 1e-12)
 				require.InDelta(t, tc.input*2.5, *pricing.CacheCreation12hPricePerToken, 1e-12)
-				for tier, factor := range map[string]float64{"": 1, "priority": 2, "ultrafast": 3} {
+				tiers := map[string]float64{"": 1, "priority": 2}
+				if tc.model != "gpt-6.3-astra" {
+					tiers["ultrafast"] = 3
+				}
+				for tier, factor := range tiers {
 					cost := svc.computeTokenBreakdown(pricing, UsageTokens{InputTokens: 100, OutputTokens: 10, CacheReadTokens: 20, CacheCreationTokens: 4, CacheCreation30mTokens: 2, CacheCreation12hTokens: 2}, 1, tier, false)
 					want := (100*tc.input + 10*tc.output + 20*tc.cache + 2*tc.input*1.25 + 2*tc.input*2.5) * factor
 					require.InDelta(t, want, cost.TotalCost, 1e-10, tier)
 				}
+				short := svc.computeTokenBreakdown(pricing, UsageTokens{InputTokens: 272000, OutputTokens: 10}, 1, "", true)
+				require.False(t, short.LongContextBillingApplied)
+				require.InDelta(t, 272000*tc.input+10*tc.output, short.TotalCost, 1e-9)
 				cost := svc.computeTokenBreakdown(pricing, UsageTokens{InputTokens: 272001, OutputTokens: 10}, 1, "", true)
 				require.True(t, cost.LongContextBillingApplied)
 				require.InDelta(t, 272001*tc.input*2+10*tc.output*1.5, cost.TotalCost, 1e-9)
@@ -196,12 +209,12 @@ func TestGPT62PricingFallbackTiersAndOverrides(t *testing.T) {
 	require.Equal(t, 6.0, gpt62UltrafastMultiplierAt(cutoff))
 }
 
-func TestGPT62BundledOfficialPricing(t *testing.T) {
+func TestGPT62And63BundledOfficialPricing(t *testing.T) {
 	raw, err := os.ReadFile("../../resources/model-pricing/model_prices_and_context_window.json")
 	require.NoError(t, err)
 	var entries map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(raw, &entries))
-	for model, rates := range openAIGPT62FallbackPricing {
+	for model, rates := range openAIGPT62Or63FallbackPricing {
 		require.Contains(t, entries, model)
 		entry := gjson.ParseBytes(entries[model])
 		require.InDelta(t, rates.InputCostPerToken, entry.Get("input_cost_per_token").Float(), 1e-12)
@@ -257,8 +270,8 @@ func TestGPT62IdentityEffortAndSampling(t *testing.T) {
 	}
 }
 
-func TestGPT62CompatHTTPRejectsDisabledReasoning(t *testing.T) {
-	for _, model := range []string{"gpt-6.2-sol", "gpt-6.2-astra"} {
+func TestGPT62And63CompatHTTPRejectsDisabledReasoning(t *testing.T) {
+	for _, model := range []string{"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra"} {
 		for _, protocol := range []string{"chat", "responses", "messages"} {
 			for _, effort := range []string{"none", "minimal"} {
 				t.Run(model+protocol+effort, func(t *testing.T) {
@@ -419,6 +432,49 @@ func TestGPT62RecordUsageUsesRequestPricingAt(t *testing.T) {
 	}
 }
 
+func TestGPT63AstraPersistentResponses(t *testing.T) {
+	const model = "gpt-6.3-astra"
+	body := []byte(`{"model":"gpt-6.3-astra","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}},"tools":[{"type":"clock"}],"input":"hi","temperature":0.7}`)
+	out, changed, err := normalizeOpenAIResponsesReasoningMode(body, model)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, gjson.GetBytes(body, "reasoning").Raw, gjson.GetBytes(out, "reasoning").Raw)
+	require.Equal(t, gjson.GetBytes(body, "tools").Raw, gjson.GetBytes(out, "tools").Raw)
+	require.NoError(t, validateGPT61CompatRequest(out, model))
+}
+
+func TestGPT63AstraFreeFastCharge(t *testing.T) {
+	const model = "gpt-6.3-astra"
+	const standardCost = 1000*12e-6 + 100*60e-6
+	for _, free := range []bool{false, true} {
+		t.Run(fmt.Sprintf("free=%t", free), func(t *testing.T) {
+			logs := &openAIRecordUsageLogRepoStub{inserted: true}
+			users := &openAIRecordUsageUserRepoStub{}
+			svc := newOpenAIRecordUsageServiceForTest(logs, users, &openAIRecordUsageSubRepoStub{}, nil)
+			key := openAIRecordUsageAPIKeyWithGroup(svc, 1, true)
+			key.GroupID = &key.Group.ID
+			key.Group.Platform = PlatformOpenAI
+			key.Group.RateMultiplier = 1
+			key.Group.ForceOpenAIFast = true
+			key.Group.FreeOpenAIFast = free
+			tier := OpenAIFastTierPriority
+			err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+				Result: &OpenAIForwardResult{RequestID: "astra-fast", Model: model, UpstreamModel: model, ServiceTier: &tier,
+					Usage: OpenAIUsage{InputTokens: 1000, OutputTokens: 100}},
+				APIKey: key, User: &User{ID: 2}, Account: &Account{ID: 3, Platform: PlatformOpenAI, Type: AccountTypeOAuth},
+			})
+			require.NoError(t, err)
+			require.NotNil(t, logs.lastLog)
+			wantCharge := 2 * standardCost
+			if free {
+				wantCharge = standardCost
+			}
+			require.InDelta(t, wantCharge, logs.lastLog.ActualCost, 1e-12)
+			require.InDelta(t, wantCharge, users.lastAmount, 1e-12)
+		})
+	}
+}
+
 func TestGPT62ResponsesToChatDropsSamplingAfterMapping(t *testing.T) {
 	account := passthroughArgsFallbackAccount()
 	account.Credentials["model_mapping"] = map[string]any{"public": "gpt-6.2-astra"}
@@ -446,6 +502,7 @@ func TestGPT62SubscriptionUltrafastInManifestAndForcedRequests(t *testing.T) {
 		{"pro", "gpt-6.2-astra", fastOnly, false},
 		{"chatgpt_pro", "gpt-6.2-sol", "", true},
 		{"promax", "gpt-6.2-astra", fastOnly, true},
+		{"promax", "gpt-6.3-astra", fastOnly, false},
 		{"promax", "gpt-6.2-sol", "", true},
 		{"prolite", "gpt-6.2-sol", fastOnly, false},
 		{"enterprise", "gpt-6.2-astra", both, true},

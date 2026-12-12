@@ -75,7 +75,7 @@ export function codexLoginError(code?: string): string {
     identity_mismatch: '登录身份或所选工作区校验失败',
     workspace_unavailable: '未找到可用或指定的工作区，请检查设置或手动授权',
     workspace_selection_required: '请明确选择工作空间后重新授权',
-    workspace_plan_pending: '套餐待确认，未更新账号',
+    workspace_plan_pending: '工作空间或套餐待确认，未更新账号',
     workspace_premium_unavailable: '没有可用的 Business Premium 工作空间',
     security_check: '登录被上游安全校验拦截，请通过账号菜单“重新授权”完成验证',
     account_blocked: '上游账号已停用或拒绝授权，需要人工处理',

@@ -510,6 +510,7 @@ describe('Codex automatic authorization and remembered settings', () => {
     ['security_check', '登录被上游安全校验拦截，请通过账号菜单“重新授权”完成验证'],
     ['workspace_unavailable', '未找到可用或指定的工作区，请检查设置或手动授权'],
     ['workspace_selection_required', '请明确选择工作空间后重新授权'],
+    ['workspace_plan_pending', '工作空间或套餐待确认，未更新账号'],
     ['browser_unavailable', '旧版浏览器授权失败，请重新发起授权'],
     ['browser_start_failed', '旧版浏览器授权失败，请重新发起授权'],
   ])('shows the specific %s failure without claiming authorization succeeded', async (code, message) => {

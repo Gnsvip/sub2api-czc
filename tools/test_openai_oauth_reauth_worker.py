@@ -12,6 +12,7 @@ import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -94,7 +95,8 @@ class CodexProtocolTest(unittest.TestCase):
         p = self.protocol
         claim = {'login_email': 'test@example.invalid', 'expected_workspace': 'business'}
         access, identity = self.token_fixture()
-        self.assertEqual(p.credentials_from_tokens(self.tokens(access, identity), claim)['chatgpt_account_id'], 'business')
+        grant = p.token_credentials(self.tokens(access, identity), claim)
+        self.assertEqual(p.validate_workspace(grant, claim)['chatgpt_account_id'], 'business')
         for side, field, value in [('access', 'client_id', 'another-client'), ('id', 'aud', 'another-client'),
                                    ('id', 'email', 'other@example.invalid'), ('access', 'exp', 1), ('id', 'exp', 1),
                                    ('access', p.AUTH, {}), ('id', p.AUTH, {'chatgpt_user_id': 'other-user'}),
@@ -102,20 +104,120 @@ class CodexProtocolTest(unittest.TestCase):
             a, i = self.token_fixture()
             (a if side == 'access' else i)[field] = value
             with self.subTest(field=field, side=side), self.assertRaisesRegex(self.http.AuthStop, 'identity_mismatch'):
-                p.credentials_from_tokens(self.tokens(a, i), claim)
+                p.token_credentials(self.tokens(a, i), claim)
 
     def test_cross_workspace_and_conflicting_token_plan_rejected(self):
         p = self.protocol
         a, i = self.token_fixture('free', 'personal')
         with self.assertRaisesRegex(self.http.AuthStop, 'identity_mismatch'):
-            p.credentials_from_tokens(self.tokens(a, i), {'login_email': 'test@example.invalid', 'expected_workspace': 'old'})
+            claim = {'login_email': 'test@example.invalid', 'expected_workspace': 'old'}
+            p.validate_workspace(p.token_credentials(self.tokens(a, i), claim), claim)
         a, i = self.token_fixture()
         i[p.AUTH]['chatgpt_plan_type'] = 'team'
         with self.assertRaisesRegex(self.http.AuthStop, 'identity_mismatch'):
-            p.credentials_from_tokens(self.tokens(a, i), {'login_email': 'test@example.invalid', 'preferred_workspace_id': 'business'})
+            p.token_credentials(self.tokens(a, i), {'login_email': 'test@example.invalid', 'preferred_workspace_id': 'business'})
         a, i = self.token_fixture('', 'team')
         with self.assertRaisesRegex(self.http.AuthStop, 'workspace_plan_pending'):
-            p.credentials_from_tokens(self.tokens(a, i), {'login_email': 'test@example.invalid', 'expected_workspace': 'team'})
+            p.token_credentials(self.tokens(a, i), {'login_email': 'test@example.invalid', 'expected_workspace': 'team'})
+
+    def workspace_flow(self, grants, accounts=None, claim=None, cookie=None, picker=False):
+        p = self.protocol
+        claim = dict({'login_email': 'test@example.invalid', 'password': 'synthetic'}, **(claim or {}))
+        oauth = p.WorkspaceOAuthClient({}, claim=claim, verbose=False)
+        oauth.session.close()
+        oauth.session = MagicMock()
+        oauth._decode_oauth_session_cookie = MagicMock(return_value=cookie)
+        oauth.report_choices = MagicMock()
+        def fetch(url, **kwargs):
+            self.assertFalse(kwargs['allow_redirects'])
+            if url.endswith('/api/auth/session'):
+                return SimpleNamespace(status_code=200, json=lambda: {})
+            self.assertEqual(url, 'https://chatgpt.com/backend-api/accounts/check/v4-2023-04-27')
+            self.assertIn('Authorization', kwargs['headers'])
+            return SimpleNamespace(status_code=200, json=lambda: {'accounts': accounts})
+        oauth.session.get.side_effect = fetch
+        requests = []
+        def callback(url, _chat, **kwargs):
+            params = parse_qs(urlsplit(url).query)
+            requests.append(params)
+            if picker:
+                oauth._extract_workspace_id_from_session()
+            return {'ok': True, 'code': 'code-' + str(len(requests)), 'state': kwargs['expected_state'],
+                    'callback_url_validated': True}
+        oauth.authorize_external_oauth_url = callback
+        oauth._exchange_code_for_tokens = MagicMock(side_effect=[self.tokens(*self.token_fixture(plan, wid))
+                                                                  for wid, plan in grants])
+        def run():
+            return p.authorize_workspace(oauth, SimpleNamespace(ua='test', impersonate=None), claim, MagicMock())
+        return run, requests, oauth
+
+    def test_direct_callback_uses_complete_catalog_and_only_persists_selected_grant(self):
+        premium = self.protocol.PREMIUM
+        accounts = {'default': {'account': {'account_id': 'personal', 'plan_type': 'free'}},
+                    'business': {'account': {'plan_type': premium}}}
+        for grants in [[('business', premium)], [('personal', 'free'), ('business', premium)]]:
+            run, requests, oauth = self.workspace_flow(grants, accounts)
+            self.assertEqual(run()['chatgpt_account_id'], 'business')
+            self.assertEqual(oauth.selection['reason'], 'unique_premium')
+            self.assertEqual(len(requests), len(grants))
+            if len(grants) == 2:
+                self.assertEqual(requests[1]['allowed_workspace_id'], ['business'])
+                for field in ('state', 'code_challenge'):
+                    self.assertNotEqual(requests[0][field], requests[1][field])
+        run, requests, _ = self.workspace_flow([('personal', 'free')] * 2, accounts)
+        with self.assertRaisesRegex(self.http.AuthStop, 'workspace_unavailable'):
+            run()
+        self.assertEqual(len(requests), 2)
+
+    def test_partial_cookie_can_discover_a_team_but_unavailable_catalog_is_pending(self):
+        cookie = {'workspaces': [{'id': 'personal', 'plan_type': 'free'}]}
+        premium = self.protocol.PREMIUM
+        accounts = {'personal': {'account': {'plan_type': 'free'}}, 'business': {'account': {'plan_type': premium}},
+                    'old': {'account': {'plan_type': premium, 'is_deactivated': True}}}
+        run, _, _ = self.workspace_flow([('personal', 'free'), ('business', premium)], accounts, cookie=cookie)
+        self.assertEqual(run()['chatgpt_account_id'], 'business')
+        run, _, _ = self.workspace_flow([('personal', 'free')], None, cookie=cookie)
+        with self.assertRaisesRegex(self.http.AuthStop, 'workspace_plan_pending'):
+            run()
+
+    def test_known_workspace_direct_callback_and_picker_are_pinned_without_catalog(self):
+        for key, reason in [('expected_workspace', 'original'), ('preferred_workspace_id', 'specified')]:
+            for picker in (True, False):
+                with self.subTest(key=key, picker=picker):
+                    run, requests, oauth = self.workspace_flow([('business', self.protocol.PREMIUM)],
+                                                              claim={key: 'business'}, picker=picker)
+                    self.assertEqual(run()['chatgpt_account_id'], 'business')
+                    self.assertEqual(requests[0]['allowed_workspace_id'], ['business'])
+                    oauth.session.get.assert_not_called()
+                    self.assertEqual(oauth.report_choices.call_args.args[1]['reason'], reason)
+        run, requests, _ = self.workspace_flow([('personal', 'free')] * 2, claim={'expected_workspace': 'business'})
+        with self.assertRaisesRegex(self.http.AuthStop, 'workspace_unavailable'):
+            run()
+        self.assertEqual([r['allowed_workspace_id'] for r in requests], [['business'], ['business']])
+
+    def test_incomplete_free_or_ambiguous_catalog_never_commits_a_grant(self):
+        premium = self.protocol.PREMIUM
+        for accounts, error in [(None, 'workspace_plan_pending'),
+                ({'personal': {'account': {'plan_type': 'free'}}}, 'workspace_premium_unavailable'),
+                ({'a': {'account': {'plan_type': premium}}, 'b': {'account': {'plan_type': premium}}},
+                 'workspace_selection_required'),
+                ({'a': {'account': {'plan_type': premium}}, 'b': {'account': {}}}, 'workspace_plan_pending'),
+                ({'a': {'account': {'plan_type': premium}}, 'b': {}}, 'workspace_plan_pending')]:
+            with self.subTest(accounts=accounts):
+                run, requests, _ = self.workspace_flow([('personal', 'free')], accounts)
+                with self.assertRaisesRegex(self.http.AuthStop, error):
+                    run()
+                self.assertEqual(len(requests), 1)
+
+    def test_picker_can_confirm_candidate_after_token_exchange(self):
+        premium = self.protocol.PREMIUM
+        cookie = {'workspaces': [{'id': 'business', 'kind': 'organization'}, {'id': 'personal', 'kind': 'personal'}]}
+        accounts = {'business': {'account': {}, 'entitlement': {'subscription_plan': premium}},
+                    'personal': {'account': {'plan_type': 'free'}}}
+        run, _, oauth = self.workspace_flow([('business', premium)], accounts, cookie=cookie, picker=True)
+        self.assertEqual(run()['chatgpt_account_id'], 'business')
+        self.assertIsNone(oauth.report_choices.call_args_list[0].args[1])
+        self.assertEqual(oauth.report_choices.call_args_list[1].args[1]['reason'], 'unique_premium')
 
     def test_auth_transport_blocks_foreign_destinations_and_post_redirects(self):
         http = self.http

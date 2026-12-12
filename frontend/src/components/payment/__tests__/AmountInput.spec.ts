@@ -81,9 +81,9 @@ describe('recharge bonus hints on quick amounts', () => {
 
     expect(below.find('[data-testid="quick-amount-bonus-badge"]').exists()).toBe(false)
     expect(below.get('[data-testid="quick-amount-credited"]').text()).toContain('$50.00')
-    expect(first.get('[data-testid="quick-amount-bonus-badge"]').text()).toBe('+20%')
+    expect(first.get('[data-testid="quick-amount-bonus-badge"]').text()).toBe('+$20.00')
     expect(first.get('[data-testid="quick-amount-credited"]').text()).toContain('$120.00')
-    expect(second.get('[data-testid="quick-amount-bonus-badge"]').text()).toBe('+30%')
+    expect(second.get('[data-testid="quick-amount-bonus-badge"]').text()).toBe('+$150.00')
     expect(second.get('[data-testid="quick-amount-credited"]').text()).toContain('$650.00')
   })
 
@@ -92,7 +92,7 @@ describe('recharge bonus hints on quick amounts', () => {
       props: { modelValue: null, amounts: [1000], bonusTiers: tiers, multiplier: 0.14 },
     })
     const button = wrapper.get('[data-testid="quick-amount-1000"]')
-    expect(button.get('[data-testid="quick-amount-bonus-badge"]').text()).toBe('+30%')
+    expect(button.get('[data-testid="quick-amount-bonus-badge"]').text()).toBe('+$42.00')
     // 1000 × 0.14 = 140 base, +30% = 182
     expect(button.get('[data-testid="quick-amount-credited"]').text()).toContain('$182.00')
   })

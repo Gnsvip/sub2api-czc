@@ -1110,6 +1110,26 @@ func TestExcelLoginPostgresQueueAndGrantGuards(t *testing.T) {
 			_, e = db.Exec(`UPDATE openai_excel_login_tasks SET status='cancelled' WHERE id=$1`, again.ID)
 			require.NoError(t, e)
 		})
+		t.Run("workspace discovery can retry within the existing budget", func(t *testing.T) {
+			for index, reason := range []string{"workspace_plan_pending", "workspace_unavailable"} {
+				id := int64(2701 + index)
+				newAccount(id, true, true)
+				_, err := db.Exec(`UPDATE accounts SET credentials=credentials-'chatgpt_account_id' WHERE id=$1`, id)
+				require.NoError(t, err)
+				_, err = db.Exec(`UPDATE openai_codex_login_configs SET preferred_workspace_id='' WHERE account_id=$1`, id)
+				require.NoError(t, err)
+				first, err := repo.QueueCodexLogin(ctx, id, false)
+				require.NoError(t, err)
+				require.NotNil(t, first)
+				_, err = db.Exec(`UPDATE openai_excel_login_tasks SET status='failed',stage='failed',error_code=$2,updated_at=NOW()-interval '2 minutes' WHERE id=$1`, first.ID, reason)
+				require.NoError(t, err)
+				next, err := repo.QueueCodexLogin(ctx, id, false)
+				require.NoError(t, err)
+				require.NotNil(t, next)
+				_, err = db.Exec(`UPDATE openai_excel_login_tasks SET status='cancelled' WHERE id=$1`, next.ID)
+				require.NoError(t, err)
+			}
+		})
 		for index, reason := range []string{"password_rejected", "totp_rejected", "identity_mismatch", "workspace_unavailable", "workspace_selection_required", "additional_verification", "account_blocked"} {
 			t.Run(reason+" needs manual intervention", func(t *testing.T) {
 				id := int64(1101 + index)

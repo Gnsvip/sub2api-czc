@@ -20,6 +20,8 @@ from reauth.chatgpt_client import ChatGPTClient
 from reauth.totp import TotpMfaClient
 from reauth.utils import generate_pkce
 
+import interstitial_solver
+
 AUTH = 'https://api.openai.com/auth'
 PERSONAL = frozenset({'free', 'go', 'plus', 'pro'})
 ORGANIZATION = frozenset({'team', 'business', 'self_serve_business_prolite',
@@ -423,6 +425,22 @@ def authorize_workspace(oauth, chat, claim, progress):
     return grant
 
 
+def solve_clearance(claim, chat):
+    """Obtain a Cloudflare clearance for an account that just hit a challenge.
+
+    Called only after a security_check stop, so a solve is never paid for a task
+    that would have gone through. The solved cookies and agent are pinned onto
+    the session that already made the attempt, which keeps the egress address,
+    the user agent and the clearance consistent with the browser that produced
+    them. Any failure returns False and the caller re-raises the original stop.
+    """
+    try:
+        solution = interstitial_solver.solve(claim, chat.ua)
+    except Exception:
+        return False
+    return interstitial_solver.apply(chat.session, solution) if solution else False
+
+
 def authorize(claim, progress):
     if not isinstance(claim, dict) or not claim.get('login_email') or not claim.get('password'):
         raise AuthStop('worker_failed')
@@ -438,7 +456,16 @@ def authorize(claim, progress):
         oauth.session.close()
         oauth.session = chat.session
         chat.session.observer = progress.observe
-        return authorize_workspace(oauth, chat, claim, progress)
+        try:
+            return authorize_workspace(oauth, chat, claim, progress)
+        except AuthStop as stop:
+            # A challenge is raised before any credential is submitted, so the
+            # same session can be replayed once with a solved clearance; every
+            # grant in the workspace flow carries its own state and verifier.
+            # Any other stop means the stored login is wrong and is not retried.
+            if stop.code != 'security_check' or not solve_clearance(claim, chat):
+                raise
+            return authorize_workspace(oauth, chat, claim, progress)
     finally:
         if chat is not None:
             chat.session.close()

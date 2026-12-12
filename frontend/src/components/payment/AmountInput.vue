@@ -132,10 +132,10 @@ function quoteFor(amt: number) {
   })
 }
 
-// 价签文案：赠金「+20%」，折扣「20% OFF」
 function badgeText(amt: number): string {
-  const percent = formatRechargeBonusNumber(quoteFor(amt).percent)
-  return props.bonusMode === 'discount' ? `${percent}% OFF` : `+${percent}%`
+  const quote = quoteFor(amt)
+  if (props.bonusMode === 'discount') return `${formatRechargeBonusNumber(quote.percent)}% OFF`
+  return `+$${quote.bonus.toFixed(2)}`
 }
 
 function secondLine(amt: number): string {

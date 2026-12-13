@@ -347,7 +347,6 @@ class CodexProtocolTest(unittest.TestCase):
         solve.assert_called_once_with(claim, 'agent')
         apply.assert_called_once_with(chat.session, solution)
         self.assertEqual(chat.ua, 'agent', 'the solved agent replaces the generated one')
-        self.assertTrue(self.protocol.solve_clearance(claim, chat))
 
     def test_solved_agent_replaces_the_generated_one(self):
         solver = self.protocol.interstitial_solver

@@ -346,6 +346,20 @@ class CodexProtocolTest(unittest.TestCase):
         self.assertEqual(run.call_count, 2, 'one clean attempt, then one replay with the solved clearance')
         solve.assert_called_once_with(claim, 'agent')
         apply.assert_called_once_with(chat.session, solution)
+        self.assertEqual(chat.ua, 'agent', 'the solved agent replaces the generated one')
+
+    def test_solved_agent_replaces_the_generated_one(self):
+        solver = self.protocol.interstitial_solver
+        chat = SimpleNamespace(ua='generated-agent', impersonate='chrome133a', session=MagicMock())
+        solution = {'cookies': [('cf_clearance', 'x')], 'useragent': 'solved-agent'}
+        with patch.object(solver, 'solve', return_value=solution),                 patch.object(self.protocol.interstitial_solver, 'apply', return_value=True):
+            self.assertTrue(self.protocol.solve_clearance({'login_email': 'a@example.invalid'}, chat))
+        self.assertEqual(chat.ua, 'solved-agent',
+                         'the client sets User-Agent per request from this field')
+        chat.ua = 'generated-agent'
+        with patch.object(solver, 'solve', return_value=solution),                 patch.object(self.protocol.interstitial_solver, 'apply', return_value=False):
+            self.assertFalse(self.protocol.solve_clearance({'login_email': 'a@example.invalid'}, chat))
+        self.assertEqual(chat.ua, 'generated-agent', 'a failed apply leaves the agent untouched')
 
     def test_authorize_never_solves_without_a_challenge(self):
         solver = self.protocol.interstitial_solver

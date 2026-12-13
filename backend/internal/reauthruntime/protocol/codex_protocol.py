@@ -438,7 +438,13 @@ def solve_clearance(claim, chat):
         solution = interstitial_solver.solve(claim, chat.ua)
     except Exception:
         return False
-    return interstitial_solver.apply(chat.session, solution) if solution else False
+    if solution is None or not interstitial_solver.apply(chat.session, solution):
+        return False
+    # Every request in the vendored client sets User-Agent from this value, so
+    # the solved agent has to replace it too or the clearance stops matching
+    # the requests it was issued for.
+    chat.ua = solution['useragent']
+    return True
 
 
 def authorize(claim, progress):

@@ -407,7 +407,7 @@ func ParseCodexBrowserDiagnostic(raw string) *CodexBrowserDiagnostic {
 		return nil
 	}
 	switch m[3] {
-	case "browser_unavailable", "browser_start_failed", "browser_dependency_failed", "security_check", "additional_verification", "password_rejected", "totp_rejected", "identity_mismatch", "workspace_unavailable", "workspace_selection_required", "workspace_plan_pending", "workspace_premium_unavailable", "proxy_unavailable", "timeout", "transport_error", "account_blocked", "rate_limited", "service_error", "verification_failed", "worker_failed":
+	case "browser_unavailable", "browser_start_failed", "browser_dependency_failed", "security_check", "additional_verification", "phone_verification_required", "password_rejected", "totp_rejected", "identity_mismatch", "workspace_unavailable", "workspace_selection_required", "workspace_plan_pending", "workspace_premium_unavailable", "proxy_unavailable", "timeout", "transport_error", "account_blocked", "rate_limited", "service_error", "verification_failed", "worker_failed":
 	default:
 		return nil
 	}
@@ -453,7 +453,10 @@ func safeLoginFailureCode(reason string) string {
 		reason = match[1]
 	}
 	switch reason {
-	case "interaction_required", "phone_verification_required", "mfa_required":
+	case "phone_verification_required", "phone_required", "phone_number_required", "add_phone_requires_sms_client",
+		"add_phone", "phone_verification", "phone_otp_verification", "sms_verification_required", "sms_otp_verification":
+		return "phone_verification_required"
+	case "interaction_required", "mfa_required":
 		return "additional_verification"
 	case "account_deactivated", "account_deleted", "account_retired", "authorization_denied":
 		return "account_blocked"

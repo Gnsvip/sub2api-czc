@@ -145,7 +145,7 @@ const codexLoginBudgetSQL = `NOT EXISTS(SELECT 1 FROM openai_excel_login_tasks t
  AND ($2 OR (SELECT COUNT(*) FROM openai_excel_login_tasks t WHERE t.account_id=a.id AND t.oauth_profile='codex'
  AND t.config_revision=c.revision AND t.status='failed' AND t.id>COALESCE((SELECT MAX(ok.id) FROM openai_excel_login_tasks ok WHERE ok.account_id=a.id AND ok.oauth_profile='codex' AND ok.status='succeeded'),0))<4)
  AND ($2 OR NOT EXISTS(SELECT 1 FROM openai_excel_login_tasks t WHERE t.account_id=a.id AND t.oauth_profile='codex' AND t.config_revision=c.revision
- AND t.status='failed' AND t.error_code IN ('password_rejected','totp_rejected','identity_mismatch','workspace_unavailable','workspace_selection_required','workspace_premium_unavailable','additional_verification','account_blocked','credentials_unavailable','worker_failed','browser_unavailable','browser_start_failed','browser_dependency_failed')
+ AND t.status='failed' AND t.error_code IN ('password_rejected','totp_rejected','identity_mismatch','workspace_unavailable','workspace_selection_required','workspace_premium_unavailable','additional_verification','phone_verification_required','account_blocked','credentials_unavailable','worker_failed','browser_unavailable','browser_start_failed','browser_dependency_failed')
  -- Older first-login workers classified an unreadable list as unavailable before recording choices.
  AND NOT (t.error_code='workspace_unavailable' AND t.workspace_review='{"mode":"initial"}'::jsonb AND c.preferred_workspace_id='')
  AND t.id>COALESCE((SELECT MAX(ok.id) FROM openai_excel_login_tasks ok WHERE ok.account_id=a.id AND ok.oauth_profile='codex' AND ok.status='succeeded'),0)))`
@@ -297,12 +297,13 @@ func (r *openAIExcelOAuthRepository) FinishCodexLogin(ctx context.Context, id in
 		return false, err
 	}
 	var lockedReview []byte
-	err = tx.QueryRowContext(ctx, `SELECT t.workspace_review FROM openai_excel_login_tasks t JOIN openai_codex_login_configs c ON c.account_id=t.account_id JOIN accounts a ON a.id=t.account_id
+	var preferred string
+	err = tx.QueryRowContext(ctx, `SELECT t.workspace_review,c.preferred_workspace_id FROM openai_excel_login_tasks t JOIN openai_codex_login_configs c ON c.account_id=t.account_id JOIN accounts a ON a.id=t.account_id
  WHERE t.id=$1 AND t.oauth_profile='codex' AND t.worker_id=$2 AND t.status='running' AND t.created_at>NOW()-INTERVAL '30 minutes' AND c.revision=t.config_revision
  AND MD5(a.credentials::text)=t.expected_credentials_hash
  AND `+codexLoginTaskWithinExpirySQL+`
  AND `+codexLoginAccountStateSQL+`=(t.expected_account_state-'manual_authorization')
- AND (COALESCE(a.credentials->>'chatgpt_account_id','')<>'' OR c.preferred_workspace_id='' OR c.preferred_workspace_id=$3) FOR UPDATE OF c,t`, id, worker, tokenInfo.ChatGPTAccountID).Scan(&lockedReview)
+ AND (COALESCE(a.credentials->>'chatgpt_account_id','')<>'' OR c.preferred_workspace_id='' OR c.preferred_workspace_id=$3) FOR UPDATE OF c,t`, id, worker, tokenInfo.ChatGPTAccountID).Scan(&lockedReview, &preferred)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -313,7 +314,7 @@ func (r *openAIExcelOAuthRepository) FinishCodexLogin(ctx context.Context, id in
 	if err := json.Unmarshal(lockedReview, &reviewed); err != nil {
 		return false, err
 	}
-	if !reviewed.MatchesToken(tokenInfo) || (reviewed.Mode == "initial" && tokenInfo.PlanType == "free") {
+	if !reviewed.MatchesToken(tokenInfo) || (reviewed.Mode == "initial" && preferred == "" && !reviewed.HasAutomaticSelection()) {
 		return false, nil
 	}
 	// Merge only verified token fields; preserve model mappings, proxy/group settings
@@ -334,8 +335,8 @@ func (r *openAIExcelOAuthRepository) FinishCodexLogin(ctx context.Context, id in
 	// Count only successful browser reauthorization of an already bound account.
 	// The row/task locks and state checks above make repeated callbacks a no-op.
 	reauthorization := service.CodexLoginIsReauthorization(stored, message)
-	freePlanRecovery := reauthorization && tokenInfo.PlanType == "free"
-	if !reauthorization || freePlanRecovery {
+	freePlan := tokenInfo.PlanType == "free"
+	if !reauthorization || freePlan {
 		astra = nil
 	} else if astra == nil {
 		astra = &service.CodexLoginAstraResult{Verdict: "unknown"}
@@ -356,8 +357,8 @@ func (r *openAIExcelOAuthRepository) FinishCodexLogin(ctx context.Context, id in
 	}
 	// Do not expose the new token to routing until its fresh Astra result is
 	// known. Failed/unknown probes keep valid credentials but pause scheduling;
-	// healthy probes never undo an administrator's existing pause. A recovered
-	// Free plan stays paused even if a worker supplies a healthy Astra result.
+	// healthy probes never undo an administrator's existing pause. Free plans
+	// stay paused on both initial authorization and recovery.
 	_, err = tx.ExecContext(ctx, `UPDATE accounts SET credentials=credentials||$2::jsonb,
  status=CASE WHEN $3 THEN 'active' ELSE status END,
  error_message=CASE WHEN $3 THEN NULL ELSE error_message END,
@@ -369,14 +370,14 @@ func (r *openAIExcelOAuthRepository) FinishCodexLogin(ctx context.Context, id in
 	 WHEN jsonb_typeof(extra->'openai_codex_reauthorization_count')='number'
 	 AND (extra->>'openai_codex_reauthorization_count') ~ '^[0-9]{1,15}$'
 	 THEN (extra->>'openai_codex_reauthorization_count')::bigint ELSE 0 END + 1)
-		 ELSE '{}'::jsonb END || $7::jsonb,updated_at=NOW() WHERE id=$1`, accountID, string(raw), recoverState, service.CodexAuthorizationPending, reauthorization, freePlanRecovery || (astra != nil && !astra.Healthy()), string(probeJSON), recoverState && astra != nil && astra.Healthy())
+		 ELSE '{}'::jsonb END || $7::jsonb,updated_at=NOW() WHERE id=$1`, accountID, string(raw), recoverState, service.CodexAuthorizationPending, reauthorization, freePlan || (astra != nil && !astra.Healthy()), string(probeJSON), recoverState && astra != nil && astra.Healthy())
 	if err != nil {
 		return false, err
 	}
 	if err = enqueueSchedulerOutbox(ctx, tx, service.SchedulerOutboxEventAccountChanged, &accountID, nil, nil); err != nil {
 		return false, err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE openai_excel_login_tasks SET status='succeeded',stage=$2,error_code='',workspace_review=CASE WHEN workspace_review->>'mode'='reauthorization' AND COALESCE(workspace_review->>'selected','')='' THEN workspace_review||jsonb_build_object('selected',$3::text,'reason','original') ELSE workspace_review END||jsonb_build_object('final',$3::text,'plan',$4::text),updated_at=NOW() WHERE id=$1`, id, service.CodexLoginCompletionStage(candidate, astra, freePlanRecovery), tokenInfo.ChatGPTAccountID, tokenInfo.PlanType)
+	_, err = tx.ExecContext(ctx, `UPDATE openai_excel_login_tasks SET status='succeeded',stage=$2,error_code='',workspace_review=CASE WHEN workspace_review->>'mode'='reauthorization' AND COALESCE(workspace_review->>'selected','')='' THEN workspace_review||jsonb_build_object('selected',$3::text,'reason','original') ELSE workspace_review END||jsonb_build_object('final',$3::text,'plan',$4::text),updated_at=NOW() WHERE id=$1`, id, service.CodexLoginCompletionStage(candidate, astra, freePlan), tokenInfo.ChatGPTAccountID, tokenInfo.PlanType)
 	if err != nil {
 		return false, err
 	}

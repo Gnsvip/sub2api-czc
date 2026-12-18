@@ -76,10 +76,11 @@ export function codexLoginError(code?: string): string {
     workspace_unavailable: '未找到可用或指定的工作区，请检查设置或手动授权',
     workspace_selection_required: '请明确选择工作空间后重新授权',
     workspace_plan_pending: '工作空间或套餐待确认，未更新账号',
-    workspace_premium_unavailable: '没有可用的 Business Premium 工作空间',
+    workspace_premium_unavailable: '没有可自动选择的 Business Premium 或 Free 工作空间',
     security_check: '登录被上游安全校验拦截，请通过账号菜单“重新授权”完成验证',
     account_blocked: '上游账号已停用或拒绝授权，需要人工处理',
-    additional_verification: '需要人工完成额外验证',
+    phone_verification_required: '需要接码',
+    additional_verification: '需要额外验证',
     proxy_unavailable: '所选代理不可用',
     credentials_unavailable: '无法读取加密登录资料',
     config_changed: '登录资料已修改，旧任务已取消',
@@ -102,7 +103,7 @@ export function codexLoginError(code?: string): string {
 }
 export function codexLoginTaskLabel(task?: CodexLoginTask | null): string {
   if (task?.status === 'succeeded') {
-    if (task.stage.endsWith('_free_plan')) return '已授权 · Free 套餐，已停止调度'
+    if (task.stage.endsWith('_free_plan')) return '已授权 · Free 套餐'
     const workspace = task.stage.startsWith('succeeded_personal_workspace_only') ? ' · 仅个人工作区'
       : task.stage.startsWith('succeeded_personal_workspace') ? ' · 个人工作区' : ''
     if (task.stage.endsWith('_astra_degraded')) return `已授权${workspace} · 降智，未恢复调度`

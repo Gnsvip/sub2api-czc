@@ -14,7 +14,7 @@ import tempfile
 import threading
 import time
 
-FAILURES = frozenset({"security_check", "additional_verification", "password_rejected", "totp_rejected",
+FAILURES = frozenset({"security_check", "additional_verification", "phone_verification_required", "password_rejected", "totp_rejected",
                      "identity_mismatch", "workspace_unavailable", "workspace_selection_required", "workspace_plan_pending", "workspace_premium_unavailable", "proxy_unavailable", "timeout", "transport_error",
                      "account_blocked", "rate_limited", "service_error", "verification_failed", "worker_failed"})
 STAGES = frozenset({"starting", "protocol_connecting", "email_submitted",

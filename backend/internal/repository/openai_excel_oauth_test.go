@@ -858,11 +858,20 @@ func TestExcelLoginPostgresQueueAndGrantGuards(t *testing.T) {
 				{"manual Free reauthorization pauses", "free", "pro", false, false, true, false, true},
 				{"paid token ignores reported Free", "plus", "free", false, false, true, false, false},
 				{"paid preserves manual pause", "pro", "free", false, true, false, false, false},
-				{"first Free authorization unchanged", "free", "free", true, false, false, false, false},
+				{"first Free authorization saves credentials paused", "free", "pro", true, false, false, false, false},
+				{"specified Free authorization saves credentials paused", "free", "free", true, false, false, true, true},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					id := int64(1600 + i)
 					newAccount(id, true, tc.initial)
+					if tc.initial {
+						_, e := db.Exec(`UPDATE accounts SET credentials='{"email":"user@example.com"}'::jsonb WHERE id=$1`, id)
+						require.NoError(t, e)
+						if !tc.manual {
+							_, e = db.Exec(`UPDATE openai_codex_login_configs SET preferred_workspace_id='' WHERE account_id=$1`, id)
+							require.NoError(t, e)
+						}
+					}
 					_, e := db.Exec(`UPDATE accounts SET schedulable=$2,credentials=credentials||'{"plan_type":"pro"}'::jsonb,
  extra=extra||jsonb_build_object('openai_codex_auth_auto_paused',$3::boolean,'codex_tibo_verdict:http',
  jsonb_build_object('model','gpt-6-astra','recent_samples',jsonb_build_array(jsonb_build_object('verdict','healthy','at',$4::text))))
@@ -883,6 +892,19 @@ func TestExcelLoginPostgresQueueAndGrantGuards(t *testing.T) {
 					if tc.missingProbe {
 						probe = nil
 					}
+					if tc.initial {
+						require.Equal(t, "initial", claimed.WorkspaceReview.Mode)
+						review := service.CodexWorkspaceReview{Selected: "workspace", Reason: "specified",
+							Choices: []service.CodexWorkspaceChoice{{ID: "workspace", Plan: "free"}}}
+						if !tc.manual {
+							require.NoError(t, repo.RecordCodexWorkspace(ctx, queued.ID, "free-plan", review))
+							ok, e := repo.FinishCodexLogin(ctx, queued.ID, "free-plan", candidate, probe)
+							require.NoError(t, e)
+							require.False(t, ok, "a worker cannot invent an administrator preference")
+							review.Reason = "unique_free"
+						}
+						require.NoError(t, repo.RecordCodexWorkspace(ctx, queued.ID, "free-plan", review))
+					}
 					ok, e := repo.FinishCodexLogin(ctx, queued.ID, "free-plan", candidate, probe)
 					require.NoError(t, e)
 					require.True(t, ok)
@@ -900,12 +922,12 @@ func TestExcelLoginPostgresQueueAndGrantGuards(t *testing.T) {
 					require.Equal(t, candidate["access_token"], token)
 					require.Equal(t, "custom", keep)
 					require.False(t, autoPaused, "a future quality result cannot reuse the old auth pause ownership")
-					freeRecovery := !tc.initial && tc.plan == "free"
-					require.Equal(t, !freeRecovery && !tc.paused, schedulable)
+					require.Equal(t, tc.plan != "free" && !tc.paused, schedulable)
 					wantCount, wantPoints, wantStage := 1, 2, "succeeded"
 					if tc.initial {
 						wantCount, wantPoints = 0, 1
-					} else if freeRecovery {
+					}
+					if tc.plan == "free" {
 						wantPoints, wantStage = 1, "succeeded_free_plan"
 					}
 					require.Equal(t, wantCount, count)
@@ -1130,7 +1152,7 @@ func TestExcelLoginPostgresQueueAndGrantGuards(t *testing.T) {
 				require.NoError(t, err)
 			}
 		})
-		for index, reason := range []string{"password_rejected", "totp_rejected", "identity_mismatch", "workspace_unavailable", "workspace_selection_required", "additional_verification", "account_blocked"} {
+		for index, reason := range []string{"password_rejected", "totp_rejected", "identity_mismatch", "workspace_unavailable", "workspace_selection_required", "additional_verification", "account_blocked", "phone_verification_required"} {
 			t.Run(reason+" needs manual intervention", func(t *testing.T) {
 				id := int64(1101 + index)
 				newAccount(id, true, false)

@@ -153,7 +153,9 @@ func invoiceBalance(ctx context.Context, client *dbent.Client, userID int64, loc
 	if err := invoiceRow(ctx, client, query, []any{userID}, &balance.PaidFen, &balance.ReservedFen); err != nil {
 		return nil, err
 	}
-	balance.AvailableFen = max(0, balance.PaidFen-balance.ReservedFen)
+	if balance.PaidFen > balance.ReservedFen {
+		balance.AvailableFen = balance.PaidFen - balance.ReservedFen
+	}
 	return balance, nil
 }
 

@@ -102,6 +102,37 @@ it('matches alerts to the exact probe, keeps degraded dots red and preserves the
   wrapper.unmount()
 })
 
+it('shows the cooldown in the timestamp slot until expiry and keeps manual control available', async () => {
+  vi.useFakeTimers()
+  const until = new Date(Date.now() + 1000).toISOString()
+  const wrapper = mount(TiboRouteSpark, { props: {
+    model: 'gpt-6-astra', verdict: 'degraded', probeEnabled: true, degradedCooldownUntil: until,
+    lastSampleAt: new Date(Date.now() - 9 * 3600_000).toISOString()
+  } })
+  try {
+    const toggle = wrapper.get('[data-testid="astra-probe-toggle"]')
+    expect(toggle.attributes('aria-checked')).toBe('true')
+    expect(toggle.classes()).toContain('bg-amber-500')
+    expect(wrapper.get('[data-testid="astra-probe-cooldown"]').attributes('datetime')).toBe(until)
+    expect(wrapper.find('[data-testid="astra-probe-time"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="astra-probe-run"]').trigger('click')
+    expect(wrapper.emitted('run-probe')).toHaveLength(1)
+    await wrapper.setProps({ probeEnabled: false })
+    expect(wrapper.find('[data-testid="astra-probe-cooldown"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="astra-probe-disabled"]').exists()).toBe(true)
+    await wrapper.setProps({ probeEnabled: true })
+    expect(wrapper.find('[data-testid="astra-probe-cooldown"]').exists()).toBe(true)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.find('[data-testid="astra-probe-cooldown"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="astra-probe-time"]').exists()).toBe(true)
+    expect(toggle.classes()).toContain('bg-emerald-500')
+    expect(wrapper.emitted('toggle-probe')).toBeUndefined()
+  } finally {
+    wrapper.unmount()
+    vi.useRealTimers()
+  }
+})
+
 it('describes 24 Tibo samples and xhigh probes in both locales', () => {
   expect(zh.accounts.openai.codexTiboRecentSamples).toBe('最近 24 次 Tibo 探测')
   expect(en.accounts.openai.codexTiboRecentSamples).toBe('Last 24 Tibo probes')

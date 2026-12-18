@@ -32,6 +32,7 @@ export interface RechargeBonusTier {
 }
 
 export interface PaymentConfig {
+  invoice_enabled?: boolean
   payment_enabled: boolean
   min_amount: number
   max_amount: number

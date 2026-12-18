@@ -38,6 +38,61 @@ func TestTiboAccountProbeSwitchStopsAndResumes(t *testing.T) {
 	requireTiboProbe(t, tc.upstream.bodies[0])
 }
 
+func TestTiboExpiredDegradedCooldownHonorsSwitchAndRechecksOnce(t *testing.T) {
+	tc := newTiboRouteCase(t, false, false, cookieWSHTTPResponse("False"))
+	repo := mustTestValue[*tiboAccountRepo](t, tc.svc.accountRepo)
+	now := time.Now().UTC()
+	checked := now.Add(-9 * time.Hour)
+	repo.setAccount(func(a *Account) {
+		a.Extra[OpenAIAstraProbeEnabledExtraKey] = false
+		a.Extra[OpenAIAstraProbeIntervalExtraKey] = 1440
+		a.Extra[OpenAIAstraPolicyExtraKey] = map[string]any{
+			"model": openAICodexTicketDefaultModel, "verdict": "degraded",
+			"checked_at": checked, "flipped_at": checked, "degraded_cooldown_until": now.Add(-time.Minute),
+		}
+	})
+	tick := func() {
+		tc.svc.openaiTiboEnrolledAt.Store(0)
+		tc.svc.probeOpenAITiboRoutes(context.Background())
+		tc.svc.openaiTiboProbeWG.Wait()
+	}
+	tick()
+	require.Empty(t, tc.upstream.requests)
+	repo.setAccount(func(a *Account) { a.Extra[OpenAIAstraProbeEnabledExtraKey] = true })
+	tick()
+	tick()
+	require.Len(t, tc.upstream.requests, 1)
+	state := tc.svc.loadOpenAITiboAccountState(tc.account.ID)
+	require.Equal(t, openAITiboDegraded, state.http.verdict)
+	delay := state.http.nextDue().Sub(state.http.lastSampleAt)
+	require.GreaterOrEqual(t, delay, 8*time.Hour)
+	require.LessOrEqual(t, delay, 12*time.Hour)
+}
+
+func TestTiboQueuedProbeStopsOnHardEvidence(t *testing.T) {
+	tc := newTiboRouteCase(t, false, false)
+	sem := tc.svc.openAITiboProbeSem()
+	for i := 0; i < cap(sem); i++ {
+		sem <- struct{}{}
+	}
+	state := tc.svc.openAITiboAccountState(tc.account.ID)
+	state.mu.Lock()
+	done := tc.svc.startOpenAITiboProbeLocked(state, openAITiboRouteHTTP, tc.account, true, tc.svc.openAITiboRouteConfig(), time.Now())
+	state.mu.Unlock()
+	require.NotNil(t, done)
+	tc.svc.forceOpenAITiboDegraded(tc.account, openAITiboRouteHTTP)
+	<-sem
+	tc.svc.openaiTiboProbeWG.Wait()
+	require.Empty(t, tc.upstream.requests)
+	require.Empty(t, state.http.probes)
+	until := state.http.nextDue()
+	require.Equal(t, state.http.degradedCooldownUntil, until)
+	tc.svc.forceOpenAITiboDegraded(tc.account, openAITiboRouteHTTP)
+	tc.svc.openaiTiboProbeWG.Wait()
+	require.Empty(t, tc.upstream.requests)
+	require.Equal(t, until, state.http.nextDue())
+}
+
 func TestTiboQueuedRequestProbeRechecksAccountSwitch(t *testing.T) {
 	tc := newTiboRouteCase(t, false, false)
 	repo := mustTestValue[*tiboAccountRepo](t, tc.svc.accountRepo)
@@ -393,7 +448,7 @@ func TestTiboAccountIntervalReschedulesWithoutErasingGuards(t *testing.T) {
 	state.http = openAITiboRouteState{interval: 10 * time.Minute, lastSampleAt: now, nextProbeAt: now.Add(10 * time.Minute)}
 	tc.svc.configureOpenAITiboIntervalLocked(state, tc.account, cfg)
 	require.Equal(t, now.Add(30*time.Minute), state.http.nextProbeAt)
-	for _, guard := range []string{"confirmation", "backoff", "inflight"} {
+	for _, guard := range []string{"confirmation", "backoff", "inflight", "degraded"} {
 		state.http = openAITiboRouteState{interval: 10 * time.Minute, lastSampleAt: now, nextProbeAt: now.Add(time.Hour)}
 		switch guard {
 		case "confirmation":
@@ -402,6 +457,9 @@ func TestTiboAccountIntervalReschedulesWithoutErasingGuards(t *testing.T) {
 			state.http.clientErrorStreak = 2
 		case "inflight":
 			state.http.inflight = true
+		case "degraded":
+			state.http.verdict = openAITiboDegraded
+			state.http.degradedCooldownUntil = state.http.nextProbeAt
 		}
 		tc.svc.configureOpenAITiboIntervalLocked(state, tc.account, cfg)
 		require.Equal(t, now.Add(time.Hour), state.http.nextProbeAt, guard)

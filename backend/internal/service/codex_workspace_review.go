@@ -48,6 +48,36 @@ func (r CodexWorkspaceReview) MatchesToken(info *OpenAITokenInfo) bool {
 	return false
 }
 
+// HasAutomaticSelection checks the worker's reported choice against the
+// catalog. Only an unambiguous Free workspace can substitute for a missing
+// Premium workspace. An administrator can still specify a workspace directly.
+func (r CodexWorkspaceReview) HasAutomaticSelection() bool {
+	if r.Selected == "" {
+		return false
+	}
+	premium, free := 0, 0
+	selectedPlan := ""
+	for _, choice := range r.Choices {
+		if choice.ID == r.Selected {
+			selectedPlan = choice.Plan
+		}
+		switch choice.Plan {
+		case codexBusinessPremium:
+			premium++
+		case "free":
+			free++
+		default:
+			if !knownCodexWorkspacePlan(choice.Plan) {
+				return false
+			}
+		}
+	}
+	if premium > 0 {
+		return premium == 1 && r.Reason == "unique_premium" && selectedPlan == codexBusinessPremium
+	}
+	return free == 1 && r.Reason == "unique_free" && selectedPlan == "free"
+}
+
 func codexWorkspaceBinding(stored map[string]any, target string) map[string]any {
 	if target == "" {
 		return stored
@@ -86,8 +116,6 @@ func (s *OpenAIOAuthService) RecordCodexWorkspace(ctx context.Context, id int64,
 		return errors.New("invalid workspace review")
 	}
 	seen := map[string]string{}
-	premium := 0
-	unknown := false
 	for _, choice := range review.Choices {
 		wid, err := NormalizeCodexPreferredWorkspaceID(choice.ID)
 		if err != nil || wid == "" || wid != choice.ID || seen[wid] != "" {
@@ -95,12 +123,6 @@ func (s *OpenAIOAuthService) RecordCodexWorkspace(ctx context.Context, id int64,
 		}
 		if !knownCodexWorkspacePlan(choice.Plan) && choice.Plan != "unknown" {
 			return errors.New("invalid workspace plan")
-		}
-		if choice.Plan == "unknown" {
-			unknown = true
-		}
-		if choice.Plan == codexBusinessPremium {
-			premium++
 		}
 		seen[wid] = choice.Plan
 	}
@@ -113,8 +135,8 @@ func (s *OpenAIOAuthService) RecordCodexWorkspace(ctx context.Context, id int64,
 		if seen[review.Selected] == "" {
 			return errors.New("workspace selection missing")
 		}
-	case "unique_premium":
-		if premium != 1 || unknown || seen[review.Selected] != codexBusinessPremium {
+	case "unique_premium", "unique_free":
+		if !review.HasAutomaticSelection() {
 			return errors.New("workspace selection is ambiguous")
 		}
 	default:

@@ -163,7 +163,11 @@ test('Codex automatic authorization: one page, visible footer and remembered mod
   await page.route('**/api/v1/admin/openai/automatic-authorization', route => {
     submissions.push(route.request().postDataJSON())
     return json(route, {
-      results: [{ line: 1, email: 'example@example.test', account_id: 42, task: { id: 9, account_id: 42, status: 'failed', stage: 'failed', error_code: 'security_check' } }],
+      results: [
+        { line: 1, email: 'example@example.test', account_id: 42, task: { id: 9, account_id: 42, status: 'failed', stage: 'failed', error_code: 'security_check' } },
+        { line: 2, email: 'free@example.test', account_id: 43, task: { id: 10, account_id: 43, status: 'succeeded', stage: 'succeeded_free_plan' } },
+        { line: 3, email: 'sms@example.test', account_id: 44, task: { id: 11, account_id: 44, status: 'failed', stage: 'failed', error_code: 'phone_verification_required' } },
+      ],
       runtime: { mode: 'managed', state: 'ready' }
     })
   })
@@ -183,7 +187,7 @@ test('Codex automatic authorization: one page, visible footer and remembered mod
   await expect(dialog.getByRole('button', { name: 'Next', exact: true })).toHaveCount(0)
   await expect(dialog.locator('#account-creation-settings')).toBeHidden()
   await page.screenshot({ path: testInfo.outputPath('codex-automatic-authorization.png') })
-  const pasted = 'example@example.test----synthetic-password----JBSWY3DPEHPK3PXP'
+  const pasted = 'example@example.test----synthetic-password----JBSWY3DPEHPK3PXP\nfree@example.test----synthetic----\nsms@example.test----synthetic----'
   await content.fill(pasted)
   await page.getByTestId('automatic-settings-toggle').click()
   await expect(dialog.locator('#account-creation-settings')).toBeVisible()
@@ -195,6 +199,13 @@ test('Codex automatic authorization: one page, visible footer and remembered mod
   await expect(content).toHaveValue('')
   await dialog.locator('.modal-body').evaluate(el => { el.scrollTop = 0 })
   await expect(dialog).toContainText('登录被上游安全校验拦截')
+  const free = dialog.locator('li').filter({ hasText: 'free@example.test' })
+  await expect(free).toContainText('已授权 · Free 套餐')
+  await expect(free).not.toContainText('已停止调度')
+  const sms = dialog.locator('li').filter({ hasText: 'sms@example.test' })
+  await expect(sms).toContainText('需要接码')
+  await expect(sms).not.toContainText(/人工|手动|网站|重新授权/)
+  await dialog.locator('ul[aria-live="polite"]').filter({ hasText: 'sms@example.test' }).screenshot({ path: testInfo.outputPath('codex-free-sms-results.png') })
   await closeDialog(page)
   await page.getByRole('button', { name: 'Create Account', exact: true }).click()
   await expect(dialog.locator('[data-tour="account-form-platform"] button').first()).toHaveText('OpenAI')

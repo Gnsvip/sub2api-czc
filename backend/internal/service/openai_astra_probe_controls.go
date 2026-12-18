@@ -37,7 +37,7 @@ func (r *CodexLoginAstraResult) History(current any) map[string]any {
 		samples = samples[len(samples)-openAITiboRecentSampleLimit:]
 	}
 	value := map[string]any{"model": openAICodexTicketDefaultModel, "recent_samples": encodeOpenAITiboRecentSamples(samples)}
-	for _, key := range []string{"verdict", "checked_at", "flipped_at"} {
+	for _, key := range []string{"verdict", "checked_at", "flipped_at", "degraded_cooldown_until"} {
 		if field := openAITiboExtraField(current, key); field != nil {
 			value[key] = field
 		}
@@ -117,7 +117,8 @@ func (s *OpenAIGatewayService) openAITiboConfigForAccount(a *Account) openAITibo
 func (s *OpenAIGatewayService) configureOpenAITiboIntervalLocked(state *openAITiboAccountState, a *Account, cfg openAITiboSettings) {
 	r := &state.http
 	if r.interval != cfg.interval {
-		if (r.interval != 0 || a.OpenAIAstraProbeIntervalMinutes() > 0) && !r.inflight && !r.lastSampleAt.IsZero() && len(r.pending) == 0 && !r.dwellDeferred && r.unknownStreak == 0 && r.clientErrorStreak == 0 {
+		if (r.interval != 0 || a.OpenAIAstraProbeIntervalMinutes() > 0) && r.degradedCooldownUntil.IsZero() &&
+			!r.inflight && !r.lastSampleAt.IsZero() && len(r.pending) == 0 && !r.dwellDeferred && r.unknownStreak == 0 && r.clientErrorStreak == 0 {
 			r.nextProbeAt = r.lastSampleAt.Add(cfg.interval)
 		}
 		r.interval = cfg.interval

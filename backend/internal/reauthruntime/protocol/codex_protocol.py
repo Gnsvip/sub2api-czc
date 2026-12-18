@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlencode, urlsplit
 
-from reauth.http_client import AuthStop
+from reauth.http_client import AuthStop, phone_verification_url
 from reauth.oauth_client import OAuthClient, OAUTH_CLIENT_ID, OAUTH_ISSUER, OAUTH_REDIRECT_URI
 from reauth.chatgpt_client import ChatGPTClient
 from reauth.totp import TotpMfaClient
@@ -27,6 +27,9 @@ PERSONAL = frozenset({'free', 'go', 'plus', 'pro'})
 ORGANIZATION = frozenset({'team', 'business', 'self_serve_business_prolite',
     'self_serve_business_usage_based', 'enterprise', 'ent26', 'enterprise_cbp_usage_based',
     'enterprise_cbp_automation', 'edu', 'edu_plus', 'edu_pro'})
+PHONE_STEPS = frozenset({'add_phone', 'phone_required', 'phone_number_required', 'phone_verification',
+    'phone_verification_required', 'phone_otp_verification', 'sms_verification_required',
+    'sms_otp_verification', 'add_phone_requires_sms_client'})
 ERRORS = {'oauth_cloudflare_challenge': 'security_check',
     'invalid_username_or_password': 'password_rejected', 'invalid_password': 'password_rejected',
     'rate_limit_exceeded': 'rate_limited', 'mfa_totp_verification_failed': 'totp_rejected',
@@ -35,7 +38,7 @@ ERRORS = {'oauth_cloudflare_challenge': 'security_check',
     'mfa_totp_secret_required': 'additional_verification',
     'mfa_totp_factor_not_available': 'additional_verification',
     'mfa_primary_factor_required': 'additional_verification',
-    'add_phone_requires_sms_client': 'additional_verification', 'phone_required': 'additional_verification'}
+    **dict.fromkeys(PHONE_STEPS, 'phone_verification_required')}
 
 
 PREMIUM = 'self_serve_business_prolite'
@@ -105,9 +108,15 @@ def choose_workspace(data, expected='', preferred=''):
             raise AuthStop('workspace_selection_required')
         if 'unknown' in choices.values():
             raise AuthStop('workspace_plan_pending')
-        if not matches:
-            raise AuthStop('workspace_premium_unavailable')
-        selected, reason = matches[0], 'unique_premium'
+        if matches:
+            selected, reason = matches[0], 'unique_premium'
+        else:
+            free = [wid for wid, plan in choices.items() if plan == 'free']
+            if len(free) > 1:
+                raise AuthStop('workspace_selection_required')
+            if not free:
+                raise AuthStop('workspace_premium_unavailable')
+            selected, reason = free[0], 'unique_free'
     return {'workspace': selected, 'plan': choices[selected], 'reason': reason}
 
 
@@ -144,6 +153,12 @@ class WorkspaceOAuthClient(OAuthClient):
         if not choices or 'unknown' in choices.values() or PREMIUM not in choices.values() or (
                 grant and grant['chatgpt_account_id'] not in choices):
             catalog = self.account_catalog(grant)
+            # A sole personal picker entry may precede the authenticated
+            # catalog. Re-run discovery with the grant before committing it.
+            if not grant and catalog is None and len(choices) == 1:
+                wid, plan = next(iter(choices.items()))
+                if plan == 'free' or (plan == 'unknown' and data['workspaces'][0].get('kind') == 'personal'):
+                    return wid
             if catalog is None and (not choices or (grant and grant['chatgpt_account_id'] not in choices)
                     or (PREMIUM not in choices.values() and 'unknown' not in choices.values())):
                 raise AuthStop('workspace_plan_pending')
@@ -281,10 +296,8 @@ def validate_workspace(grant, claim, selection=None):
     if ((target and target != workspace) or (selection.get('workspace') and selection['workspace'] != workspace)
             or selection.get('plan') not in (None, 'unknown', plan)):
         raise AuthStop('identity_mismatch')
-    if not target and (selection.get('reason') != 'unique_premium' or plan != PREMIUM):
+    if not target and (selection.get('reason'), plan) not in (('unique_premium', PREMIUM), ('unique_free', 'free')):
         raise AuthStop('workspace_selection_required')
-    if not claim.get('expected_workspace') and claim.get('workspace_mode') != 'reselect' and plan == 'free':
-        raise AuthStop('workspace_premium_unavailable')
     return grant
 
 
@@ -359,14 +372,20 @@ class Progress:
             data = response.json()
         except Exception:
             data = {}
+        if phone_verification_url(response.headers.get('location')):
+            raise AuthStop('phone_verification_required')
         if isinstance(data, dict):
             error = data.get('error')
+            message = error.get('message') if isinstance(error, dict) else None
             error = error.get('code', '') if isinstance(error, dict) else error
-            if isinstance(error, str) and error in ERRORS:
-                raise AuthStop(ERRORS[error])
             page = data.get('page')
             page = page.get('type', '') if isinstance(page, dict) else ''
-            if page in ('email_otp_verification', 'add_phone', 'phone_verification', 'phone_number_required'):
+            if ((isinstance(page, str) and page in PHONE_STEPS) or phone_verification_url(data.get('continue_url'))
+                    or message in ('You must provide a phone number to continue.', 'Phone verification required.')):
+                raise AuthStop('phone_verification_required')
+            if isinstance(error, str) and error in ERRORS:
+                raise AuthStop(ERRORS[error])
+            if page == 'email_otp_verification':
                 raise AuthStop('additional_verification')
         if self.status < 400 and path in operations:
             self.stage = stage

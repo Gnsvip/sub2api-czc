@@ -869,6 +869,8 @@ export default {
         configGuide: 'Configuration Guide',
         enabled: 'Enable Payment',
         enabledHint: 'Enable or disable the payment system',
+        invoiceEnabled: 'Enable invoice requests',
+        invoiceHint: 'Show invoices in My Orders. Each request must be at least CNY 500. You can still process existing requests in order management when disabled.',
         enabledPaymentTypes: 'Enabled Providers',
         enabledPaymentTypesHint: 'Disabling a provider will also disable its instances.',
         findProvider: 'Looking for a suitable EasyPay provider?',

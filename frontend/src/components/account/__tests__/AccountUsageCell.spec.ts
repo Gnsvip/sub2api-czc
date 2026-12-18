@@ -322,6 +322,7 @@ describe('AccountUsageCell', () => {
 
   it.each(['oauth', 'setup-token', 'apikey'] as const)('renders Tibo HTTP verdict for OpenAI %s accounts', async (type) => {
     getUsage.mockResolvedValue({})
+    const until = new Date(Date.now() + 9 * 3600_000).toISOString()
     const wrapper = mount(AccountUsageCell, {
       props: {
         account: makeAccount({
@@ -329,7 +330,7 @@ describe('AccountUsageCell', () => {
           platform: 'openai',
           type,
           codex_turn_tickets: [
-            { model: 'gpt-6-astra', tibo_routes: [{ route: 'http', verdict: 'healthy', probes_hour: 0, flips_hour: 0 }] },
+            { model: 'gpt-6-astra', tibo_routes: [{ route: 'http', verdict: 'degraded', degraded_cooldown_until: until, probes_hour: 0, flips_hour: 0 }] },
             { model: 'gpt-5.6-sol', tibo_routes: [{ route: 'http', verdict: 'degraded', probes_hour: 0, flips_hour: 0 }] },
             { model: 'custom-model' },
           ],
@@ -343,6 +344,7 @@ describe('AccountUsageCell', () => {
     })
     await flushPromises()
     expect(wrapper.text()).toContain('astra')
+    expect(wrapper.get('[data-testid="astra-probe-cooldown"]').attributes('datetime')).toBe(until)
     expect(wrapper.findAll('[data-testid="tibo-dot"]')).toHaveLength(48)
     expect(wrapper.text()).not.toContain('admin.accounts.openai.codexTiboRouteVerdict.healthy')
     expect(wrapper.text()).not.toContain('admin.accounts.openai.codexTiboRouteVerdict.degraded')
@@ -352,6 +354,7 @@ describe('AccountUsageCell', () => {
       expect(wrapper.find('[data-test="quota-reset"]').exists()).toBe(false)
     }
     await wrapper.setProps({ account: { ...wrapper.props('account'), codex_turn_tickets: [] } })
+    expect(wrapper.find('[data-testid="astra-probe-cooldown"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="astra-probe-toggle"]').exists()).toBe(true)
     expect(wrapper.findAll('[data-testid="tibo-dot"]')).toHaveLength(24)
     wrapper.unmount()

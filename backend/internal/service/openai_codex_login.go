@@ -66,7 +66,7 @@ func codexPersonalPlan(plan string) bool {
 	}
 }
 
-func CodexLoginCompletionStage(credentials map[string]any, astra *CodexLoginAstraResult, freePlanRecovery bool) string {
+func CodexLoginCompletionStage(credentials map[string]any, astra *CodexLoginAstraResult, freePlan bool) string {
 	stage := "succeeded"
 	only, _ := credentials[CodexPersonalWorkspaceOnly].(bool)
 	if only || excelMapString(credentials, CodexWorkspaceFallbackFrom) != "" {
@@ -76,7 +76,7 @@ func CodexLoginCompletionStage(credentials map[string]any, astra *CodexLoginAstr
 			stage = "succeeded_personal_workspace"
 		}
 	}
-	if freePlanRecovery {
+	if freePlan {
 		return stage + "_free_plan"
 	}
 	if astra != nil && !astra.Healthy() {
@@ -626,16 +626,15 @@ func (s *OpenAIOAuthService) CompleteCodexLogin(ctx context.Context, id int64, w
 		return nil, infraerrors.BadRequest("CODEX_PLAN_PENDING", "套餐待确认，未更新账号")
 	}
 	initial := a.GetCredential("chatgpt_account_id") == ""
-	if initial && (info.PlanType == "free" || (cfg.PreferredWorkspaceID == "" &&
-		(info.PlanType != codexBusinessPremium || t.WorkspaceReview.Reason != "unique_premium" || t.WorkspaceReview.Selected != info.ChatGPTAccountID))) {
+	if initial && cfg.PreferredWorkspaceID == "" && !t.WorkspaceReview.HasAutomaticSelection() {
 		_ = s.FailExcelLogin(ctx, id, worker, "workspace_premium_unavailable")
-		return nil, infraerrors.BadRequest("CODEX_PREMIUM_UNAVAILABLE", "未确认唯一的 Business Premium 工作空间")
+		return nil, infraerrors.BadRequest("CODEX_PREMIUM_UNAVAILABLE", "未确认可自动选择的 Business Premium 或 Free 工作空间")
 	}
 	if !t.WorkspaceReview.MatchesToken(info) {
 		_ = s.FailExcelLogin(ctx, id, worker, "identity_mismatch")
 		return nil, infraerrors.BadRequest("CODEX_WORKSPACE_MISMATCH", "最终工作空间或套餐与选择不一致")
 	}
-	if a.GetCredential("chatgpt_account_id") == "" && cfg.PreferredWorkspaceID != "" && cfg.PreferredWorkspaceID != info.ChatGPTAccountID {
+	if initial && cfg.PreferredWorkspaceID != "" && cfg.PreferredWorkspaceID != info.ChatGPTAccountID {
 		_ = s.FailExcelLogin(ctx, id, worker, "identity_mismatch")
 		return nil, infraerrors.BadRequest("CODEX_LOGIN_IDENTITY_MISMATCH", "授权工作区与指定工作区不一致")
 	}
@@ -671,8 +670,8 @@ func (s *OpenAIOAuthService) CompleteCodexLogin(ctx context.Context, id int64, w
 	}
 	var astra *CodexLoginAstraResult
 	reauthorization := CodexLoginIsReauthorization(a.Credentials, a.ErrorMessage)
-	freePlanRecovery := reauthorization && info.PlanType == "free"
-	if reauthorization && !freePlanRecovery {
+	freePlan := info.PlanType == "free"
+	if reauthorization && !freePlan {
 		// A failed quality probe must not discard valid new tokens or cause a
 		// second browser login. Only a fresh healthy result may resume routing.
 		result := CodexLoginAstraResult{Verdict: string(openAITiboUnknown)}
@@ -697,5 +696,5 @@ func (s *OpenAIOAuthService) CompleteCodexLogin(ctx context.Context, id int64, w
 	if s.codexLoginCredentialsChanged != nil {
 		s.codexLoginCredentialsChanged(ctx, a)
 	}
-	return &ExcelLoginTask{ID: id, AccountID: a.ID, OAuthProfile: "codex", Status: "succeeded", Stage: CodexLoginCompletionStage(safe, astra, freePlanRecovery)}, nil
+	return &ExcelLoginTask{ID: id, AccountID: a.ID, OAuthProfile: "codex", Status: "succeeded", Stage: CodexLoginCompletionStage(safe, astra, freePlan)}, nil
 }

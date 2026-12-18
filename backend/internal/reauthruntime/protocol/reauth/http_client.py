@@ -34,6 +34,18 @@ def normalize_proxy_url(proxy):
     return value.replace('socks5://', 'socks5h://', 1) if target.scheme == 'socks5' else value
 
 
+def phone_verification_url(url):
+    if not isinstance(url, str) or not url:
+        return False
+    try:
+        target = urlsplit(url)
+    except ValueError:
+        return False
+    path = target.path.lower().replace('_', '-')
+    return (not target.netloc or target.hostname in HOSTS) and any(
+        marker in path for marker in ('phone', '/sms-verification', '/sms-otp'))
+
+
 def checked_url(url):
     try:
         target = urlsplit(str(url))
@@ -42,7 +54,9 @@ def checked_url(url):
             raise ValueError()
     except ValueError:
         raise AuthStop('transport_error') from None
-    if any(part in target.path for part in ('create_account', 'phone', 'send-otp', 'email-otp', 'passwordless')):
+    if phone_verification_url(url):
+        raise AuthStop('phone_verification_required')
+    if any(part in target.path for part in ('create_account', 'send-otp', 'email-otp', 'passwordless')):
         raise AuthStop('additional_verification')
 
 

@@ -1326,7 +1326,7 @@ func TestGatewayVideoReadSparkSchedulingAndChannelAliasRestoration(t *testing.T)
 		require.Equal(t, int64(502), call.accountID, "Opted-out account 501 must be excluded before upload")
 	}
 
-	// Direct request for gpt-5.3-codex-spark (only supported by Spark account) must return 400.
+	// The fork's group middleware rejects retired Spark before the video handler.
 	callsBeforeSpark := len(h.upstream.snapshot())
 	wSpark := httptest.NewRecorder()
 	sparkReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{
@@ -1337,8 +1337,9 @@ func TestGatewayVideoReadSparkSchedulingAndChannelAliasRestoration(t *testing.T)
 	sparkReq.Header.Set("Content-Type", "application/json")
 	sparkReq.Header.Set("Authorization", "Bearer sk-video-alice")
 	h.router.ServeHTTP(wSpark, sparkReq)
-	require.Equal(t, http.StatusBadRequest, wSpark.Code, "%s", wSpark.Body.String())
-	require.Contains(t, wSpark.Body.String(), "does not support video_read")
+	require.Equal(t, http.StatusNotFound, wSpark.Code, "%s", wSpark.Body.String())
+	require.Equal(t, "model_not_found", gjson.GetBytes(wSpark.Body.Bytes(), "error.code").String())
+	require.Contains(t, wSpark.Body.String(), "not available for this group")
 	require.Len(t, h.upstream.snapshot(), callsBeforeSpark)
 }
 

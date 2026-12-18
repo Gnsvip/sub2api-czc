@@ -864,6 +864,8 @@ export default {
         configGuide: '支付配置指南',
         enabled: '启用支付',
         enabledHint: '启用或禁用支付系统',
+        invoiceEnabled: '启用发票申请',
+        invoiceHint: '在「我的订单」显示发票管理，每次申请至少 500 元。关闭后仍可在后台订单管理中处理已有申请。',
         enabledPaymentTypes: '启用的服务商',
         enabledPaymentTypesHint: '禁用服务商将同时禁用对应的实例。',
         findProvider: '正在寻找合适的易支付服务商？',

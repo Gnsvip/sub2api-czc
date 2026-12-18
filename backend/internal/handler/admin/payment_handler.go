@@ -44,6 +44,32 @@ func (h *PaymentHandler) GetDashboard(c *gin.Context) {
 	response.Success(c, stats)
 }
 
+func (h *PaymentHandler) ListInvoices(c *gin.Context) {
+	page, size := response.ParsePagination(c)
+	records, err := h.paymentService.AdminInvoices(c.Request.Context(), c.Query("status"), page, size)
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, records)
+	}
+}
+
+func (h *PaymentHandler) ReviewInvoice(c *gin.Context) {
+	id, ok := parseIDParam(c, "id")
+	if !ok {
+		return
+	}
+	var req struct {
+		Status string `json:"status"`
+		Reply  string `json:"reply"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid review")
+		return
+	}
+	if !response.ErrorFrom(c, h.paymentService.ReviewInvoice(c.Request.Context(), id, req.Status, req.Reply)) {
+		response.Success(c, gin.H{"status": req.Status})
+	}
+}
+
 // --- Orders ---
 
 // ListOrders returns a paginated list of all payment orders.

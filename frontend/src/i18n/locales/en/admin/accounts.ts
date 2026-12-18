@@ -1957,6 +1957,23 @@ export default {
         estimatedTotalCost: 'Est. total ${cost}',
         estimatedTotalCostTooltip: 'Estimated total cost at 100% utilization, based on current window cost and utilization'
       },
+      streamHealth: {
+        normal: 'Normal',
+        slow: 'Slow output',
+        suspected: 'Possible throttle',
+        mismatch: 'Model mismatch',
+        insufficient: 'Too few samples',
+        probeWindow: 'Account traffic in the 15 min before this probe',
+        overview: 'Last 15 min · {n} streams · {degraded} flagged as degraded',
+        audit: 'Model reported on {known} · {mismatch} mismatches · {unknown} unknown',
+        band: 'Input {input} · Output {output} tokens',
+        baseline: 'Prior hour',
+        recent: 'Last 15 min',
+        samples: 'Samples',
+        speed: 'Est. tok/s',
+        first: 'First token',
+        hint: 'Medians require 20 comparable samples per window. Rates exclude first-token wait and may include reasoning tokens. Yellow means a drop of at least 20%, orange at least 40% (possible throttling). Red means a degraded probe or a model mismatch. With too few samples, dots keep their probe color.'
+      },
       openaiReferral: {
         available: 'Invites left',
         invite: 'Invite user',

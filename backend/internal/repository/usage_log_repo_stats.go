@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -385,6 +386,180 @@ func (r *usageLogRepository) GetAccountWindowStatsBatch(ctx context.Context, acc
 		}
 	}
 	return result, nil
+}
+
+type streamHealthPoint struct {
+	id int64
+	at time.Time
+}
+
+func (p streamHealthPoint) cacheKey() string {
+	return fmt.Sprintf("%d/%s", p.id, p.at.Format(time.RFC3339Nano))
+}
+
+// GetAccountStreamHealthBatch compares like streams against the preceding hour.
+// Use the same comparison at each probe time. Never copy today's label over
+// older points or let the optional backfill suppress the current snapshot.
+func (r *usageLogRepository) GetAccountStreamHealthBatch(ctx context.Context, accountIDs []int64, asOf time.Time) (map[int64]*service.AccountStreamHealth, error) {
+	result := make(map[int64]*service.AccountStreamHealth, len(accountIDs))
+	if len(accountIDs) == 0 {
+		return result, nil
+	}
+	current := make([]streamHealthPoint, len(accountIDs))
+	for i, id := range accountIDs {
+		current[i] = streamHealthPoint{id, asOf}
+	}
+	var pending []streamHealthPoint
+	addAlert := func(p streamHealthPoint, alert service.AccountStreamAlert) {
+		if alert.Status == "" {
+			return
+		}
+		h := result[p.id]
+		if h.ProbeAlerts == nil {
+			h.ProbeAlerts = make(map[string]service.AccountStreamAlert)
+		}
+		h.ProbeAlerts[p.at.Format(time.RFC3339Nano)] = alert
+	}
+	err := r.queryStreamHealth(ctx, current, true, func(point streamHealthPoint, h *service.AccountStreamHealth, probes []byte) {
+		result[point.id] = h
+		for _, at := range service.OpenAIAstraHealthySampleTimes(probes, asOf) {
+			p := streamHealthPoint{point.id, at}
+			if cached, ok := r.streamProbeHistory.Get(p.cacheKey()); ok {
+				addAlert(p, cached.(service.AccountStreamAlert))
+			} else {
+				pending = append(pending, p)
+			}
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(pending) == 0 {
+		return result, nil
+	}
+
+	// Bound cold backfills and make progress across refreshes even on busy
+	// pages. A cache entry with no alert also avoids replaying the same window.
+	sort.Slice(pending, func(i, j int) bool { return pending[i].at.After(pending[j].at) })
+	historyCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	for batch := range slices.Chunk(pending, 64) {
+		err = r.queryStreamHealth(historyCtx, batch, false, func(p streamHealthPoint, h *service.AccountStreamHealth, _ []byte) {
+			var alert service.AccountStreamAlert
+			switch h.Status {
+			case "slow", "suspected":
+				alert = service.AccountStreamAlert{Status: h.Status, Model: h.Model, Transport: h.Transport, TPS: h.TPS, BaselineTPS: h.BaselineTPS}
+			case "mismatch":
+				alert = service.AccountStreamAlert{Status: h.Status, Mismatches: h.Mismatches}
+			}
+			addAlert(p, alert)
+			// Allow a short grace period for usage records still being flushed.
+			if asOf.Sub(p.at) >= time.Minute {
+				r.streamProbeHistory.SetDefault(p.cacheKey(), alert)
+			}
+		})
+		if err != nil {
+			if historyCtx.Err() == nil {
+				logger.LegacyPrintf("repository.usage_log", "stream probe comparison failed: %v", err)
+			}
+			break
+		}
+	}
+	return result, nil
+}
+
+// The indexed lateral scan bounds each comparison to its own 75 minutes.
+// Use ordinality to retain nanosecond probe identity across PostgreSQL's
+// microsecond timestamp conversion. Only current rows need probe JSON and TTFT.
+func (r *usageLogRepository) queryStreamHealth(ctx context.Context, points []streamHealthPoint, current bool, visit func(streamHealthPoint, *service.AccountStreamHealth, []byte)) error {
+	const query = `
+SELECT p.idx, CASE WHEN $3::boolean THEN a.extra -> $4::text END, snapshot.*
+FROM unnest($1::bigint[], $2::text[]) WITH ORDINALITY AS p(id, stamp, idx)
+JOIN accounts a ON a.id = p.id AND a.platform = 'openai' AND a.type = 'oauth' AND a.deleted_at IS NULL
+CROSS JOIN LATERAL (
+    WITH streams AS (
+        SELECT u.created_at >= p.stamp::timestamptz - interval '15 minutes' AS recent,
+               COALESCE(NULLIF(u.upstream_model, ''), u.model) AS model,
+               COALESCE(u.reasoning_effort, '') AS effort, COALESCE(u.service_tier, '') AS tier,
+               CASE WHEN u.request_type = $5 THEN 'WS' ELSE 'HTTP' END AS transport,
+               u.input_tokens::bigint + u.cache_read_tokens + u.cache_creation_tokens AS context_tokens,
+               u.output_tokens, u.duration_ms, u.first_token_ms, u.upstream_model_mismatch, u.route_degraded
+        FROM usage_logs u
+        WHERE u.account_id = a.id AND u.created_at >= p.stamp::timestamptz - interval '75 minutes'
+          AND u.created_at < p.stamp::timestamptz
+          AND u.stream AND u.request_type IN ($5, $6)
+          AND u.image_count = 0 AND u.image_output_tokens = 0 AND COALESCE(u.billing_mode, '') <> 'image'
+    ), audit AS (
+        SELECT COUNT(*) AS requests, COUNT(upstream_model_mismatch) AS known,
+               COUNT(*) FILTER (WHERE upstream_model_mismatch) AS mismatches,
+               COUNT(*) FILTER (WHERE route_degraded) AS degraded
+        FROM streams WHERE recent
+    ), cohorts AS (
+        SELECT model, effort, tier, transport,
+               CASE WHEN context_tokens < 32000 THEN '<32k' WHEN context_tokens < 100000 THEN '32k–<100k'
+                    WHEN context_tokens < 200000 THEN '100k–<200k' ELSE '≥200k' END AS input_band,
+               CASE WHEN output_tokens < 512 THEN '128–511' ELSE '≥512' END AS output_band,
+               COUNT(*) FILTER (WHERE recent) AS samples, COUNT(*) FILTER (WHERE NOT recent) AS baseline_count,
+               percentile_cont(0.5) WITHIN GROUP (ORDER BY tps) FILTER (WHERE recent) AS tps_now,
+               percentile_cont(0.5) WITHIN GROUP (ORDER BY tps) FILTER (WHERE NOT recent) AS tps_base,
+               percentile_cont(0.5) WITHIN GROUP (ORDER BY first_token_ms) FILTER (WHERE $3 AND recent) AS ms_now,
+               percentile_cont(0.5) WITHIN GROUP (ORDER BY first_token_ms) FILTER (WHERE $3 AND NOT recent) AS ms_base
+        FROM (
+            SELECT *, (output_tokens - 1) * 1000.0 / NULLIF(duration_ms - first_token_ms, 0) AS tps
+            FROM streams
+            WHERE first_token_ms > 0 AND duration_ms > first_token_ms AND output_tokens >= 128
+              AND upstream_model_mismatch IS NOT TRUE
+        ) valid
+        GROUP BY 1,2,3,4,5,6
+        HAVING COUNT(*) FILTER (WHERE recent) > 0
+           AND ($3 OR (COUNT(*) FILTER (WHERE recent) >= 20 AND COUNT(*) FILTER (WHERE NOT recent) >= 20))
+    ), ranked AS (
+        SELECT *, samples >= 20 AND baseline_count >= 20 AS comparable,
+               tps_now / NULLIF(tps_base, 0) AS ratio
+        FROM cohorts
+    ), top_cohort AS (
+        SELECT * FROM ranked
+        ORDER BY comparable DESC,
+                 CASE WHEN comparable AND ratio <= 0.8 THEN ratio END ASC NULLS LAST,
+                 samples DESC, baseline_count DESC, model, effort, tier, transport, input_band, output_band
+        LIMIT 1
+    )
+    SELECT b.requests, b.known, b.mismatches, b.degraded,
+           COALESCE(c.model,''), COALESCE(c.effort,''), COALESCE(c.tier,''), COALESCE(c.transport,''),
+           COALESCE(c.input_band,''), COALESCE(c.output_band,''), COALESCE(c.samples,0), COALESCE(c.baseline_count,0),
+           c.tps_now, c.tps_base, c.ms_now, c.ms_base,
+           CASE WHEN b.mismatches > 0 THEN 'mismatch'
+                WHEN c.comparable IS NOT TRUE THEN 'insufficient'
+                WHEN c.ratio <= 0.6 THEN 'suspected'
+                WHEN c.ratio <= 0.8 THEN 'slow'
+                ELSE 'normal' END
+    FROM audit b LEFT JOIN top_cohort c ON TRUE
+) snapshot`
+	ids := make([]int64, len(points))
+	stamps := make([]string, len(points))
+	for i, p := range points {
+		ids[i], stamps[i] = p.id, p.at.Format(time.RFC3339Nano)
+	}
+	rows, err := r.sql.QueryContext(ctx, query, pq.Array(ids), pq.Array(stamps), current, service.OpenAIAstraPolicyExtraKey,
+		service.RequestTypeWSV2, service.RequestTypeStream)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var index int
+		var probes []byte
+		h := &service.AccountStreamHealth{}
+		if err := rows.Scan(&index, &probes, &h.Requests, &h.KnownModels, &h.Mismatches, &h.Degraded,
+			&h.Model, &h.Effort, &h.Tier, &h.Transport, &h.InputBand, &h.OutputBand,
+			&h.Samples, &h.BaselineCount, &h.TPS, &h.BaselineTPS, &h.FirstTokenMs, &h.BaselineMs, &h.Status); err != nil {
+			return err
+		}
+		point := points[index-1]
+		h.AsOf = point.at
+		visit(point, h, probes)
+	}
+	return rows.Err()
 }
 
 // accountUpstreamErrorPredicate 与运维看板的上游错误口径一致（不区分 429/529）。

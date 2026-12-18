@@ -1572,6 +1572,32 @@ export interface AccountSchedulerGroupScore {
 }
 
 // Account Usage types
+export type AccountStreamAlert =
+  | { status: 'slow' | 'suspected'; model: string; transport: string; tps: number; baseline_tps: number }
+  | { status: 'mismatch'; mismatches: number }
+
+export interface AccountStreamHealth {
+  status: 'normal' | 'slow' | 'suspected' | 'mismatch' | 'insufficient'
+  as_of: string
+  requests: number
+  known_models: number
+  mismatches: number
+  degraded: number
+  model: string
+  effort: string
+  tier: string
+  transport: string
+  input_band: string
+  output_band: string
+  samples: number
+  baseline_count: number
+  tps: number | null
+  baseline_tps: number | null
+  first_token_ms: number | null
+  baseline_ms: number | null
+  probe_alerts?: Record<string, AccountStreamAlert>
+}
+
 export interface WindowStats {
   requests: number
   tokens: number
@@ -1579,6 +1605,7 @@ export interface WindowStats {
   standard_cost?: number
   user_cost?: number
   upstream_errors?: number | null // Today stats only; absent when ops monitoring is disabled
+  stream_health?: AccountStreamHealth
 }
 
 export interface UsageProgress {

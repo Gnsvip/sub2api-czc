@@ -134,6 +134,7 @@
           :model="route.model"
           :verdict="route.verdict"
           :samples="route.recent_samples"
+          :probe-alerts="route.model === 'gpt-6-astra' && route.route === 'http' ? streamHealth?.probe_alerts : undefined"
           :probe-enabled="route.model === 'gpt-6-astra' ? astraProbeEnabled : undefined"
           :probe-saving="astraProbeSaving"
           :probe-running="astraProbeRunning"
@@ -177,12 +178,15 @@
           :show-now-when-idle="true"
           color="emerald"
         />
-        <div v-if="hasOpenAIQuotaObservation" class="text-[10px] text-gray-500 dark:text-gray-400">
-          {{ t('admin.accounts.usageWindow.quotaObservedAt') }}
-          <time v-if="usageInfo?.updated_at" :datetime="usageInfo.updated_at">
-            {{ formatDateTime(usageInfo.updated_at) }}
-          </time>
-          <span v-else>{{ t('admin.accounts.usageWindow.quotaObservationUnknown') }}</span>
+        <div v-if="hasOpenAIQuotaObservation || streamHealth" class="flex min-w-0 items-center gap-2 text-[10px] text-gray-500 dark:text-gray-400 [contain:inline-size]">
+          <span v-if="hasOpenAIQuotaObservation" class="min-w-0 truncate">
+            {{ t('admin.accounts.usageWindow.quotaObservedAt') }}
+            <time v-if="usageInfo?.updated_at" :datetime="usageInfo.updated_at">
+              {{ formatDateTime(usageInfo.updated_at) }}
+            </time>
+            <span v-else>{{ t('admin.accounts.usageWindow.quotaObservationUnknown') }}</span>
+          </span>
+          <AccountStreamHealthBadge v-if="streamHealth" :health="streamHealth" />
         </div>
         <!--
           Upstream codex /wham/usage quota query + reset. The local active-sampling
@@ -230,7 +234,8 @@
         </div>
       </div>
       <div v-else>
-        <div class="text-xs text-gray-400">-</div>
+        <AccountStreamHealthBadge v-if="streamHealth" :health="streamHealth" />
+        <div v-else class="text-xs text-gray-400">-</div>
         <!-- Always allow on-demand upstream quota query, even before local data exists. -->
         <OpenAIQuotaResetCell
           v-if="account.type === 'oauth'"
@@ -824,6 +829,7 @@ import { extractApiErrorMessage } from '@/utils/apiError'
 import { supportsAccountQuota } from '@/utils/accountQuota'
 import UsageProgressBar from './UsageProgressBar.vue'
 import TiboRouteSpark from './TiboRouteSpark.vue'
+import AccountStreamHealthBadge from './AccountStreamHealthBadge.vue'
 import ClaudeResetCreditsCell from './ClaudeResetCreditsCell.vue'
 import AccountQuotaInfo from './AccountQuotaInfo.vue'
 import OpenAIQuotaResetCell from './OpenAIQuotaResetCell.vue'
@@ -1006,6 +1012,9 @@ const codexTiboRoutes = computed(() => {
   }
   return routes
 })
+
+const streamHealth = computed(() => props.account.platform === 'openai' && props.account.type === 'oauth'
+  ? props.todayStats?.stream_health : undefined)
 
 const hasOpenAIQuotaObservation = computed(() => {
   const windows = [usageInfo.value?.five_hour, usageInfo.value?.seven_day]

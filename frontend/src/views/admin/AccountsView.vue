@@ -330,7 +330,7 @@
           <template #cell-usage="{ row }">
             <AccountUsageCell
               :account="row"
-              :today-stats="todayStatsByAccountId[String(row.id)] ?? null"
+              :today-stats="todayStatsError && usesStreamHealth(row) ? null : todayStatsByAccountId[String(row.id)] ?? null"
               :today-stats-loading="todayStatsLoading"
               :manual-refresh-token="usageManualRefreshToken"
               :batched-usage="usageBatchByAccountId[String(row.id)] ?? null"
@@ -1150,6 +1150,10 @@ const {
   }
 })
 
+// A hidden Today column must not suppress the speed badge in the Usage column.
+const usesStreamHealth = (account: Pick<Account, 'platform' | 'type'>) =>
+  account.platform === 'openai' && account.type === 'oauth'
+
 const {
   stats: todayStatsByAccountId,
   loading: todayStatsLoading,
@@ -1158,7 +1162,7 @@ const {
 } = useAccountTodayStats({
   accountIDs: () => accounts.value
     .filter(account => !hiddenColumns.has('today_stats') ||
-      (!hiddenColumns.has('usage') && accountUsageShowsTodayStats(account)))
+      (!hiddenColumns.has('usage') && (accountUsageShowsTodayStats(account) || usesStreamHealth(account))))
     .map(account => account.id),
   context: () => [pagination.page, pagination.page_size, { ...params }]
 })

@@ -17,8 +17,8 @@
     </button>
     <span class="truncate font-medium text-gray-500 dark:text-gray-400" :title="model">{{ shortName }}</span>
     <span
-      class="inline-flex max-w-full flex-wrap items-center"
-      :class="compact ? 'gap-px' : 'gap-0.5'"
+      class="inline-flex items-center"
+      :class="compact ? 'shrink-0 gap-px' : 'max-w-full flex-wrap gap-0.5'"
       :aria-label="sparkLabel"
     >
       <span
@@ -27,6 +27,7 @@
         class="inline-block shrink-0 rounded-full"
         data-testid="tibo-dot"
         :data-verdict="slot?.verdict || 'empty'"
+        :data-speed-status="slot?.alert?.status"
         :class="[compact ? 'h-1.5 w-1.5' : 'h-2 w-2', slotClass(slot)]"
         :title="slotTitle(slot)"
       />
@@ -49,13 +50,16 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { TiboRouteVerdict } from '@/types'
+import type { AccountStreamAlert, TiboRouteVerdict } from '@/types'
 import { formatDateTime } from '@/utils/format'
+
+type ProbeSlot = { verdict: TiboRouteVerdict; at?: string; alert?: AccountStreamAlert }
 
 const props = withDefaults(defineProps<{
   model: string
   verdict: string
   samples?: { verdict: TiboRouteVerdict; at?: string }[]
+  probeAlerts?: Record<string, AccountStreamAlert>
   compact?: boolean
   probeEnabled?: boolean
   probeSaving?: boolean
@@ -94,26 +98,45 @@ const shortName = computed(() => {
   return props.model
 })
 
-const slots = computed(() => {
+const slots = computed<(ProbeSlot | null)[]>(() => {
   const samples = (props.samples ?? []).filter((sample) => sample.verdict === 'healthy' || sample.verdict === 'degraded')
   const missing = Math.max(0, sampleLimit - samples.length)
   return [
     ...Array.from({ length: missing }, () => null),
-    ...samples.slice(-sampleLimit),
+    ...samples.slice(-sampleLimit).map(sample => ({
+      ...sample,
+      // The list and stats caches may be out of step. Match the full timestamp,
+      // including sub-millisecond digits, and leave degraded probes untouched.
+      alert: sample.verdict === 'healthy' && sample.at && Number.isFinite(Date.parse(sample.at))
+        ? props.probeAlerts?.[sample.at] : undefined
+    })),
   ]
 })
 
 const sparkLabel = computed(() => t('admin.accounts.openai.codexTiboRecentSamples'))
 
-function slotClass(slot: { verdict: TiboRouteVerdict; at?: string } | null) {
+function slotClass(slot: ProbeSlot | null) {
   if (!slot) return 'bg-gray-200 dark:bg-gray-700'
-  if (slot.verdict === 'healthy') return 'bg-emerald-500'
-  return 'bg-red-500'
+  if (slot.verdict === 'degraded' || slot.alert?.status === 'mismatch') return 'bg-red-500'
+  if (slot.alert?.status === 'suspected') return 'bg-orange-500'
+  if (slot.alert?.status === 'slow') return 'bg-yellow-400'
+  return 'bg-emerald-500'
 }
 
-function slotTitle(slot: { verdict: TiboRouteVerdict; at?: string } | null) {
+function slotTitle(slot: ProbeSlot | null) {
   if (!slot) return t('admin.accounts.openai.codexTiboSampleEmpty')
   const label = t(`admin.accounts.openai.codexTiboRouteVerdict.${slot.verdict}`)
-  return slot.at ? `${label} · ${slot.at}` : label
+  const probe = slot.at ? `${label} · ${slot.at}` : label
+  const alert = slot.alert
+  if (!alert) return probe
+  const status = t(`admin.accounts.streamHealth.${alert.status}`)
+  const traffic = t('admin.accounts.streamHealth.probeWindow')
+  const detail = alert.status === 'mismatch'
+    ? `${status} ×${alert.mismatches}`
+    : [
+        status, alert.model, alert.transport,
+        `${alert.baseline_tps.toFixed(1)} → ${alert.tps.toFixed(1)} tok/s ↓${Math.round((1 - alert.tps / alert.baseline_tps) * 100)}%`
+      ].filter(Boolean).join(' · ')
+  return `${traffic} · ${detail}\nAstra · ${probe}`
 }
 </script>

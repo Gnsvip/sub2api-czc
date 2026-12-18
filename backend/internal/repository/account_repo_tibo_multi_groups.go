@@ -6,7 +6,6 @@ import (
 	"slices"
 	"time"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 )
@@ -26,7 +25,7 @@ type tiboGroupRestore struct {
 
 // The caller holds the account and settings locks. Keep every membership
 // removal, restoration marker and scheduler notification in that transaction.
-func moveMultiTiboAccountGroups(ctx context.Context, client *dbent.Client, id int64, sample service.TiboAutoGroupSample, settings service.AstraAutoGroupSettings, extra map[string]any) ([]int64, bool, string, error) {
+func moveMultiTiboAccountGroups(ctx context.Context, client sqlExecutor, id int64, sample service.TiboAutoGroupSample, settings service.AstraAutoGroupSettings, extra map[string]any) ([]int64, bool, string, error) {
 	normalIDs := settings.NormalGroupIDs()
 	allIDs := append(slices.Clone(normalIDs), settings.DegradedGroupID)
 	slices.Sort(allIDs)

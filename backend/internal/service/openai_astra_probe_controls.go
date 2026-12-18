@@ -14,21 +14,27 @@ const OpenAIAstraProbeIntervalExtraKey = "openai_astra_probe_interval_minutes"
 // Produced only by the server's post-login probe, never by the worker payload.
 type CodexLoginAstraResult struct {
 	Verdict   string
+	StartedAt time.Time
 	SampledAt time.Time
 }
 
+// A valid degraded result changes group eligibility, not scheduling ownership.
+func (r *CodexLoginAstraResult) Definitive() bool {
+	return r != nil && openAITiboVerdict(r.Verdict).definitive() && !r.SampledAt.IsZero() &&
+		!r.SampledAt.After(time.Now()) && !r.StartedAt.After(r.SampledAt)
+}
+
 func (r *CodexLoginAstraResult) Healthy() bool {
-	return r != nil && r.Verdict == string(openAITiboHealthy) && !r.SampledAt.IsZero() && !r.SampledAt.After(time.Now())
+	return r.Definitive() && r.Verdict == string(openAITiboHealthy)
 }
 
 // Merge the fresh point under the account row lock with the token write. Keep
 // the normal confirmed verdict/voting policy; this gate uses the new point only.
 func (r *CodexLoginAstraResult) History(current any) map[string]any {
-	now := time.Now()
-	if r == nil || !openAITiboVerdict(r.Verdict).definitive() || r.SampledAt.IsZero() || r.SampledAt.After(now) {
+	if !r.Definitive() {
 		return nil
 	}
-	samples := validOpenAIAstraSamples(current, now)
+	samples := validOpenAIAstraSamples(current, time.Now())
 	if len(samples) > 0 && !r.SampledAt.After(samples[len(samples)-1].At) {
 		return nil
 	}
@@ -59,6 +65,7 @@ func (s *OpenAIGatewayService) probeCodexLoginAstra(ctx context.Context, account
 	case <-ctx.Done():
 		return result
 	}
+	result.StartedAt = time.Now()
 	sample := s.probeOpenAITiboHTTPWithToken(ctx, account, account.GetOpenAIAccessToken())
 	result.Verdict, result.SampledAt = string(sample.verdict), time.Now()
 	return result

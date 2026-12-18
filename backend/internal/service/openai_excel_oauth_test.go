@@ -965,6 +965,7 @@ func TestCodexLoginAstraGateBeforeCredentialCommit(t *testing.T) {
 			} else {
 				require.NotNil(t, repo.astra)
 				require.Equal(t, tc.verdict == "healthy", repo.astra.Healthy())
+				require.Equal(t, tc.verdict == "healthy" || tc.verdict == "degraded", repo.astra.Definitive())
 			}
 		})
 	}

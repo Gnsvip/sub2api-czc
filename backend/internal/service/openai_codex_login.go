@@ -80,7 +80,7 @@ func CodexLoginCompletionStage(credentials map[string]any, astra *CodexLoginAstr
 		return stage + "_free_plan"
 	}
 	if astra != nil && !astra.Healthy() {
-		if astra.Verdict == string(openAITiboDegraded) {
+		if astra.Definitive() {
 			return stage + "_astra_degraded"
 		}
 		return stage + "_astra_unknown"
@@ -673,7 +673,7 @@ func (s *OpenAIOAuthService) CompleteCodexLogin(ctx context.Context, id int64, w
 	freePlan := info.PlanType == "free"
 	if reauthorization && !freePlan {
 		// A failed quality probe must not discard valid new tokens or cause a
-		// second browser login. Only a fresh healthy result may resume routing.
+		// second browser login. Both definitive results preserve scheduling intent.
 		result := CodexLoginAstraResult{Verdict: string(openAITiboUnknown)}
 		if s.codexLoginAstraProbe != nil {
 			probeCtx, probeCancel := context.WithTimeout(ctx, openAITiboProbeTimeout)

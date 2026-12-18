@@ -727,6 +727,12 @@ func TestExcelLoginPostgresQueueAndGrantGuards(t *testing.T) {
 				require.Equal(t, outbox, remaining)
 			}
 		})
+		_, e = db.Exec(`CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TIMESTAMPTZ);
+CREATE TABLE groups(id BIGINT PRIMARY KEY,platform TEXT DEFAULT 'openai',status TEXT DEFAULT 'active',deleted_at TIMESTAMPTZ);
+CREATE TABLE account_groups(account_id BIGINT,group_id BIGINT,priority INT,created_at TIMESTAMPTZ DEFAULT NOW(),PRIMARY KEY(account_id,group_id));
+INSERT INTO settings VALUES ('astra_auto_group','{"enabled":true,"healthy_group_ids":[42,97],"degraded_group_id":82}',NOW()-INTERVAL '1 hour');
+INSERT INTO groups(id) VALUES (42),(97),(82),(66)`)
+		require.NoError(t, e)
 		t.Run("automatic pause recovery preserves scheduling ownership", func(t *testing.T) {
 			accounts := newAccountRepositoryWithSQL(dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db))), db, nil)
 			for i, tc := range []struct {
@@ -735,7 +741,9 @@ func TestExcelLoginPostgresQueueAndGrantGuards(t *testing.T) {
 			}{
 				{"repeated 401 resumes", "healthy", "", false},
 				{"prior manual pause retained", "healthy", "", true},
-				{"degraded stays paused", "degraded", "", false},
+				{"degraded resumes in target group", "degraded", "", false},
+				{"degraded respects manual pause", "degraded", "", true},
+				{"degraded respects pause during login", "degraded", "pause", false},
 				{"unknown stays paused", "unknown", "", false},
 				{"manual pause during login cancels stale callback", "healthy", "pause", false},
 				{"bulk pause during login cancels stale callback", "healthy", "bulk", false},
@@ -769,12 +777,27 @@ func TestExcelLoginPostgresQueueAndGrantGuards(t *testing.T) {
 					case "error":
 						require.NoError(t, accounts.SetError(ctx, id, "Account deactivated"))
 					}
-					ok, e := repo.FinishCodexLogin(ctx, queued.ID, "owned-recovery", codexCandidate, &service.CodexLoginAstraResult{Verdict: tc.verdict, SampledAt: time.Now()})
+					_, e = db.Exec(`INSERT INTO account_groups(account_id,group_id,priority) VALUES ($1,42,1),($1,97,2),($1,66,3)`, id)
+					require.NoError(t, e)
+					probe := &service.CodexLoginAstraResult{Verdict: tc.verdict, StartedAt: time.Now().Add(-time.Second), SampledAt: time.Now()}
+					ok, e := repo.FinishCodexLogin(ctx, queued.ID, "owned-recovery", codexCandidate, probe)
 					require.NoError(t, e)
 					require.Equal(t, tc.edit == "", ok)
 					var schedulable bool
 					require.NoError(t, db.QueryRow(`SELECT schedulable,COALESCE(extra->'openai_codex_auth_auto_paused'='true'::jsonb,FALSE) FROM accounts WHERE id=$1`, id).Scan(&schedulable, &marked))
-					require.Equal(t, tc.edit == "" && !tc.paused && tc.verdict == "healthy", schedulable)
+					require.Equal(t, tc.edit == "" && !tc.paused && tc.verdict != "unknown", schedulable)
+					var memberships string
+					require.NoError(t, db.QueryRow(`SELECT string_agg(group_id::text,',' ORDER BY group_id) FROM account_groups WHERE account_id=$1`, id).Scan(&memberships))
+					if ok && tc.verdict == "degraded" {
+						require.Equal(t, "66,82", memberships)
+						var originals, events int
+						require.NoError(t, db.QueryRow(`SELECT jsonb_array_length(extra->'codex_tibo_verdict:auto_group_restore'->'groups') FROM accounts WHERE id=$1`, id).Scan(&originals))
+						require.Equal(t, 2, originals)
+						require.NoError(t, db.QueryRow(`SELECT count(*) FROM scheduler_outbox WHERE account_id=$1 AND event_type=$2`, id, service.SchedulerOutboxEventAccountGroupsChanged).Scan(&events))
+						require.Equal(t, 1, events)
+					} else {
+						require.Equal(t, "42,66,97", memberships)
+					}
 					require.False(t, marked, "successful recovery or explicit intervention must consume the resume permission")
 					_, e = repo.HasActiveCodexLogins(ctx)
 					require.NoError(t, e)
@@ -792,7 +815,8 @@ func TestExcelLoginPostgresQueueAndGrantGuards(t *testing.T) {
 				paused, missing bool
 			}{
 				{"healthy resumes", "healthy", false, false},
-				{"degraded stays paused", "degraded", false, false},
+				{"degraded keeps scheduling", "degraded", false, false},
+				{"degraded keeps administrator pause", "degraded", true, false},
 				{"unknown stays paused despite old healthy point", "unknown", false, false},
 				{"missing result fails closed", "unknown", false, true},
 				{"healthy preserves administrator pause", "healthy", true, false},
@@ -800,6 +824,10 @@ func TestExcelLoginPostgresQueueAndGrantGuards(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					id := int64(1300 + i)
 					newAccount(id, true, false)
+					if tc.verdict == "degraded" {
+						_, e := db.Exec(`INSERT INTO account_groups(account_id,group_id,priority) VALUES ($1,82,1),($1,66,2)`, id)
+						require.NoError(t, e)
+					}
 					_, e := db.Exec(`UPDATE accounts SET schedulable=$2,
  extra=extra||jsonb_build_object('codex_tibo_verdict:http',jsonb_build_object('model','gpt-6-astra','recent_samples',
  jsonb_build_array(jsonb_build_object('verdict','healthy','at',$3::text)))) WHERE id=$1`, id, !tc.paused, time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano))
@@ -812,7 +840,7 @@ func TestExcelLoginPostgresQueueAndGrantGuards(t *testing.T) {
 					require.Equal(t, queued.ID, claimed.ID)
 					var astra *service.CodexLoginAstraResult
 					if !tc.missing {
-						astra = &service.CodexLoginAstraResult{Verdict: tc.verdict, SampledAt: time.Now()}
+						astra = &service.CodexLoginAstraResult{Verdict: tc.verdict, StartedAt: time.Now().Add(-time.Second), SampledAt: time.Now()}
 					}
 					ok, e := repo.FinishCodexLogin(ctx, queued.ID, "astra-gate", codexCandidate, astra)
 					require.NoError(t, e)
@@ -824,7 +852,12 @@ func TestExcelLoginPostgresQueueAndGrantGuards(t *testing.T) {
  (extra->>'openai_codex_reauthorization_count')::int,jsonb_array_length(extra->'codex_tibo_verdict:http'->'recent_samples')
  FROM accounts WHERE id=$1`, id).Scan(&status, &schedulable, &token, &count, &points))
 					require.Equal(t, service.StatusActive, status, "valid authorization is retained independently of quality")
-					require.Equal(t, tc.verdict == "healthy" && !tc.paused, schedulable)
+					require.Equal(t, tc.verdict != "unknown" && !tc.paused, schedulable)
+					if tc.verdict == "degraded" {
+						var memberships string
+						require.NoError(t, db.QueryRow(`SELECT string_agg(group_id::text,',' ORDER BY group_id) FROM account_groups WHERE account_id=$1`, id).Scan(&memberships))
+						require.Equal(t, "66,82", memberships, "an already transferred account keeps its groups")
+					}
 					require.Equal(t, codexCandidate["access_token"], token)
 					require.Equal(t, 1, count)
 					if tc.verdict == "unknown" {

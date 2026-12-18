@@ -72,7 +72,10 @@ class CodexProtocolTest(unittest.TestCase):
             self.assertEqual(self.protocol.choose_workspace({'workspaces': choices}, 'personal', 'team')['workspace'], 'personal')
         for choices, expected, code in [
                 ([premium, dict(premium, id='other')], '', 'workspace_selection_required'),
-                ([free], 'old', 'workspace_unavailable'), ([free], '', 'workspace_premium_unavailable'),
+                ([free], 'old', 'workspace_unavailable'),
+                ([free, dict(free, id='second')], '', 'workspace_selection_required'),
+                ([free, {'id': 'other'}], '', 'workspace_plan_pending'),
+                ([dict(free, plan_type='team')], '', 'workspace_premium_unavailable'),
                 ([premium, {'id': 'other'}], '', 'workspace_plan_pending'),
                 ([premium, premium], '', 'workspace_unavailable')]:
             with self.subTest(code=code), self.assertRaisesRegex(self.http.AuthStop, code):
@@ -195,10 +198,28 @@ class CodexProtocolTest(unittest.TestCase):
             run()
         self.assertEqual([r['allowed_workspace_id'] for r in requests], [['business'], ['business']])
 
-    def test_incomplete_free_or_ambiguous_catalog_never_commits_a_grant(self):
+    def test_free_workspace_can_be_authorized_after_catalog_and_token_checks(self):
+        accounts = {'personal': {'account': {'plan_type': 'free'}}}
+        for cookie in (None, {'workspaces': [{'id': 'personal', 'plan_type': 'free'}]},
+                       {'workspaces': [{'id': 'personal', 'kind': 'personal'}]}):
+            with self.subTest(cookie=cookie):
+                run, requests, oauth = self.workspace_flow([('personal', 'free')], accounts,
+                                                           cookie=cookie, picker=bool(cookie))
+                self.assertEqual(run()['plan_type'], 'free')
+                self.assertEqual(oauth.report_choices.call_args.args[1]['reason'], 'unique_free')
+                self.assertEqual(len(requests), 1)
+        for key in ('preferred_workspace_id', 'expected_workspace'):
+            run, _, oauth = self.workspace_flow([('personal', 'free')], claim={key: 'personal'})
+            self.assertEqual(run()['plan_type'], 'free')
+            oauth.session.get.assert_not_called()
+        run, _, _ = self.workspace_flow([('personal', 'plus')], accounts)
+        with self.assertRaisesRegex(self.http.AuthStop, 'identity_mismatch'):
+            run()
+
+    def test_incomplete_inactive_or_ambiguous_catalog_never_commits_a_grant(self):
         premium = self.protocol.PREMIUM
         for accounts, error in [(None, 'workspace_plan_pending'),
-                ({'personal': {'account': {'plan_type': 'free'}}}, 'workspace_premium_unavailable'),
+                ({'personal': {'account': {'plan_type': 'free', 'disabled': True}}}, 'workspace_premium_unavailable'),
                 ({'a': {'account': {'plan_type': premium}}, 'b': {'account': {'plan_type': premium}}},
                  'workspace_selection_required'),
                 ({'a': {'account': {'plan_type': premium}}, 'b': {'account': {}}}, 'workspace_plan_pending'),
@@ -261,12 +282,24 @@ class CodexProtocolTest(unittest.TestCase):
         for status, headers, body, code in [(403, {'cf-mitigated': 'challenge'}, {}, 'security_check'),
                 (429, {}, {}, 'rate_limited'), (503, {}, {}, 'service_error'),
                 (200, {}, {'page': {'type': 'email_otp_verification'}}, 'additional_verification'),
+                (200, {}, {'page': {'type': 'add_phone'}}, 'phone_verification_required'),
+                (200, {}, {'page': {'type': 'phone_verification'}}, 'phone_verification_required'),
+                (200, {}, {'continue_url': 'https://auth.openai.com/add-phone'}, 'phone_verification_required'),
+                (302, {'location': '/phone-verification'}, {}, 'phone_verification_required'),
+                (400, {}, {'error': {'code': 'phone_number_required'}}, 'phone_verification_required'),
+                (400, {}, {'error': {'code': 'phone_required'}}, 'phone_verification_required'),
+                (400, {}, {'error': {'message': 'Phone verification required.'}}, 'phone_verification_required'),
+                (400, {}, {'error': {'code': 'mfa_totp_secret_required'}}, 'additional_verification'),
                 (401, {}, {'error': {'code': 'invalid_username_or_password', 'message': 'synthetic-secret'}}, 'password_rejected')]:
             response = SimpleNamespace(status_code=status, headers=headers, text='', json=lambda: body)
             progress = self.protocol.Progress(lambda *_args, **_kwargs: None)
             with self.subTest(code=code), self.assertRaisesRegex(self.http.AuthStop, code):
                 progress.observe('POST', 'https://auth.openai.com/api/accounts/password/verify', response)
             self.assertNotIn('synthetic-secret', json.dumps(progress.diagnostic()))
+        with self.assertRaisesRegex(self.http.AuthStop, 'phone_verification_required'):
+            self.http.checked_url('https://auth.openai.com/add-phone')
+        with self.assertRaisesRegex(self.http.AuthStop, 'additional_verification'):
+            self.http.checked_url('https://auth.openai.com/email-otp')
 
     def test_interstitial_solver_stays_disabled_without_explicit_configuration(self):
         solver = self.protocol.interstitial_solver
@@ -364,7 +397,7 @@ class CodexProtocolTest(unittest.TestCase):
     def test_authorize_never_solves_without_a_challenge(self):
         solver = self.protocol.interstitial_solver
         chat = SimpleNamespace(ua='agent', impersonate='chrome133a', session=MagicMock(), current_email='')
-        for code in ('password_rejected', 'identity_mismatch', 'additional_verification', 'timeout'):
+        for code in ('password_rejected', 'identity_mismatch', 'additional_verification', 'phone_verification_required', 'timeout'):
             claim = {'login_email': 'a@example.invalid', 'password': 'synthetic'}
             with patch.object(self.protocol, 'ChatGPTClient', return_value=chat), \
                     patch.object(self.protocol, 'WorkspaceOAuthClient', return_value=MagicMock()), \
@@ -533,6 +566,8 @@ class OpenAIOAuthReauthWorkerTest(unittest.TestCase):
             with patch.object(api, "_post") as post:
                 api.fail(7, worker.safe_worker_failure(browser.ProtocolFailure("timeout", data)))
                 self.assertEqual(post.call_args.args[1], {"worker_id": "probe", "reason": expected})
+                api.fail(7, worker.safe_worker_failure(browser.ProtocolFailure("phone_verification_required", data)))
+                self.assertEqual(post.call_args.args[1]["reason"], expected.replace("reason=timeout", "reason=phone_verification_required"))
                 observed = dict(data, http_status=403, evidence="cf_mitigated=challenge challenge_signal=header "
                     "body_marker=none server=cloudflare cf_ray=1234567890abcdef-SEA retry_after=none content_type=html")
                 api.fail(7, worker.safe_worker_failure(browser.ProtocolFailure("security_check", observed)))

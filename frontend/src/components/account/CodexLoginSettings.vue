@@ -18,7 +18,7 @@
               {{ choice.id }} · {{ choice.plan_type === 'unknown' ? '套餐待确认' : openAIPlanTypeLabel(choice.plan_type) || choice.plan_type }}
             </option>
           </select>
-          <input v-else v-model="preferredWorkspaceID" class="input" maxlength="128" autocomplete="off" placeholder="填写工作空间 ID，首次留空优先唯一的 Business Premium" data-testid="codex-preferred-workspace" />
+          <input v-else v-model="preferredWorkspaceID" class="input" maxlength="128" autocomplete="off" placeholder="首次留空优先 Business Premium，其次 Free" data-testid="codex-preferred-workspace" />
         </label>
         <p v-if="state.task?.workspace_review?.final" class="text-xs">授权结果 · {{ state.task.workspace_review.final }} · {{ openAIPlanTypeLabel(state.task.workspace_review.plan) || '套餐待确认' }}</p>
         <p class="text-xs text-gray-500">{{ codexLoginTaskLabel(state.task) }}<span v-if="state.task?.error_code"> · {{ codexLoginError(state.task.error_code) }}</span></p>

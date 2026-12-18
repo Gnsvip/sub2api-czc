@@ -9,12 +9,12 @@
     <details class="text-sm">
       <summary class="cursor-pointer text-gray-500">首次授权工作空间</summary>
       <label class="mt-2 block"><span class="input-label">指定工作区 ID（选填）</span><input v-model="preferredWorkspaceID" class="input" maxlength="128" autocomplete="off" :disabled="submitting" data-testid="codex-preferred-workspace" placeholder="首次留空优先唯一的 Business Premium" /></label>
-      <p class="input-hint">留空时自动选择唯一的 Business Premium。多个符合条件的空间需要分别选择。</p>
+      <p class="input-hint">留空时优先选择唯一的 Business Premium。没有时可授权唯一的 Free 工作空间。多个同类工作空间需指定 ID。</p>
     </details>
     <label class="flex items-center gap-2 text-sm">
       <input v-model="autoRecover" type="checkbox" :disabled="submitting" /> 掉授权后自动恢复
     </label>
-    <p class="text-xs text-gray-500">关闭页面后任务继续。启用自动恢复后，临时失败冷却 60 秒，由下一轮扫描重试，最多重试 3 次（共 4 次）；密码或验证问题需手动处理。</p>
+    <p class="text-xs text-gray-500">关闭页面后任务继续。启用自动恢复后，临时失败冷却 60 秒，由下一轮扫描重试，最多重试 3 次（共 4 次）。密码错误或需要额外验证时停止重试。</p>
     <p v-if="error" class="text-sm text-red-600" role="alert">{{ error }}</p>
     <p v-if="runtime?.state === 'preparing'" class="text-sm text-gray-500">正在准备登录运行环境…</p>
     <p v-if="runtime?.state === 'unavailable'" class="text-sm text-amber-600">登录运行环境暂不可用，任务尚未完成。请稍后检查。</p>

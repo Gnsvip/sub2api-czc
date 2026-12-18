@@ -266,8 +266,8 @@ describe('Codex automatic authorization and remembered settings', () => {
     ['succeeded_personal_workspace_only', '已授权 · 仅个人工作区'],
     ['succeeded_astra_degraded', '已授权 · 降智，未恢复调度'],
     ['succeeded_astra_unknown', '已授权 · 检测未完成，未恢复调度'],
-    ['succeeded_free_plan', '已授权 · Free 套餐，已停止调度'],
-    ['succeeded_personal_workspace_only_free_plan', '已授权 · Free 套餐，已停止调度'],
+    ['succeeded_free_plan', '已授权 · Free 套餐'],
+    ['succeeded_personal_workspace_only_free_plan', '已授权 · Free 套餐'],
     ['succeeded_personal_workspace_only_astra_degraded', '已授权 · 仅个人工作区 · 降智，未恢复调度'],
     ['succeeded_personal_workspace_astra_unknown', '已授权 · 个人工作区 · 检测未完成，未恢复调度'],
   ])('shows the authorization and scheduling outcome for %s', (stage, label) => {
@@ -506,6 +506,8 @@ describe('Codex automatic authorization and remembered settings', () => {
 
   it.each([
     ['totp_rejected', '2FA 验证失败，请检查 TOTP 密钥'],
+    ['phone_verification_required', '需要接码'],
+    ['additional_verification', '需要额外验证'],
     ['identity_mismatch', '登录身份或所选工作区校验失败'],
     ['security_check', '登录被上游安全校验拦截，请通过账号菜单“重新授权”完成验证'],
     ['workspace_unavailable', '未找到可用或指定的工作区，请检查设置或手动授权'],
@@ -520,6 +522,9 @@ describe('Codex automatic authorization and remembered settings', () => {
     await wrapper.get('[data-testid="codex-login-submit"]').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain(message)
+    if (code === 'phone_verification_required') {
+      expect(wrapper.text()).not.toMatch(/人工|手动|前往网站|去网站|重新授权/)
+    }
     expect(wrapper.text()).toContain('授权失败')
     expect(wrapper.text()).not.toContain('已授权')
     wrapper.unmount()
@@ -528,6 +533,7 @@ describe('Codex automatic authorization and remembered settings', () => {
   it.each([
     ['succeeded_personal_workspace_only', '已授权 · 仅个人工作区'],
     ['succeeded_personal_workspace', '已授权 · 个人工作区'],
+    ['succeeded_free_plan', '已授权 · Free 套餐'],
   ])('shows the %s result as a successful authorization with the correct workspace notice', async (stage, label) => {
     createCodexLoginMock.mockResolvedValueOnce({ results: [{ line: 1, email: 'example@example.com', account_id: 42, task: { id: 9, account_id: 42, status: 'succeeded', stage } }], runtime })
     const wrapper = mount(CodexAutomaticAuthorization, { props: { options: { group_ids: [], proxy_ids: [], concurrency: 50, priority: 1 } } })
@@ -541,7 +547,7 @@ describe('Codex automatic authorization and remembered settings', () => {
 
   it.each([
     ['succeeded_personal_workspace_only', '已授权 · 仅个人工作区'],
-    ['succeeded_free_plan', '已授权 · Free 套餐，已停止调度'],
+    ['succeeded_free_plan', '已授权 · Free 套餐'],
   ])('shows the %s notice before closing the completed account editor', async (stage, label) => {
     vi.useFakeTimers()
     showWarningMock.mockClear()

@@ -915,6 +915,7 @@ func TestCodexLoginAstraGateBeforeCredentialCommit(t *testing.T) {
 		{"unknown recovery", "unknown", "succeeded_astra_unknown", "pro", "", false, false},
 		{"verifier unavailable", "unknown", "succeeded_astra_unknown", "pro", "", false, true},
 		{"first premium authorization", "", "succeeded", codexBusinessPremium, "", true, false},
+		{"first Free authorization skips Astra", "", "succeeded_free_plan", "free", "pro", true, false},
 		{"free recovery skips Astra", "healthy", "succeeded_free_plan", "free", "pro", false, false},
 		{"free recovery without Astra verifier", "unknown", "succeeded_free_plan", "free", "", false, true},
 		{"paid token ignores reported free plan", "healthy", "succeeded", "plus", "free", false, false},
@@ -929,7 +930,9 @@ func TestCodexLoginAstraGateBeforeCredentialCommit(t *testing.T) {
 			}
 			repo.config = &ExcelLoginConfig{AccountID: 42, LoginEmail: "user@example.com", Revision: 1}
 			repo.task = &ExcelLoginTask{ID: 9, AccountID: 42, OAuthProfile: "codex", Status: "running", WorkerID: "worker", ConfigRevision: 1}
-			if tc.initial {
+			if tc.initial && tc.plan == "free" {
+				repo.task.WorkspaceReview = CodexWorkspaceReview{Mode: "initial", Reason: "unique_free", Selected: "acct-1", Choices: []CodexWorkspaceChoice{{ID: "acct-1", Plan: "free"}}}
+			} else if tc.initial {
 				repo.task.WorkspaceReview = CodexWorkspaceReview{Mode: "initial", Reason: "unique_premium", Selected: "acct-1", Choices: []CodexWorkspaceChoice{{ID: "personal", Plan: "free"}, {ID: "acct-1", Plan: codexBusinessPremium}}}
 			}
 			verified, probed := false, false
@@ -1023,6 +1026,7 @@ func TestCodexLoginFailureDiagnosticsNeverPersistArbitraryOutput(t *testing.T) {
 	require.Equal(t, 60, *observed.Evidence.RetryAfter)
 	require.Equal(t, "security_check", safeLoginFailureCode(extended))
 	require.Equal(t, "timeout", safeLoginFailureCode(protocol))
+	require.Equal(t, "phone_verification_required", safeLoginFailureCode(strings.Replace(protocol, "reason=timeout", "reason=phone_verification_required", 1)))
 	diagnostic := ParseCodexBrowserDiagnostic(valid)
 	require.NotNil(t, diagnostic)
 	require.Equal(t, "submit_email", diagnostic.Action)
@@ -1066,6 +1070,10 @@ func TestCodexLoginFailureDiagnosticsNeverPersistArbitraryOutput(t *testing.T) {
 		{"browser_dependency_failed", "browser_dependency_failed"},
 		{"workspace_unavailable", "workspace_unavailable"},
 		{"workspace_selection_required", "workspace_selection_required"},
+		{"phone_verification_required", "phone_verification_required"},
+		{"phone_required", "phone_verification_required"},
+		{"mfa_required", "additional_verification"},
+		{"local_protocol_failed stage=web_login reason=phone_verification_required elapsed_ms=20 exit=1", "phone_verification_required"},
 		{"workspace_unavailable private-secret", "worker_failed"},
 		{"browser_start_failed private-secret", "worker_failed"},
 		{"local_protocol_failed stage=web_login reason=password_rejected elapsed_ms=10 exit=1", "password_rejected"},
@@ -1080,6 +1088,22 @@ func TestCodexLoginFailureDiagnosticsNeverPersistArbitraryOutput(t *testing.T) {
 	}
 	require.False(t, CodexLoginCanRecoverState(StatusError, "Unauthorized (401): account_deactivated"))
 	require.False(t, CodexLoginCanRecoverState(StatusError, "Unauthorized (401): cyber_policy"))
+}
+
+func TestCodexLoginFreeWorkspaceSelection(t *testing.T) {
+	free := CodexWorkspaceChoice{ID: "personal", Plan: "free"}
+	premium := CodexWorkspaceChoice{ID: "business", Plan: codexBusinessPremium}
+	r := CodexWorkspaceReview{Reason: "unique_free", Selected: free.ID, Choices: []CodexWorkspaceChoice{free}}
+	require.True(t, r.HasAutomaticSelection())
+	for _, other := range []CodexWorkspaceChoice{premium, {ID: "other", Plan: "free"}, {ID: "other", Plan: "unknown"}} {
+		r.Choices = []CodexWorkspaceChoice{free, other}
+		require.False(t, r.HasAutomaticSelection())
+	}
+	r.Choices = []CodexWorkspaceChoice{free, premium}
+	r.Reason, r.Selected = "unique_premium", premium.ID
+	require.True(t, r.HasAutomaticSelection())
+	r.Selected = free.ID
+	require.False(t, r.HasAutomaticSelection())
 }
 
 func TestCodexLoginFirstWorkspacePreferenceAndPersonalNotice(t *testing.T) {
@@ -1099,7 +1123,9 @@ func TestCodexLoginFirstWorkspacePreferenceAndPersonalNotice(t *testing.T) {
 		{"unconfirmed automatic business", "", "team", "", true},
 		{"specified business", "workspace", "business", "succeeded", false},
 		{"wrong specified workspace", "another", "team", "", true},
-		{"only personal", "", "free", "", true},
+		{"unconfirmed Free", "", "free", "", true},
+		{"specified Free", "workspace", "free", "succeeded_personal_workspace_only_free_plan", false},
+		{"wrong specified Free", "another", "free", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			grant, reader, base := newExcelGrantTestService(t)
@@ -1109,6 +1135,9 @@ func TestCodexLoginFirstWorkspacePreferenceAndPersonalNotice(t *testing.T) {
 			reader.account.ErrorMessage = CodexAuthorizationPending
 			repo.config = &ExcelLoginConfig{AccountID: 42, LoginEmail: "user@example.com", Revision: 1, PreferredWorkspaceID: tc.preferred}
 			repo.task = &ExcelLoginTask{ID: 9, AccountID: 42, OAuthProfile: "codex", Status: "running", WorkerID: "worker", ConfigRevision: 1}
+			if tc.preferred != "" {
+				repo.task.WorkspaceReview = CodexWorkspaceReview{Mode: "initial", Reason: "specified", Selected: "workspace", Choices: []CodexWorkspaceChoice{{ID: "workspace", Plan: tc.plan}}}
+			}
 			verified := false
 			grant.oauth.codexLoginVerify = func(context.Context, *Account) error { verified = true; return nil }
 			credentials := codexLoginTestCredentials(t, openai.ClientID, "workspace", "user", "user@example.com", tc.plan)

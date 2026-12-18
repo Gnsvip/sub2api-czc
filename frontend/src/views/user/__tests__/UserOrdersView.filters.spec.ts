@@ -66,6 +66,44 @@ describe('invoice requests in my orders', () => {
     expect(wrapper.text()).not.toContain('payment.invoice.manage')
   })
 
+  it('filters previous titles, fills the matching tax ID and allows a new title', async () => {
+    const history = [
+      { buyer_type: 'company', title: 'Example Studio', tax_id: '91330100123456789A' },
+      { buyer_type: 'company', title: 'Example Labs', tax_id: '91330100123456789B' },
+      { buyer_type: 'personal', title: 'Personal name', tax_id: '' }
+    ]
+    const balance = { enabled: true, paid_fen: 100000, reserved_fen: 0, available_fen: 100000, minimum_fen: 50000 }
+    invoices.get.mockImplementation(async (url: string) => ({ data: url.endsWith('/titles') ? history : balance }))
+    const wrapper = await openOrders()
+    const click = async (key: string) => {
+      await wrapper.findAll('button').find(button => button.text() === 'payment.invoice.' + key)!.trigger('click')
+      await flushPromises()
+    }
+    await click('manage')
+    const title = wrapper.get('input[role="combobox"]')
+    const tax = wrapper.get('input[maxlength="32"]')
+    await title.trigger('focus')
+    expect(wrapper.findAll('[role="option"]')).toHaveLength(2)
+    await title.setValue('labs')
+    expect(wrapper.findAll('[role="option"]')).toHaveLength(1)
+    await wrapper.get('[role="option"]').trigger('click')
+    expect((title.element as HTMLInputElement).value).toBe('Example Labs')
+    expect((tax.element as HTMLInputElement).value).toBe(history[1].tax_id)
+    await title.setValue('New company')
+    expect((tax.element as HTMLInputElement).value).toBe('')
+    expect(wrapper.text()).toContain('payment.invoice.noHistory')
+    await title.trigger('keydown', { key: 'Escape' })
+    expect(title.attributes('aria-expanded')).toBe('false')
+    await title.trigger('keydown', { key: 'ArrowDown' })
+    await title.trigger('keydown', { key: 'Enter' })
+    expect((tax.element as HTMLInputElement).value).toBe(history[0].tax_id)
+    await click('personal')
+    await wrapper.get('input[role="combobox"]').trigger('focus')
+    expect(wrapper.findAll('[role="option"]')).toHaveLength(1)
+    expect(wrapper.get('[role="option"]').text()).toContain('Personal name')
+    expect(wrapper.find('input[maxlength="32"]').exists()).toBe(false)
+  })
+
   it('checks the minimum and available amount, previews the example and directs the user to support', async () => {
     const balance = { enabled: true, paid_fen: 100000, reserved_fen: 50000, available_fen: 50000, minimum_fen: 50000 }
     const item = {
@@ -73,7 +111,7 @@ describe('invoice requests in my orders', () => {
       invoice_type: 'ordinary', email: 'test@example.invalid', title: 'Example'
     }
     invoices.get.mockImplementation(async (url: string) => ({
-      data: url.endsWith('/balance') ? balance : { items: [item], has_more: false }
+      data: url.endsWith('/balance') ? balance : url.endsWith('/titles') ? [] : { items: [item], has_more: false }
     }))
     invoices.post.mockResolvedValue({ data: { submitted: true } })
     const wrapper = await openOrders()

@@ -213,6 +213,41 @@ func (s *PaymentService) ApplyInvoice(ctx context.Context, userID int64, req Inv
 	return tx.Commit()
 }
 
+type InvoiceTitle struct {
+	BuyerType string `json:"buyer_type"`
+	Title     string `json:"title"`
+	TaxID     string `json:"tax_id"`
+}
+
+// MyInvoiceTitles keeps each buyer's most recently submitted tax ID for a title.
+// Exclude rejected requests so a correction is not overwritten by a rejected typo.
+func (s *PaymentService) MyInvoiceTitles(ctx context.Context, userID int64) ([]InvoiceTitle, error) {
+	if err := requireInvoicesEnabled(ctx, s.entClient); err != nil {
+		return nil, err
+	}
+	rows, err := s.entClient.QueryContext(ctx, `
+		SELECT buyer_type, title, tax_id FROM (
+			SELECT DISTINCT ON (buyer_type, title) buyer_type, title, tax_id, id
+			FROM payment_invoices
+			WHERE user_id = $1 AND status IN ('pending', 'issued')
+			ORDER BY buyer_type, title, id DESC
+		) AS latest
+		ORDER BY id DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	titles := []InvoiceTitle{}
+	for rows.Next() {
+		var item InvoiceTitle
+		if err := rows.Scan(&item.BuyerType, &item.Title, &item.TaxID); err != nil {
+			return nil, err
+		}
+		titles = append(titles, item)
+	}
+	return titles, rows.Err()
+}
+
 func (s *PaymentService) MyInvoices(ctx context.Context, userID int64, page, size int) (*InvoicePage, error) {
 	if err := requireInvoicesEnabled(ctx, s.entClient); err != nil {
 		return nil, err

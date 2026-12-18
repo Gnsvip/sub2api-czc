@@ -72,10 +72,10 @@
         </fieldset>
       </div>
       <div class="grid gap-4" :class="{ 'sm:grid-cols-2': company }">
-        <label>
-          <span class="input-label">{{ t('payment.invoice.title') }}</span>
-          <input v-model.trim="form.title" type="text" class="input" required maxlength="150" :placeholder="t(company ? 'payment.invoice.enterCompany' : 'payment.invoice.enterName')" />
-        </label>
+        <InvoiceTitleInput
+          :key="form.buyer_type" v-model="form.title" v-model:tax-id="form.tax_id"
+          :buyer-type="form.buyer_type" :history="titles" :failed="titlesFailed"
+        />
         <label v-if="company">
           <span class="input-label">{{ t('payment.invoice.tax') }}</span>
           <input v-model.trim="form.tax_id" class="input uppercase" required maxlength="32" pattern="[a-zA-Z0-9]{15,32}" :placeholder="t('payment.invoice.enterTax')" />
@@ -107,13 +107,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { invoiceAPI, invoiceMoney, type InvoiceBalance, type InvoiceDetails } from '@/api/invoices'
+import { invoiceAPI, invoiceMoney, type InvoiceBalance, type InvoiceDetails, type InvoiceTitle } from '@/api/invoices'
 import { useAppStore, useAuthStore } from '@/stores'
 import { extractApiErrorCode, extractI18nErrorMessage } from '@/utils/apiError'
 import demoURL from '@/assets/invoice-demo.png'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import InvoiceTitleInput from './InvoiceTitleInput.vue'
 
 const props = defineProps<{ balance: InvoiceBalance }>()
 const emit = defineEmits<{ busy: [value: boolean]; submitted: []; refresh: []; disabled: [] }>()
@@ -140,7 +141,21 @@ const feeFen = computed(() => Math.round(fen.value / 25))
 const validAmount = computed(() => Number.isSafeInteger(fen.value) &&
   fen.value >= props.balance.minimum_fen && fen.value <= props.balance.available_fen)
 const validTax = computed(() => !company.value || /^[a-zA-Z0-9]{15,32}$/.test(form.tax_id))
-const ready = computed(() => validAmount.value && validTax.value && !!form.email && !!form.title)
+const ready = computed(() => validAmount.value && validTax.value && !!form.email && !!form.title.trim())
+
+const titles = ref<InvoiceTitle[] | null>(null)
+const titlesFailed = ref(false)
+async function loadTitles() {
+  try {
+    const { data } = await invoiceAPI.titles()
+    titles.value = data
+    titlesFailed.value = false
+  } catch (err) {
+    if (extractApiErrorCode(err) === 'INVOICE_DISABLED') emit('disabled')
+    else titlesFailed.value = true
+  }
+}
+onMounted(loadTitles)
 
 function setBuyer(buyer: InvoiceDetails['buyer_type']) {
   if (buyer === form.buyer_type) return
@@ -158,7 +173,7 @@ async function submit() {
   saving.value = true
   emit('busy', true)
   try {
-    const details = { ...form, amount_fen: fen.value, tax_id: form.tax_id.toUpperCase(), remark: form.remark.trim() }
+    const details = { ...form, title: form.title.trim(), amount_fen: fen.value, tax_id: form.tax_id.toUpperCase(), remark: form.remark.trim() }
     const payload = JSON.stringify(details)
     if (previousPayload !== payload) {
       requestId = crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
@@ -170,6 +185,7 @@ async function submit() {
     form.remark = ''
     app.showSuccess(t('payment.invoice.submitted'))
     emit('submitted')
+    void loadTitles()
   } catch (err) {
     app.showError(extractI18nErrorMessage(err, t, 'payment.invoice', t('common.error')))
     if (extractApiErrorCode(err) === 'INVOICE_DISABLED') emit('disabled')

@@ -117,9 +117,37 @@ func TestScopedInvoiceReservationsPostgres(t *testing.T) {
 	exec("UPDATE settings SET value='false'")
 	_, err = svc.MyInvoices(ctx, 1, 1, 10)
 	require.ErrorIs(t, err, errInvoiceDisabled)
+	_, err = svc.MyInvoiceTitles(ctx, 1)
+	require.ErrorIs(t, err, errInvoiceDisabled)
 	require.NoError(t, svc.ReviewInvoice(ctx, mine.Items[0].ID, "issued", ""))
 	exec("UPDATE settings SET value='true'")
 	balance, err = svc.GetInvoiceBalance(ctx, 1)
 	require.NoError(t, err)
 	require.Equal(t, int64(13), balance.AvailableFen)
+
+	// Buyer types and users must stay separate even when titles are identical.
+	titles, err := svc.MyInvoiceTitles(ctx, 2)
+	require.NoError(t, err)
+	require.Empty(t, titles)
+	for _, taxID := range []string{"91330100123456789A", "91330100123456789B", "91330100123456789C"} {
+		r.RequestID = uuid.NewString()
+		r.BuyerType, r.TaxID = "company", taxID
+		require.NoError(t, svc.ApplyInvoice(ctx, 2, r))
+	}
+	r.RequestID = uuid.NewString()
+	r.BuyerType, r.TaxID = "personal", ""
+	require.NoError(t, svc.ApplyInvoice(ctx, 2, r))
+	recent, err := svc.MyInvoices(ctx, 2, 1, 2)
+	require.NoError(t, err)
+	require.Len(t, recent.Items, 2)
+	require.NoError(t, svc.ReviewInvoice(ctx, recent.Items[1].ID, "rejected", "Wrong tax ID"))
+	titles, err = svc.MyInvoiceTitles(ctx, 2)
+	require.NoError(t, err)
+	require.Equal(t, []InvoiceTitle{
+		{BuyerType: "personal", Title: "Example"},
+		{BuyerType: "company", Title: "Example", TaxID: "91330100123456789B"},
+	}, titles)
+	titles, err = svc.MyInvoiceTitles(ctx, 1)
+	require.NoError(t, err)
+	require.Equal(t, []InvoiceTitle{{BuyerType: "personal", Title: "Example"}}, titles)
 }

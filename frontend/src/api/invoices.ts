@@ -18,6 +18,8 @@ export interface InvoiceDetails {
   remark: string
 }
 
+export type InvoiceTitle = Pick<InvoiceDetails, 'buyer_type' | 'title' | 'tax_id'>
+
 export type InvoiceStatus = 'pending' | 'issued' | 'rejected'
 
 export interface InvoiceRecord extends InvoiceDetails {
@@ -37,6 +39,7 @@ interface InvoicePage {
 
 export const invoiceAPI = {
   balance: () => apiClient.get<InvoiceBalance>('/payment/invoices/balance'),
+  titles: () => apiClient.get<InvoiceTitle[]>('/payment/invoices/titles'),
   apply: (data: InvoiceDetails & { request_id: string }) => apiClient.post('/payment/invoices', data),
   mine: (page: number) =>
     apiClient.get<InvoicePage>('/payment/invoices', { params: { page, page_size: 10 } }),

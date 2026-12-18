@@ -48,6 +48,7 @@ func RegisterPaymentRoutes(
 		authenticated.GET("/plans", paymentHandler.GetPlans)
 		authenticated.GET("/limits", paymentHandler.GetLimits)
 		authenticated.GET("/invoices/balance", paymentHandler.GetInvoiceBalance)
+		authenticated.GET("/invoices/titles", paymentHandler.ListInvoiceTitles)
 		authenticated.GET("/invoices", paymentHandler.ListInvoices)
 		authenticated.POST("/invoices", paymentHandler.ApplyInvoice)
 

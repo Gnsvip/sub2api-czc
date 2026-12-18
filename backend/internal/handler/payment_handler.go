@@ -52,6 +52,18 @@ func (h *PaymentHandler) GetInvoiceBalance(c *gin.Context) {
 	}
 }
 
+func (h *PaymentHandler) ListInvoiceTitles(c *gin.Context) {
+	subject, ok := requireAuth(c)
+	if !ok {
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	titles, err := h.paymentService.MyInvoiceTitles(c.Request.Context(), subject.UserID)
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, titles)
+	}
+}
+
 func (h *PaymentHandler) ListInvoices(c *gin.Context) {
 	subject, ok := requireAuth(c)
 	if !ok {

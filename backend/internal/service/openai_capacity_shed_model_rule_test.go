@@ -141,7 +141,9 @@ func TestOpenAICapacityShedModelRule_NextSelection(t *testing.T) {
 		passthrough                                    bool
 	}{
 		{"oauth_canonical", AccountTypeOAuth, upstreamModel, upstreamModel, false},
-		{"oauth_normalized_mapping", AccountTypeOAuth, "astra-alias", "openai/" + upstreamModel, false},
+		// Native OAuth ignores legacy account mappings; API keys apply them.
+		{"oauth_normalized_model", AccountTypeOAuth, "openai/" + upstreamModel, otherModel, false},
+		{"apikey_normalized_mapping", AccountTypeAPIKey, "astra-alias", "openai/" + upstreamModel, false},
 		{"apikey_passthrough", AccountTypeAPIKey, upstreamModel, otherModel, true},
 	} {
 		for _, upstream := range []struct {
@@ -176,9 +178,10 @@ func TestOpenAICapacityShedModelRule_NextSelection(t *testing.T) {
 					Body:       io.NopCloser(strings.NewReader(upstream.body)),
 				}}
 				svc := &OpenAIGatewayService{
-					cfg:              &config.Config{},
-					httpUpstream:     upstreamRecorder,
-					rateLimitService: &RateLimitService{accountRepo: repo},
+					tiboRouteDisabled: true, // Keep the one-shot overload response for the actual request.
+					cfg:               &config.Config{},
+					httpUpstream:      upstreamRecorder,
+					rateLimitService:  &RateLimitService{accountRepo: repo},
 				}
 				ctx := context.Background()
 				c, _ := gin.CreateTestContext(httptest.NewRecorder())

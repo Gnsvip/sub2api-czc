@@ -725,6 +725,9 @@ func newVideoRouteHarness(t *testing.T, bridgeEnabled bool, groupPlatform string
 	cfg.Gateway.MaxBodySize = 40 * 1024 * 1024
 	cfg.Gateway.TextMaxBodySize = 10 * 1024 * 1024
 	cfg.Gateway.MaxAccountSwitches = 3
+	// The video upstream fixture counts inference requests and does not implement
+	// the unrelated background Astra probe or its account metadata writes.
+	cfg.Gateway.OpenAITiboRoute.Enabled = new(false)
 	cfg.Gateway.CodexVideoReadBridgeEnabled = bridgeEnabled
 	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
 

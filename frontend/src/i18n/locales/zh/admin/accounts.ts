@@ -589,6 +589,23 @@ export default {
         estimatedTotalCost: '预计总费用 ${cost}',
         estimatedTotalCostTooltip: '根据当前窗口费用和使用率估算达到 100% 使用率时的总费用'
       },
+      streamHealth: {
+        normal: '正常',
+        slow: '输出偏慢',
+        suspected: '疑似限速',
+        mismatch: '模型不符',
+        insufficient: '样本不足',
+        probeWindow: '该账号探测前 15 分钟的业务请求',
+        overview: '近 15 分钟流式请求 {n} 次，线路降级标记 {degraded} 次',
+        audit: '模型可核验 {known} 次，不符 {mismatch} 次，未知 {unknown} 次',
+        band: '输入 {input} · 输出 {output} Token',
+        baseline: '前 1 小时',
+        recent: '近 15 分钟',
+        samples: '同组样本',
+        speed: '估算输出 tok/s',
+        first: '首 Token',
+        hint: '同组前后各满 20 条才比较中位数，扣除首 Token 等待，可能含推理 Token。降幅达 20% 标黄，达 40% 标橙，仅提示疑似限速。红点表示探测降级或业务模型不符。样本不足时保留原探测颜色。'
+      },
       openaiReferral: {
         available: '可邀请',
         invite: '邀请用户',

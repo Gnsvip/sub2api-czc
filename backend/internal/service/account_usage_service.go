@@ -164,6 +164,61 @@ type WindowStats struct {
 	UserCost     float64 `json:"user_cost"`
 	// UpstreamErrors 仅今日统计填充；运维监控关闭时为 nil。
 	UpstreamErrors *int64 `json:"upstream_errors,omitempty"`
+	// StreamHealth is an independent rolling snapshot, only on the admin accounts list.
+	StreamHealth *AccountStreamHealth `json:"stream_health,omitempty"`
+}
+
+type AccountStreamHealth struct {
+	Status        string    `json:"status"`
+	AsOf          time.Time `json:"as_of"`
+	Requests      int64     `json:"requests"`
+	KnownModels   int64     `json:"known_models"`
+	Mismatches    int64     `json:"mismatches"`
+	Degraded      int64     `json:"degraded"`
+	Model         string    `json:"model"`
+	Effort        string    `json:"effort"`
+	Tier          string    `json:"tier"`
+	Transport     string    `json:"transport"`
+	InputBand     string    `json:"input_band"`
+	OutputBand    string    `json:"output_band"`
+	Samples       int64     `json:"samples"`
+	BaselineCount int64     `json:"baseline_count"`
+	TPS           *float64  `json:"tps"`
+	BaselineTPS   *float64  `json:"baseline_tps"`
+	FirstTokenMs  *float64  `json:"first_token_ms"`
+	BaselineMs    *float64  `json:"baseline_ms"`
+	// Only alerts are transmitted. Keys use the exact timestamp of the Astra
+	// probe, since list and stats snapshots can be refreshed independently.
+	ProbeAlerts map[string]AccountStreamAlert `json:"probe_alerts,omitempty"`
+}
+
+type AccountStreamAlert struct {
+	Status      string   `json:"status"`
+	Model       string   `json:"model,omitempty"`
+	Transport   string   `json:"transport,omitempty"`
+	TPS         *float64 `json:"tps,omitempty"`
+	BaselineTPS *float64 `json:"baseline_tps,omitempty"`
+	Mismatches  int64    `json:"mismatches,omitempty"`
+}
+
+// OpenAIAstraHealthySampleTimes uses the same committed samples as the account
+// list. Degraded probes are always red and need no speed comparison.
+func OpenAIAstraHealthySampleTimes(raw []byte, asOf time.Time) []time.Time {
+	var record map[string]any
+	if len(raw) == 0 || json.Unmarshal(raw, &record) != nil {
+		return nil
+	}
+	var times []time.Time
+	for _, sample := range validOpenAIAstraSamples(record, asOf) {
+		if sample.Verdict == openAITiboHealthy {
+			times = append(times, sample.At)
+		}
+	}
+	return times
+}
+
+type accountStreamHealthReader interface {
+	GetAccountStreamHealthBatch(context.Context, []int64, time.Time) (map[int64]*AccountStreamHealth, error)
 }
 
 // UsageProgress 使用量进度
@@ -1691,6 +1746,27 @@ func (s *AccountUsageService) attachTodayUpstreamErrors(ctx context.Context, res
 	}
 }
 
+// The optional rolling comparison shares the list's 30s snapshot cache. Never
+// expose model details to scoped statistics keys or retry per account.
+func (s *AccountUsageService) attachStreamHealth(ctx context.Context, stats map[int64]*WindowStats, ids []int64) {
+	reader, ok := s.usageLogRepo.(accountStreamHealthReader)
+	if !ok || adminaccess.RestrictedFromContext(ctx) != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	health, err := reader.GetAccountStreamHealthBatch(ctx, ids, time.Now().UTC().Truncate(30*time.Second))
+	if err != nil {
+		slog.Warn("account_stream_health_query_failed", "account_count", len(ids), "error", err)
+		return
+	}
+	for id, h := range health {
+		if row := stats[id]; row != nil {
+			row.StreamHealth = h
+		}
+	}
+}
+
 // GetTodayStatsBatch 批量获取账号今日统计，优先走批量 SQL，失败时回退单账号查询。
 func (s *AccountUsageService) GetTodayStatsBatch(ctx context.Context, accountIDs []int64) (map[int64]*WindowStats, error) {
 	if adminaccess.RestrictedFromContext(ctx) != nil {
@@ -1729,6 +1805,7 @@ func (s *AccountUsageService) GetTodayStatsBatch(ctx context.Context, accountIDs
 				result[accountID] = windowStatsFromAccountStats(statsByAccount[accountID])
 			}
 			s.attachTodayUpstreamErrors(ctx, result, uniqueIDs)
+			s.attachStreamHealth(ctx, result, uniqueIDs)
 			return result, nil
 		}
 	}
@@ -1759,6 +1836,7 @@ func (s *AccountUsageService) GetTodayStatsBatch(ctx context.Context, accountIDs
 		}
 	}
 	s.attachTodayUpstreamErrors(ctx, result, uniqueIDs)
+	s.attachStreamHealth(ctx, result, uniqueIDs)
 	return result, nil
 }
 

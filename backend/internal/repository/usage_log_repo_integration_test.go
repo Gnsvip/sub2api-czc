@@ -947,6 +947,80 @@ func (s *UsageLogRepoSuite) TestGetAccountTodayStats() {
 	s.Require().InEpsilon(3.0, stats.UserCost, 0.0001)
 }
 
+func (s *UsageLogRepoSuite) TestAccountStreamHealthBatch() {
+	user := mustCreateUser(s.T(), s.client, &service.User{Email: "stream-health@test.com"})
+	key := mustCreateApiKey(s.T(), s.client, &service.APIKey{UserID: user.ID, Key: "sk-stream-health", Name: "k"})
+	account := mustCreateAccount(s.T(), s.client, &service.Account{Name: "stream", Platform: service.PlatformOpenAI})
+	idle := mustCreateAccount(s.T(), s.client, &service.Account{Name: "idle", Platform: service.PlatformOpenAI})
+	other := mustCreateAccount(s.T(), s.client, &service.Account{Name: "other"})
+	asOf := time.Date(2026, 12, 18, 0, 5, 0, 0, time.UTC)
+	insert := func(model string, minutes, count, duration, tokens int, mismatch bool) {
+		_, err := s.tx.ExecContext(s.ctx, `
+			INSERT INTO usage_logs (user_id, api_key_id, account_id, request_id, model, created_at,
+			    stream, request_type, first_token_ms, duration_ms, output_tokens, upstream_model_mismatch)
+			SELECT $1, $2, $3, $4::text || n::text, $5, $6, TRUE, 2, 1000, $7, $8, $9
+			FROM generate_series(1, $10::int) n`,
+			user.ID, key.ID, account.ID, uuid.NewString(), model, asOf.Add(-time.Duration(minutes)*time.Minute),
+			duration, tokens, mismatch, count)
+		s.Require().NoError(err)
+	}
+	read := func() *service.AccountStreamHealth {
+		rows, err := s.repo.GetAccountStreamHealthBatch(s.ctx, []int64{account.ID, idle.ID, other.ID}, asOf)
+		s.Require().NoError(err)
+		s.Require().NotContains(rows, other.ID)
+		s.Require().Equal("insufficient", rows[idle.ID].Status)
+		s.Require().Nil(rows[idle.ID].TPS)
+		return rows[account.ID]
+	}
+	insert("fast", 75, 21, 3400, 241, false)
+	insert("fast", 15, 21, 3400, 241, false)
+	insert("slow", 30, 20, 3400, 241, false)
+	insert("slow", 2, 19, 5000, 241, false)
+	s.Require().Equal("normal", read().Status)
+	insert("slow", 2, 1, 5000, 241, false)
+	h := read()
+	s.Require().Equal("suspected", h.Status)
+	s.Require().Equal("slow", h.Model)
+	s.Require().Equal(int64(20), h.Samples)
+	s.Require().Equal(60.0, *h.TPS)
+	s.Require().Equal(100.0, *h.BaselineTPS)
+	insert("fast", 1, 1, 1000, 1, true)
+	s.Require().Equal("mismatch", read().Status)
+
+	// Four independent windows on the same account. Newer mismatches must
+	// not repaint older probes, even when their timestamps include nanos.
+	insert("mild", 110, 20, 3400, 241, false)
+	insert("mild", 84, 20, 4000, 241, false)
+	stamp := func(seconds int) string {
+		return asOf.Add(-time.Duration(seconds)*time.Second + 123456789*time.Nanosecond).Format(time.RFC3339Nano)
+	}
+	err := s.client.Account.UpdateOneID(account.ID).SetExtra(map[string]any{
+		service.OpenAIAstraPolicyExtraKey: map[string]any{
+			"model": "gpt-6-astra",
+			"recent_samples": []map[string]any{
+				{"verdict": "healthy", "at": stamp(79 * 60)},
+				{"verdict": "healthy", "at": stamp(10 * 60)},
+				{"verdict": "healthy", "at": stamp(90)},
+				{"verdict": "degraded", "at": stamp(80)},
+				{"verdict": "healthy", "at": stamp(30)},
+				{"verdict": "healthy", "at": "invalid"},
+				{"verdict": "healthy", "at": stamp(-1)},
+			},
+		},
+	}).Exec(s.ctx)
+	s.Require().NoError(err)
+	alerts := read().ProbeAlerts
+	s.Require().Len(alerts, 3)
+	s.Require().Equal("slow", alerts[stamp(79*60)].Status)
+	s.Require().Equal("mild", alerts[stamp(79*60)].Model)
+	s.Require().Equal(80.0, *alerts[stamp(79*60)].TPS)
+	s.Require().Equal("suspected", alerts[stamp(90)].Status)
+	s.Require().Equal(60.0, *alerts[stamp(90)].TPS)
+	s.Require().Equal("mismatch", alerts[stamp(30)].Status)
+	s.Require().Equal(int64(1), alerts[stamp(30)].Mismatches)
+	s.Require().Equal(alerts, read().ProbeAlerts)
+}
+
 func (s *UsageLogRepoSuite) TestAccountUpstreamErrorCounts() {
 	account := mustCreateAccount(s.T(), s.client, &service.Account{Name: "acc-upstream-errors"})
 	other := mustCreateAccount(s.T(), s.client, &service.Account{Name: "acc-upstream-errors-other"})

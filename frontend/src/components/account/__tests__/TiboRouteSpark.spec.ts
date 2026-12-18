@@ -57,6 +57,51 @@ describe.each([true, false])('TiboRouteSpark compact=%s', (compact) => {
   })
 })
 
+it('matches alerts to the exact probe, keeps degraded dots red and preserves the 24 slots across refreshes', async () => {
+  const at = (n: number) => `2026-12-18T08:20:00.12345678${n}Z`
+  const slow = { status: 'slow' as const, model: 'demo', transport: 'HTTP', baseline_tps: 50, tps: 40 }
+  const wrapper = mount(TiboRouteSpark, {
+    props: {
+      model: 'gpt-6-astra', verdict: 'healthy',
+      samples: [
+        { verdict: 'healthy', at: 'invalid' },
+        { verdict: 'healthy', at: at(1) },
+        { verdict: 'healthy', at: at(2) },
+        { verdict: 'degraded', at: at(3) },
+        { verdict: 'healthy', at: at(4) },
+        { verdict: 'healthy', at: at(5) }
+      ],
+      probeAlerts: {
+        invalid: slow,
+        [at(5)]: { status: 'mismatch', mismatches: 2 },
+        [at(4)]: { ...slow, status: 'suspected', tps: 30 },
+        [at(3)]: slow,
+        [at(2)]: slow
+      }
+    }
+  })
+  const dots = wrapper.findAll('[data-testid="tibo-dot"]')
+  expect(dots).toHaveLength(24)
+  expect(dots[17].classes()).toContain('bg-gray-200')
+  expect(dots[18].classes()).toContain('bg-emerald-500')
+  expect(dots[19].classes()).toContain('bg-emerald-500')
+  expect(dots[20].classes()).toContain('bg-yellow-400')
+  expect(dots[20].attributes('title')).toContain('demo · HTTP · 50.0 → 40.0 tok/s ↓20%')
+  expect(dots[20].attributes('title')).toContain(at(2))
+  expect(dots[21].classes()).toContain('bg-red-500')
+  expect(dots[21].attributes('data-speed-status')).toBeUndefined()
+  expect(dots[22].classes()).toContain('bg-orange-500')
+  expect(dots[22].attributes('title')).toContain('↓40%')
+  expect(dots[23].classes()).toContain('bg-red-500')
+  expect(dots[23].attributes('data-verdict')).toBe('healthy')
+  expect(dots[23].attributes('title')).toContain('streamHealth.mismatch ×2')
+  await wrapper.setProps({ samples: [{ verdict: 'healthy', at: at(2) }] })
+  expect(dots[23].classes()).toContain('bg-yellow-400')
+  await wrapper.setProps({ probeAlerts: undefined })
+  expect(dots[23].classes()).toContain('bg-emerald-500')
+  wrapper.unmount()
+})
+
 it('describes 24 Tibo samples and xhigh probes in both locales', () => {
   expect(zh.accounts.openai.codexTiboRecentSamples).toBe('最近 24 次 Tibo 探测')
   expect(en.accounts.openai.codexTiboRecentSamples).toBe('Last 24 Tibo probes')

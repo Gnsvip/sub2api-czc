@@ -46,6 +46,35 @@ func (r *upstreamErrorUsageLogRepoStub) GetAccountDailyUpstreamErrorCounts(conte
 	return r.dailyCounts, r.errorsErr
 }
 
+type streamHealthUsageLogRepoStub struct {
+	upstreamErrorUsageLogRepoStub
+	ids []int64
+	err error
+}
+
+func (r *streamHealthUsageLogRepoStub) GetAccountStreamHealthBatch(_ context.Context, ids []int64, asOf time.Time) (map[int64]*AccountStreamHealth, error) {
+	r.ids = ids
+	return map[int64]*AccountStreamHealth{1: {AsOf: asOf, Status: "normal"}, 999: {}}, r.err
+}
+
+func TestTodayStatsStreamHealthIsBatchedAndOptional(t *testing.T) {
+	repo := &streamHealthUsageLogRepoStub{}
+	repo.windowStats = map[int64]*usagestats.AccountStats{1: {Requests: 42}}
+	svc := &AccountUsageService{usageLogRepo: repo}
+	stats, err := svc.GetTodayStatsBatch(context.Background(), []int64{1, 1, 2})
+	require.NoError(t, err)
+	require.Equal(t, []int64{1, 2}, repo.ids)
+	require.Equal(t, "normal", stats[1].StreamHealth.Status)
+	require.Nil(t, stats[2].StreamHealth)
+	require.NotContains(t, stats, int64(999))
+
+	repo.err = context.DeadlineExceeded
+	stats, err = svc.GetTodayStatsBatch(context.Background(), []int64{1})
+	require.NoError(t, err)
+	require.Equal(t, int64(42), stats[1].Requests)
+	require.Nil(t, stats[1].StreamHealth)
+}
+
 type opsMonitoringStatusStub bool
 
 func (s opsMonitoringStatusStub) IsMonitoringEnabled(context.Context) bool { return bool(s) }

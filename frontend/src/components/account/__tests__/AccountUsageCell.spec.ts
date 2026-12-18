@@ -1352,6 +1352,63 @@ describe('AccountUsageCell', () => {
     wrapper.unmount()
   })
 
+  it('keeps a compact stream badge beside the quota time and opens details outside the table', async () => {
+    const at = '2026-12-18T08:15:00.123456789Z'
+    const route = {
+      route: 'http' as const, verdict: 'healthy' as const, probes_hour: 1, flips_hour: 0,
+      recent_samples: [{ verdict: 'healthy' as const, at }]
+    }
+    const health = {
+      status: 'slow' as const, as_of: '2026-12-18T08:20:00Z', requests: 55, known_models: 52, mismatches: 0,
+      degraded: 0, model: 'gpt-6.3-astra', effort: 'xhigh', tier: 'priority', transport: 'HTTP',
+      input_band: '≥200k', output_band: '128–511', samples: 36, baseline_count: 83,
+      tps: 40, baseline_tps: 52.63, first_token_ms: 2400, baseline_ms: 2850,
+      probe_alerts: { [at]: { status: 'suspected' as const, model: 'demo', transport: 'WS', tps: 30, baseline_tps: 50 } }
+    }
+    const stats = { requests: 55, tokens: 1000, cost: 0, stream_health: health }
+    const wrapper = mount(AccountUsageCell, {
+      props: {
+        account: makeAccount({ platform: 'openai', type: 'oauth', codex_turn_tickets: [
+          { model: 'gpt-6-astra', tibo_routes: [route, { ...route, route: 'bps' }] },
+          { model: 'gpt-5.6-sol', tibo_routes: [route] }
+        ] }),
+        todayStats: stats,
+        batchedUsage: { five_hour: { utilization: 21 }, updated_at: health.as_of },
+        requestBatchedUsage: vi.fn()
+      },
+      global: { stubs: { UsageProgressBar: true, OpenAIQuotaResetCell: true } }
+    })
+    try {
+      await flushPromises()
+      const badge = wrapper.get('[data-testid="stream-health"]')
+      const dots = wrapper.findAll('[data-testid="tibo-dot"]')
+      expect(dots[23].classes()).toContain('bg-orange-500')
+      expect(dots[47].classes()).toContain('bg-emerald-500')
+      expect(dots[71].classes()).toContain('bg-emerald-500')
+      expect(badge.element.parentElement?.querySelector('time')).toBeTruthy()
+      expect(badge.text()).toContain('40 tok/s ↓24%')
+      await badge.trigger('mouseenter')
+      const tooltip = () => document.getElementById(badge.attributes('aria-describedby'))
+      expect(tooltip()?.textContent).toContain(health.model)
+      expect(tooltip()?.textContent).toContain('52.6')
+      await badge.trigger('mouseleave')
+      expect(badge.attributes('aria-expanded')).toBe('false')
+      await badge.trigger('click')
+      expect(tooltip()?.textContent).toContain('2.40s')
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      await flushPromises()
+      expect(badge.attributes('aria-expanded')).toBe('false')
+      await wrapper.setProps({ todayStats: { ...stats, stream_health: { ...health, status: 'mismatch', mismatches: 1 } } })
+      expect(badge.text()).toContain('streamHealth.mismatch')
+      expect(badge.text()).not.toContain('tok/s')
+      await wrapper.setProps({ todayStats: null })
+      expect(wrapper.find('[data-testid="stream-health"]').exists()).toBe(false)
+      expect(dots[23].classes()).toContain('bg-emerald-500')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('仅为 OpenAI OAuth 7d 窗口计算预计总费用', async () => {
     getUsage.mockResolvedValue({
       five_hour: {

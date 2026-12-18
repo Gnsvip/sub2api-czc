@@ -382,6 +382,10 @@ gateway:
   # 或账号 extra.codex_video_read_bridge 按「账号 -> 渠道 -> 全局」优先级覆写。
   # 暂存 MP4 仅驻留单实例进程内存（不落盘、不写 Redis），多副本部署需在负载均衡层按 Authorization 保持会话亲和。
   codex_video_read_bridge_enabled: false
+  # When video_read and pre-block moderation both apply, configure a trusted
+  # HTTPS /v1/moderations endpoint. Missing/invalid verdicts stop turn two.
+  # Supply the secret via GATEWAY_CODEX_VIDEO_FRAME_MODERATION_API_KEY.
+  codex_video_frame_moderation_url: ""
   # Optional: template file used to build the final top-level Codex `instructions`.
   # 可选：用于构建最终 Codex 顶层 `instructions` 的模板文件路径。
   #

@@ -667,8 +667,9 @@ type videoRouteHarness struct {
 }
 
 type videoRouteOptions struct {
-	moderationSvc *service.ContentModerationService
-	channelSvc    *service.ChannelService
+	frameModerationURL string
+	moderationSvc      *service.ContentModerationService
+	channelSvc         *service.ChannelService
 }
 
 func newVideoRouteHarness(t *testing.T, bridgeEnabled bool, groupPlatform string, accounts []service.Account, opts ...videoRouteOptions) *videoRouteHarness {
@@ -733,6 +734,7 @@ func newVideoRouteHarness(t *testing.T, bridgeEnabled bool, groupPlatform string
 	if len(opts) > 0 {
 		opt = opts[0]
 	}
+	cfg.Gateway.CodexVideoFrameModerationURL = opt.frameModerationURL
 	pricingResolver := service.NewModelPricingResolver(opt.channelSvc, billingService)
 	billingRaw := &videoRouteBillingCache{}
 	billingCache := service.NewBillingCacheService(billingRaw, nil, nil, nil, nil, nil, cfg, &videoRouteQuotaRepo{})
@@ -1425,10 +1427,7 @@ func TestGatewayVideoReadModerationBlocksExtractedFramesBeforeSecondTurn(t *test
 	modCfg := &service.ContentModerationConfig{
 		Enabled:      true,
 		Mode:         service.ContentModerationModePreBlock,
-		BaseURL:      moderationServer.URL,
-		Model:        "omni-moderation-latest",
-		APIKeys:      []string{"sk-mod-test"},
-		SampleRate:   100,
+		BlockStatus:  http.StatusForbidden,
 		AllGroups:    true,
 		BlockMessage: "提取视频帧命中图像审核阻断",
 	}
@@ -1445,7 +1444,7 @@ func TestGatewayVideoReadModerationBlocksExtractedFramesBeforeSecondTurn(t *test
 	t.Cleanup(modSvc.Stop)
 
 	acc := newOAuthVideoTestAccount(701, 1, nil)
-	h := newVideoRouteHarness(t, true, service.PlatformOpenAI, []service.Account{acc}, videoRouteOptions{moderationSvc: modSvc})
+	h := newVideoRouteHarness(t, true, service.PlatformOpenAI, []service.Account{acc}, videoRouteOptions{moderationSvc: modSvc, frameModerationURL: moderationServer.URL + "/v1/moderations"})
 
 	wUpload := httptest.NewRecorder()
 	h.router.ServeHTTP(wUpload, buildMultipartMP4Request(t, "/v1/files", "sk-video-alice", routeTestMP4Bytes()))

@@ -580,6 +580,13 @@ func newConfiguredCodexModelDescriptor(modelID string) configuredCodexModelDescr
 		}
 		descriptor.Slug = modelID
 		descriptor.officialMetadata = metadata
+		// Keep the original snapshot intact while ranking the combined catalog.
+		switch openai.CanonicalGPT62Or63Model(modelID) {
+		case "gpt-6.2-sol":
+			descriptor.Priority = 2
+		case "gpt-6.2-astra":
+			descriptor.Priority = 3
+		}
 	}
 	if openai.IsGPT61SolModelSpelling(modelID) {
 		if err := json.Unmarshal(openai.CodexGPT61SolMetadata, &descriptor); err != nil {

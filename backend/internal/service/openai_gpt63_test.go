@@ -594,7 +594,8 @@ func TestGPT63MappedAliasPersistentCeilingEnforcedAcrossHTTPFallbacks(t *testing
 
 func TestGPT63PricingAcrossTiersCacheTTLAndLongContext(t *testing.T) {
 	const model = "gpt-6.3-astra"
-	const unit = 8e-6
+	// The fork keeps the 1.5x Astra rate, including dated snapshots.
+	const unit = 12e-6
 
 	embeddedJSON, err := os.ReadFile("../../resources/model-pricing/model_prices_and_context_window.json")
 	require.NoError(t, err)
@@ -619,8 +620,8 @@ func TestGPT63PricingAcrossTiersCacheTTLAndLongContext(t *testing.T) {
 						CacheCreation12hTokens: 20,
 						CacheReadTokens:        30,
 					}
-					// Standard: $8/1M input, $40/1M output, $10/1M 30m cache write,
-					// $20/1M 12h cache write, $0.40/1M cache read.
+					// Standard: $12/1M input, $60/1M output, $15/1M 30m cache write,
+					// $30/1M 12h cache write, $0.60/1M cache read.
 					standard, err := svc.CalculateCostUnified(CostInput{
 						Model:                     billedModel,
 						Tokens:                    tokens,

@@ -190,8 +190,17 @@ func (h *OpenAIGatewayHandler) buildVideoFrameModerator(
 				service.ContentModerationProtocolOpenAIResponses,
 				reqModel,
 				frameBody,
-				"subsequent_turn",
+				"video_frame",
 			)
+			if decision == nil || decision.Allowed {
+				input := buildContentModerationInputForStage(c, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, reqModel, frameBody, "video_frame")
+				var endpoint, key string
+				if h.cfg != nil {
+					endpoint = h.cfg.Gateway.CodexVideoFrameModerationURL
+					key = h.cfg.Gateway.CodexVideoFrameModerationAPIKey
+				}
+				decision = h.contentModerationService.CheckVideoFrame(ctx, input, frame, endpoint, key)
+			}
 			if decision != nil && !decision.Allowed {
 				if err := ctx.Err(); err != nil {
 					return err

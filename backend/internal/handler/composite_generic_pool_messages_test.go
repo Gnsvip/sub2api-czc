@@ -569,7 +569,7 @@ func TestCompositePoolMessagesDelegatedReadErrorAfterContent(t *testing.T) {
 
 	body := strings.Replace(poolMessagesBody(), `"stream":false`, `"stream":true`, 1)
 	req, rec := h.newRequest(t, "/v1/messages", body, service.PlatformAnthropic, service.PlatformOpenAI)
-	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	ops := service.NewOpsServiceWithGoogleServices(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	router := gin.New()
 	router.POST("/v1/messages", OpsErrorLoggerMiddleware(ops), func(c *gin.Context) {
 		c.Keys = req.Keys

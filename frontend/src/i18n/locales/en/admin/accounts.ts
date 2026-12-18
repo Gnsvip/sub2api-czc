@@ -874,7 +874,7 @@ export default {
         astraProbeInterval: 'Regular probe interval (minutes)',
         astraProbeMinutes: '{minutes} min',
         astraProbeDefault: 'System default',
-        astraProbeIntervalHint: 'Regular interval of 1–1440 minutes. Confirmed degradation pauses automatic probes for 8–12 hours. Editing the interval keeps the current cooldown. Rate limits and errors may delay the recheck.'
+        astraProbeIntervalHint: 'Regular interval of 1–1440 minutes. Confirmed degradation pauses automatic probes for 8–12 hours. Editing the interval keeps the current cooldown. Rate limits and errors may delay the recheck.',
         astraProbeSaveFailed: 'Failed to save the Astra probe setting. Please retry.',
         codexTiboSampleEmpty: 'No probe yet',
         codexTiboRouteConfirmed: 'Confirmed: {verdict}',

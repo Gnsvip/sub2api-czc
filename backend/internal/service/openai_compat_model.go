@@ -7,6 +7,15 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 )
 
+func isOpenAIGPT6EffortSuffix(suffix string) bool {
+	switch suffix {
+	case "none", "minimal", "low", "medium", "high", "xhigh", "max":
+		return true
+	default:
+		return false
+	}
+}
+
 func NormalizeOpenAICompatRequestedModel(model string) string {
 	if base := openai.CanonicalGPT62Or63Model(model); base != "" {
 		return base
@@ -33,7 +42,7 @@ func applyOpenAICompatModelNormalization(req *apicompat.AnthropicRequest) {
 	if req != nil && (openai.IsGPT62Or63Model(req.Model) || openai.IsGPT61SolModelSpelling(req.Model) || openai.IsGPT61TerraModelSpelling(req.Model)) {
 		canonical := openai.CanonicalizeOpenAIModelAliasSpelling(req.Model)
 		baseModel := NormalizeOpenAICompatRequestedModel(req.Model)
-		if effort, ok := strings.CutPrefix(canonical, baseModel+"-"); ok && effort != "openai-compact" {
+		if effort, ok := strings.CutPrefix(canonical, baseModel+"-"); ok && isOpenAIGPT6EffortSuffix(effort) {
 			req.Model = baseModel
 			if req.OutputConfig == nil {
 				req.OutputConfig = &apicompat.AnthropicOutputConfig{}
@@ -127,10 +136,7 @@ func openAIReasoningEffortToClaudeOutputEffort(effort string) string {
 	}
 }
 
-// openAICompatAnthropicReasoningEffort resolves the effort emitted by the
-// Anthropic bridge after the final upstream model is known. Anthropic's max is
-// normally translated to OpenAI xhigh, but GPT-5.6 accepts the original max
-// value on Responses and Chat Completions.
+// 协议转换后按最终上游模型恢复客户端显式指定的 max，旧模型继续使用 xhigh。
 func openAICompatAnthropicReasoningEffort(req *apicompat.AnthropicRequest, upstreamModel, convertedEffort string) string {
 	if convertedEffort == "none" {
 		return convertedEffort

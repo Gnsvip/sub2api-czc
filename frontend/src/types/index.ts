@@ -1379,6 +1379,7 @@ export interface GrokModelDiagnostics {
 }
 
 export interface Account {
+  parent_account_id?: number | null
   id: number
   name: string
   notes?: string | null
@@ -1416,6 +1417,8 @@ export interface Account {
     }
     auto_reset_credit_enabled?: boolean
     auto_reset_credit_opt_in_version?: number
+    auto_reset_credit_5h_disabled?: boolean
+    auto_reset_credit_7d_disabled?: boolean
     auto_reset_credit_5h_threshold?: number
     auto_reset_credit_7d_threshold?: number
     codex_auto_reset_credit_state?: {

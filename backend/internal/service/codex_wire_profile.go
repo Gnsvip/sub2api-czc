@@ -81,7 +81,7 @@ func verifiedCodexWireProfile(version string) (codexWireProfile, bool) {
 	switch strings.TrimSpace(version) {
 	case "0.163.0":
 		return codexWireProfileStable, true
-	case "0.164.0", "0.166.0":
+	case "0.164.0", "0.166.0", "0.177.3":
 		return codexWireProfileMain, true
 	default:
 		return codexWireProfile{}, false

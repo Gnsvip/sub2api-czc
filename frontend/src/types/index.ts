@@ -1307,6 +1307,7 @@ export interface TiboRouteStatus {
   checked_at?: string
   flipped_at?: string
   next_probe_at?: string
+  degraded_cooldown_until?: string
   pending_votes?: ('healthy' | 'degraded')[]
   last_sample?: 'healthy' | 'unknown' | 'degraded'
   last_http?: number

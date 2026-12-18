@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"math/rand/v2"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,6 +49,9 @@ func (s *OpenAIGatewayService) startOpenAITiboProbeCtxLocked(parent context.Cont
 	r := state.route(route)
 	if r.inflight {
 		return r.done
+	}
+	if !manual && now.Before(r.degradedCooldownUntil) {
+		return nil
 	}
 	sem := s.openAITiboProbeSem()
 	acquired := false
@@ -112,6 +116,7 @@ func (s *OpenAIGatewayService) runOpenAITiboProbe(parent context.Context, state 
 	}
 	// Re-read queued request snapshots too: an administrator may have switched
 	// probing off while this probe waited for a concurrency slot.
+	current := account
 	if account == nil || s.accountRepo != nil {
 		latest, err := s.latestOpenAITiboAccount(ctx, state.accountID)
 		if err != nil {
@@ -120,6 +125,7 @@ func (s *OpenAIGatewayService) runOpenAITiboProbe(parent context.Context, state 
 			s.abortOpenAITiboProbe(state, route, nil)
 			return
 		}
+		current = latest
 		if account == nil {
 			if manual {
 				latest = manualOpenAITiboAccount(latest)
@@ -137,6 +143,12 @@ func (s *OpenAIGatewayService) runOpenAITiboProbe(parent context.Context, state 
 			s.abortOpenAITiboProbe(state, route, nil)
 			return
 		}
+	}
+	// A cached request can predate the saved cooldown. Hard evidence can
+	// also arrive while this probe waits for a concurrency slot.
+	if !manual && state.probeCoolingDown(current, time.Now()) {
+		s.abortOpenAITiboProbe(state, route, nil)
+		return
 	}
 	startedAt := time.Now()
 	sample := s.probeOpenAITiboHTTP(ctx, account)
@@ -177,9 +189,10 @@ func (s *OpenAIGatewayService) abortOpenAITiboProbe(state *openAITiboAccountStat
 	}
 	done := r.done
 	r.inflight, r.done = false, nil
+	now := time.Now()
 	if hold != nil {
 		r.applyHold(*hold)
-	} else if retry := time.Now().Add(openAITiboProbeAbortRetry); retry.After(r.nextProbeAt) {
+	} else if retry := now.Add(openAITiboProbeAbortRetry); retry.After(r.nextProbeAt) && !now.Before(r.degradedCooldownUntil) {
 		r.nextProbeAt = retry
 	}
 	state.mu.Unlock()
@@ -275,14 +288,18 @@ func openAITiboShouldPersist(r *openAITiboRouteState, transition openAITiboTrans
 }
 
 type openAITiboVerdictRecord struct {
-	Verdict   openAITiboVerdict `json:"verdict"`
-	Model     string            `json:"model"`
-	CheckedAt time.Time         `json:"checked_at"`
-	FlippedAt time.Time         `json:"flipped_at"`
+	Verdict               openAITiboVerdict `json:"verdict"`
+	Model                 string            `json:"model"`
+	CheckedAt             time.Time         `json:"checked_at"`
+	FlippedAt             time.Time         `json:"flipped_at"`
+	DegradedCooldownUntil time.Time         `json:"degraded_cooldown_until"`
 }
 
 func openAITiboVerdictRecordFor(r *openAITiboRouteState) openAITiboVerdictRecord {
-	return openAITiboVerdictRecord{Verdict: r.verdict, Model: openAICodexTicketDefaultModel, CheckedAt: r.checkedAt, FlippedAt: r.flippedAt}
+	return openAITiboVerdictRecord{
+		Verdict: r.verdict, Model: openAICodexTicketDefaultModel, CheckedAt: r.checkedAt,
+		FlippedAt: r.flippedAt, DegradedCooldownUntil: r.degradedCooldownUntil,
+	}
 }
 
 func openAITiboVerdictExtraKey(route openAITiboRoute) string {
@@ -312,6 +329,9 @@ func (s *OpenAIGatewayService) persistOpenAITiboVerdict(accountID int64, route o
 		value["verdict"] = string(record.Verdict)
 		value["checked_at"] = record.CheckedAt.UTC().Format(time.RFC3339Nano)
 		value["flipped_at"] = record.FlippedAt.UTC().Format(time.RFC3339Nano)
+		if record.Verdict == openAITiboDegraded && !record.DegradedCooldownUntil.IsZero() {
+			value["degraded_cooldown_until"] = record.DegradedCooldownUntil.UTC().Format(time.RFC3339Nano)
+		}
 	}
 	updates := map[string]any{openAITiboVerdictExtraKey(route): value}
 	var err error
@@ -368,6 +388,57 @@ func parseOpenAITiboRecentSamples(raw any) []openAITiboRecentSample {
 	return out
 }
 
+// Older rows have no deadline. Give them a stable offset from the last
+// confirmed result so an upgrade or restart cannot move the deadline.
+func (record openAITiboVerdictRecord) cooldownUntil(accountID int64) time.Time {
+	if record.Verdict != openAITiboDegraded || !isOpenAIGPT6AstraModel(record.Model) {
+		return time.Time{}
+	}
+	if until := record.DegradedCooldownUntil; !until.IsZero() && !until.After(record.CheckedAt.Add(openAITiboCooldownMax)) {
+		return until
+	}
+	rng := rand.New(rand.NewPCG(uint64(accountID), uint64(record.CheckedAt.UnixNano())))
+	return record.CheckedAt.Add(openAITiboDegradedCooldown(rng.Int64N))
+}
+
+func (state *openAITiboAccountState) probeCoolingDown(current *Account, now time.Time) bool {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	r := &state.http
+	if now.Before(r.degradedCooldownUntil) {
+		return true
+	}
+	raw := current.Extra[OpenAIAstraPolicyExtraKey]
+	record, ok := parseOpenAITiboVerdictRecord(raw)
+	if !ok || record.CheckedAt.After(now) || !record.CheckedAt.After(r.lastSampleAt) {
+		return false
+	}
+	until := record.cooldownUntil(state.accountID)
+	if !now.Before(until) {
+		return false
+	}
+	// The authoritative row is newer. Keep this probe's budget reservation
+	// and completion channel intact until abortOpenAITiboProbe refunds it.
+	r.restoreVerdict(record, until)
+	r.pending, r.dwellDeferred = nil, false
+	r.restoreSamples(raw, now)
+	return true
+}
+
+func (r *openAITiboRouteState) restoreVerdict(record openAITiboVerdictRecord, cooldownUntil time.Time) {
+	r.verdict, r.checkedAt, r.flippedAt, r.persistedAt = record.Verdict, record.CheckedAt, record.FlippedAt, record.CheckedAt
+	r.degradedCooldownUntil, r.nextProbeAt = cooldownUntil, cooldownUntil
+}
+
+func (r *openAITiboRouteState) restoreSamples(raw any, now time.Time) {
+	if samples := validOpenAIAstraSamples(raw, now); len(samples) > 0 {
+		r.recent = samples
+		last := samples[len(samples)-1]
+		r.persistedSampleAt, r.lastSampleAt = last.At, last.At
+		r.lastSample = openAITiboProbeSample{verdict: last.Verdict}
+	}
+}
+
 // seedOpenAITiboStateLocked adopts persisted verdicts for routes this process
 // has not sampled yet, subject to max_stale. Caller holds state.mu.
 func (s *OpenAIGatewayService) seedOpenAITiboStateLocked(state *openAITiboAccountState, extra map[string]any, now time.Time, cfg openAITiboSettings) {
@@ -380,25 +451,21 @@ func (s *OpenAIGatewayService) seedOpenAITiboStateLocked(state *openAITiboAccoun
 		return
 	}
 	raw := extra[openAITiboVerdictExtraKey(route)]
-	if samples := validOpenAIAstraSamples(raw, now); len(samples) > 0 && len(r.recent) == 0 {
-		r.recent = samples
-		for _, sample := range samples {
-			if sample.At.After(r.persistedSampleAt) {
-				r.persistedSampleAt = sample.At
-			}
-		}
-		last := samples[len(samples)-1]
-		if r.lastSampleAt.IsZero() {
-			r.lastSampleAt = last.At
-			r.lastSample = openAITiboProbeSample{verdict: last.Verdict}
-		}
+	if len(r.recent) == 0 {
+		r.restoreSamples(raw, now)
 	}
 	record, ok := parseOpenAITiboVerdictRecord(raw)
-	if !ok || record.CheckedAt.After(now) || now.Sub(record.CheckedAt) > cfg.maxStale {
+	if !ok || record.CheckedAt.After(now) {
 		return
 	}
-	r.verdict, r.checkedAt, r.flippedAt, r.persistedAt = record.Verdict, record.CheckedAt, record.FlippedAt, record.CheckedAt
-	r.nextProbeAt = record.CheckedAt.Add(openAITiboCadenceDelay(cfg))
+	until := record.cooldownUntil(state.accountID)
+	if now.Sub(record.CheckedAt) > cfg.maxStale && now.Sub(until) > cfg.maxStale {
+		return
+	}
+	r.restoreVerdict(record, until)
+	if until.IsZero() {
+		r.nextProbeAt = record.CheckedAt.Add(openAITiboCadenceDelay(cfg))
+	}
 }
 
 func openAITiboExtraField(raw any, key string) any {
@@ -475,7 +542,7 @@ func (s *OpenAIGatewayService) enrollOpenAITiboAccounts(ctx context.Context) {
 		firstSeen := state.http.nextProbeAt.IsZero() && state.http.lastSampleAt.IsZero() && state.http.verdict == ""
 		s.seedOpenAITiboStateLocked(state, account.Extra, now, cfg)
 		s.configureOpenAITiboIntervalLocked(state, account, cfg)
-		if firstSeen && (state.http.nextProbeAt.IsZero() || !state.http.nextProbeAt.After(now)) {
+		if firstSeen && state.http.degradedCooldownUntil.IsZero() && (state.http.nextProbeAt.IsZero() || !state.http.nextProbeAt.After(now)) {
 			state.http.nextProbeAt = now.Add(openAITiboStartupDelay(cfg))
 		}
 		enrolled++
@@ -645,9 +712,10 @@ type OpenAITiboRouteStatus struct {
 	FlippedAt            *time.Time `json:"flipped_at,omitempty"`
 	// NextProbeAt is when the route next probes, including any account hold;
 	// absent while parked.
-	NextProbeAt *time.Time `json:"next_probe_at,omitempty"`
-	HeldUntil   *time.Time `json:"held_until,omitempty"`
-	Parked      bool       `json:"parked,omitempty"`
+	NextProbeAt           *time.Time `json:"next_probe_at,omitempty"`
+	DegradedCooldownUntil *time.Time `json:"degraded_cooldown_until,omitempty"`
+	HeldUntil             *time.Time `json:"held_until,omitempty"`
+	Parked                bool       `json:"parked,omitempty"`
 	// ClientErrorStreak counts consecutive 4xx probe rejections (backoff).
 	ClientErrorStreak int      `json:"client_error_streak,omitempty"`
 	PendingVotes      []string `json:"pending_votes,omitempty"`
@@ -688,6 +756,11 @@ func (s *OpenAIGatewayService) openAITiboRouteStatuses(account *Account, now tim
 	routes := []openAITiboRoute{openAITiboRouteHTTP}
 	out := make([]OpenAITiboRouteStatus, 0, len(routes))
 	state := s.loadOpenAITiboAccountState(account.ID)
+	if state == nil && openAITiboExtraField(account.Extra[OpenAIAstraPolicyExtraKey], "verdict") == string(openAITiboDegraded) {
+		// Render saved cooldowns before enrollment without registering a route.
+		state = &openAITiboAccountState{accountID: account.ID}
+		s.seedOpenAITiboStateLocked(state, account.Extra, now, s.openAITiboConfigForAccount(account))
+	}
 	for _, route := range routes {
 		item := OpenAITiboRouteStatus{Route: string(route), Verdict: string(openAITiboUnknown), ProbeIntervalMinutes: int(s.openAITiboConfigForAccount(account).interval / time.Minute)}
 		if state != nil {
@@ -696,6 +769,9 @@ func (s *OpenAIGatewayService) openAITiboRouteStatuses(account *Account, now tim
 			item.Verdict = string(r.effective(now, cfg))
 			item.Confirmed = string(r.verdict)
 			item.CheckedAt, item.FlippedAt, item.NextProbeAt = openAITiboTimePtr(r.checkedAt), openAITiboTimePtr(r.flippedAt), openAITiboTimePtr(r.nextDue())
+			if now.Before(r.degradedCooldownUntil) {
+				item.DegradedCooldownUntil = openAITiboTimePtr(r.degradedCooldownUntil)
+			}
 			if r.holdUntil.After(now) {
 				item.HeldUntil = openAITiboTimePtr(r.holdUntil)
 			}
@@ -745,8 +821,8 @@ func (s *OpenAIGatewayService) openAITiboRouteStatuses(account *Account, now tim
 
 // observeOpenAITiboResponseModel is the passive model check at the end of a
 // business response. An astra request answered by another model is hard
-// evidence: the route turns degraded without a vote and a confirmation probe
-// is queued. Other models are only logged for now. It returns true for an
+// evidence: the route turns degraded without a vote and enters cooldown.
+// Other models are only logged for now. It returns true for an
 // astra mismatch so Cookie WS callers can retire the socket.
 func (s *OpenAIGatewayService) observeOpenAITiboResponseModel(account *Account, route openAITiboRoute, sentModel, responseModel string) bool {
 	sentModel, responseModel = strings.TrimSpace(sentModel), strings.TrimSpace(responseModel)
@@ -765,10 +841,11 @@ func (s *OpenAIGatewayService) observeOpenAITiboResponseModel(account *Account, 
 }
 
 func (s *OpenAIGatewayService) forceOpenAITiboDegraded(account *Account, route openAITiboRoute) {
-	cfg := s.openAITiboRouteConfig()
+	cfg := s.openAITiboConfigForAccount(account)
 	state := s.openAITiboAccountState(account.ID)
 	now := time.Now()
 	state.mu.Lock()
+	s.seedOpenAITiboStateLocked(state, account.Extra, now, cfg)
 	r := state.route(route)
 	before := r.effective(now, cfg)
 	changed := r.forceDegraded(now)
@@ -777,10 +854,6 @@ func (s *OpenAIGatewayService) forceOpenAITiboDegraded(account *Account, route o
 	}
 	record := openAITiboVerdictRecordFor(r)
 	samples := append([]openAITiboRecentSample(nil), r.recent...)
-	if route == openAITiboRouteHTTP {
-		r.nextProbeAt = now
-		s.startOpenAITiboProbeLocked(state, route, account, false, cfg, now)
-	}
 	state.mu.Unlock()
 	if changed {
 		s.openaiTiboStats.noteFlip()

@@ -41,6 +41,44 @@ func (h *PaymentHandler) GetPaymentConfig(c *gin.Context) {
 	response.Success(c, cfg)
 }
 
+func (h *PaymentHandler) GetInvoiceBalance(c *gin.Context) {
+	subject, ok := requireAuth(c)
+	if !ok {
+		return
+	}
+	balance, err := h.paymentService.GetInvoiceBalance(c.Request.Context(), subject.UserID)
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, balance)
+	}
+}
+
+func (h *PaymentHandler) ListInvoices(c *gin.Context) {
+	subject, ok := requireAuth(c)
+	if !ok {
+		return
+	}
+	page, size := response.ParsePagination(c)
+	records, err := h.paymentService.MyInvoices(c.Request.Context(), subject.UserID, page, size)
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, records)
+	}
+}
+
+func (h *PaymentHandler) ApplyInvoice(c *gin.Context) {
+	subject, ok := requireAuth(c)
+	if !ok {
+		return
+	}
+	var req service.InvoiceRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorFrom(c, infraerrors.BadRequest("INVOICE_INVALID", "Check the invoice details"))
+		return
+	}
+	if !response.ErrorFrom(c, h.paymentService.ApplyInvoice(c.Request.Context(), subject.UserID, req)) {
+		response.Success(c, gin.H{"submitted": true})
+	}
+}
+
 // GetPlans returns subscription plans available for sale.
 // GET /api/v1/payment/plans
 func (h *PaymentHandler) GetPlans(c *gin.Context) {

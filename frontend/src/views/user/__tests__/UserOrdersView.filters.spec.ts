@@ -6,7 +6,12 @@ import Pagination from '@/components/common/Pagination.vue'
 
 const api = vi.hoisted(() => ({ getMyOrders: vi.fn(), getRefundEligibleProviders: vi.fn() }))
 vi.mock('@/api/payment', () => ({ paymentAPI: api }))
-vi.mock('@/stores', () => ({ useAppStore: () => ({ showError: vi.fn() }) }))
+const invoices = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }))
+vi.mock('@/api/client', () => ({ apiClient: invoices }))
+vi.mock('@/stores', () => ({
+  useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn(), contactInfo: 'Support desk' }),
+  useAuthStore: () => ({ user: { email: 'test@example.invalid' } })
+}))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...await importOriginal<typeof import('vue-i18n')>(),
@@ -16,6 +21,7 @@ enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   vi.clearAllMocks()
+  invoices.get.mockResolvedValue({ data: { enabled: false } })
   api.getMyOrders.mockResolvedValue({ data: { items: [], total: 100 } })
   api.getRefundEligibleProviders.mockResolvedValue({ data: { provider_instance_ids: [] } })
 })
@@ -24,7 +30,8 @@ async function openOrders() {
   const wrapper = mount(UserOrdersView, {
     global: { stubs: {
       AppLayout: { template: '<div><slot /></div>' },
-      OrderTable: true, BaseDialog: true, Icon: true, Pagination: true, teleport: true
+      OrderTable: true, Icon: true, Pagination: true, teleport: true,
+      BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /></div>' }
     } }
   })
   await flushPromises()
@@ -50,5 +57,51 @@ describe('order status filtering', () => {
     await wrapper.get('[title="common.refresh"]').trigger('click')
     await flushPromises()
     expect(api.getMyOrders).toHaveBeenLastCalledWith({ page: 4, page_size: 20, status: undefined })
+  })
+})
+
+describe('invoice requests in my orders', () => {
+  it('hides the entry when disabled', async () => {
+    const wrapper = await openOrders()
+    expect(wrapper.text()).not.toContain('payment.invoice.manage')
+  })
+
+  it('checks the minimum and available amount, previews the example and directs the user to support', async () => {
+    const balance = { enabled: true, paid_fen: 100000, reserved_fen: 50000, available_fen: 50000, minimum_fen: 50000 }
+    const item = {
+      id: 12, amount_fen: 50000, fee_fen: 2000, status: 'pending', buyer_type: 'personal',
+      invoice_type: 'ordinary', email: 'test@example.invalid', title: 'Example'
+    }
+    invoices.get.mockImplementation(async (url: string) => ({
+      data: url.endsWith('/balance') ? balance : { items: [item], has_more: false }
+    }))
+    invoices.post.mockResolvedValue({ data: { submitted: true } })
+    const wrapper = await openOrders()
+    const click = async (key: string) => {
+      await wrapper.findAll('button').find(button => button.text() === 'payment.invoice.' + key)!.trigger('click')
+      await flushPromises()
+    }
+    await click('manage')
+    await click('preview')
+    expect(wrapper.get('img').attributes('src')).toContain('invoice-demo')
+    await click('personal')
+    await wrapper.get('input[maxlength="150"]').setValue('Example')
+    const amount = wrapper.get('#invoice-amount')
+    const submit = wrapper.get('button[type="submit"]')
+    for (const invalid of ['499.99', '500.01', '500.001']) {
+      await amount.setValue(invalid)
+      expect(submit.attributes('disabled')).toBeDefined()
+    }
+    await amount.setValue('500')
+    expect(submit.attributes('disabled')).toBeUndefined()
+    expect(wrapper.text()).toContain('¥20.00')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(invoices.post).toHaveBeenCalledWith('/payment/invoices', expect.objectContaining({
+      amount_fen: 50000, buyer_type: 'personal', tax_id: '', request_id: expect.any(String)
+    }))
+    expect(wrapper.text()).toContain('payment.invoice.contact')
+    expect(wrapper.text()).toContain('Support desk')
+    expect(wrapper.text()).toContain('#12')
   })
 })

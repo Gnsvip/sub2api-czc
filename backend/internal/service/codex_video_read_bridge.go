@@ -426,7 +426,7 @@ func isOpenAIVideoReadModelUnsupportedForAccount(
 		return false
 	}
 	_, upstreamModel := resolveOpenAIForwardMappedModels(account, effectiveModel, false)
-	return isCodexSparkModel(upstreamModel)
+	return openai.IsRetiredSparkModel(upstreamModel)
 }
 
 // OpenAIVideoReadLacksCompatibleCredential reports whether the caller's group
@@ -482,7 +482,7 @@ func (s *OpenAIGatewayService) OpenAIVideoReadSparkModelUnsupported(ctx context.
 			continue
 		}
 		_, upstreamModel := resolveOpenAIForwardMappedModels(acc, effectiveModel, false)
-		if !isCodexSparkModel(upstreamModel) {
+		if !openai.IsRetiredSparkModel(upstreamModel) {
 			return "", false
 		}
 		if sparkModel == "" {
@@ -494,7 +494,7 @@ func (s *OpenAIGatewayService) OpenAIVideoReadSparkModelUnsupported(ctx context.
 	}
 	probeAcc := &Account{Platform: PlatformOpenAI}
 	effectiveReqModel := resolveOpenAIVideoReadSchedulingModel(ctx, s.channelService, apiKey.GroupID, probeAcc, requestedModel)
-	if hasVideoAccount && isCodexSparkModel(effectiveReqModel) {
+	if hasVideoAccount && openai.IsRetiredSparkModel(effectiveReqModel) {
 		return effectiveReqModel, true
 	}
 	return "", false
@@ -557,7 +557,7 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 	forwardInputModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
 	clientModel := resolveOpenAIVideoClientModel(ctx, forwardInputModel)
 	billingModel, upstreamModel := resolveOpenAIForwardMappedModels(account, forwardInputModel, false)
-	if isCodexSparkModel(upstreamModel) {
+	if openai.IsRetiredSparkModel(upstreamModel) {
 		msg := fmt.Sprintf("model %s does not support video_read", upstreamModel)
 		MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
 		return nil, s.writeOpenAIVideoLocalError(

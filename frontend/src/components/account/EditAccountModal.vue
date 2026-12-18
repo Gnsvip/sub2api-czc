@@ -3079,7 +3079,7 @@
       </div>
 
       <div
-        v-if="account?.platform === 'openai' && account?.type === 'oauth'"
+        v-if="account?.platform === 'openai' && account?.type === 'oauth' && !isCredentialShadow"
         class="space-y-4 border-t border-gray-200 pt-4 dark:border-dark-600"
         data-testid="auto-reset-credit-settings"
       >
@@ -6820,27 +6820,27 @@ const handleSubmit = async () => {
         delete newExtra.auto_pause_7d_disabled
       }
       if (props.account.type === 'oauth' && !isCredentialShadow.value) {
-      newExtra.auto_reset_credit_enabled = autoResetCreditEnabled.value
-      newExtra.auto_reset_credit_5h_disabled = !autoResetCredit5hSelected.value
-      newExtra.auto_reset_credit_7d_disabled = !autoResetCredit7dSelected.value
-      const assignAutoResetThreshold = (
-        key: 'auto_reset_credit_5h_threshold' | 'auto_reset_credit_7d_threshold',
-        draft: number
-      ) => {
-        const saved = props.account?.extra?.[key]
-        if (isValidAutoResetThreshold(draft)) {
-          newExtra[key] = draft / 100
-        } else if (typeof saved === 'number' && isValidAutoResetThreshold(saved * 100)) {
-          newExtra[key] = saved
-        } else {
-          delete newExtra[key]
+        newExtra.auto_reset_credit_enabled = autoResetCreditEnabled.value
+        newExtra.auto_reset_credit_5h_disabled = !autoResetCredit5hSelected.value
+        newExtra.auto_reset_credit_7d_disabled = !autoResetCredit7dSelected.value
+        const assignAutoResetThreshold = (
+          key: 'auto_reset_credit_5h_threshold' | 'auto_reset_credit_7d_threshold',
+          draft: number
+        ) => {
+          const saved = props.account?.extra?.[key]
+          if (isValidAutoResetThreshold(draft)) {
+            newExtra[key] = draft / 100
+          } else if (autoResetCreditEnabled.value && typeof saved === 'number' && isValidAutoResetThreshold(saved * 100)) {
+            newExtra[key] = saved
+          } else {
+            delete newExtra[key]
+          }
         }
+        assignAutoResetThreshold('auto_reset_credit_5h_threshold', autoResetCredit5hThreshold.value)
+        assignAutoResetThreshold('auto_reset_credit_7d_threshold', autoResetCredit7dThreshold.value)
       }
-      assignAutoResetThreshold('auto_reset_credit_5h_threshold', autoResetCredit5hThreshold.value)
-      assignAutoResetThreshold('auto_reset_credit_7d_threshold', autoResetCredit7dThreshold.value)
-    }
-    // 运行态只允许后端服务更新，账号编辑不得回写旧状态。
-    delete newExtra.codex_auto_reset_credit_state
+      // 运行态只允许后端服务更新，账号编辑不得回写旧状态。
+      delete newExtra.codex_auto_reset_credit_state
       delete newExtra.auto_reset_credit_opt_in_version
 
       delete newExtra.codex_image_generation_bridge_enabled
@@ -7018,6 +7018,7 @@ const handleSubmit = async () => {
       !(props.account.platform === 'openai' && props.account.type === 'oauth' && !isCredentialShadow.value)
     ) {
       const sanitizedExtra = updatePayload.extra as Record<string, unknown>
+      delete sanitizedExtra.auto_reset_credit_opt_in_version
       delete sanitizedExtra.auto_reset_credit_enabled
       delete sanitizedExtra.auto_reset_credit_5h_disabled
       delete sanitizedExtra.auto_reset_credit_7d_disabled

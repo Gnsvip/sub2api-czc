@@ -96,7 +96,7 @@ func TestAccountAdminBoundariesRejectMalformedOpenAIIgnoreDefaultServiceTierDown
 			if tt.setup != nil {
 				tt.setup(stub)
 			}
-			handler := NewAccountHandler(stub, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			handler := NewAccountHandlerWithGoogleServices(stub, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 			router := gin.New()
 			tt.mount(router, handler)
 			recorder := httptest.NewRecorder()
@@ -150,7 +150,7 @@ func TestApplyOAuthCredentialsRejectsOpenAIIgnoreDefaultServiceTierDowngradeBefo
 				Platform: service.PlatformOpenAI,
 				Type:     service.AccountTypeOAuth,
 			}
-			handler := NewAccountHandler(stub, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			handler := NewAccountHandlerWithGoogleServices(stub, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 			router := gin.New()
 			router.POST("/accounts/:id/apply-oauth-credentials", handler.ApplyOAuthCredentials)
 			recorder := httptest.NewRecorder()
@@ -197,7 +197,7 @@ func TestAccountCreateBoundaryAcceptsValidOpenAIIgnoreDefaultServiceTierDowngrad
 	t.Run("openai apikey valid boolean succeeds", func(t *testing.T) {
 		gin.SetMode(gin.TestMode)
 		stub := newStubAdminService()
-		handler := NewAccountHandler(stub, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		handler := NewAccountHandlerWithGoogleServices(stub, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 		router := gin.New()
 		router.POST("/accounts", handler.Create)
 		recorder := httptest.NewRecorder()
@@ -215,7 +215,7 @@ func TestAccountCreateBoundaryAcceptsValidOpenAIIgnoreDefaultServiceTierDowngrad
 
 	t.Run("non-openai platform is unaffected", func(t *testing.T) {
 		gin.SetMode(gin.TestMode)
-		handler := NewAccountHandler(newStubAdminService(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		handler := NewAccountHandlerWithGoogleServices(newStubAdminService(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 		router := gin.New()
 		router.POST("/accounts", handler.Create)
 		recorder := httptest.NewRecorder()

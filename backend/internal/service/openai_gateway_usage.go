@@ -381,7 +381,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 			return cost, err
 		}
 		standardCost, standardErr := s.calculateOpenAIRecordUsageCost(
-			ctx, result, apiKey, models, tokenRate, imageMultiplier, videoMultiplier,
+			withCapOpenAIFastTurnTierToStandard(ctx), result, apiKey, models, tokenRate, imageMultiplier, videoMultiplier,
 			baseRate, tokens, "", longContextBillingGate, modelLongContextExempt, pricingAt,
 		)
 		if standardErr != nil && !isUsagePricingUnavailableError(standardErr) {

@@ -144,7 +144,7 @@ func (h *OpenAIGatewayHandler) prepareResponsesVideoRead(
 	})
 	ctx := openaivideo.WithFile(c.Request.Context(), fileID, videoBytes)
 	ctx = openaivideo.WithClientModel(ctx, clientRequestedModel(c, reqModel))
-	if h.securityAuditCoordinator != nil || h.contentModerationService != nil {
+	if h.contentModerationService != nil {
 		ctx = openaivideo.WithFrameModerator(ctx, h.buildVideoFrameModerator(c, reqLog, apiKey, subject, reqModel))
 	}
 	c.Request = c.Request.WithContext(ctx)
@@ -182,7 +182,7 @@ func (h *OpenAIGatewayHandler) buildVideoFrameModerator(
 			if err != nil {
 				return err
 			}
-			decision := h.checkSecurityAuditStage(
+			decision := h.checkContentModerationStage(
 				c,
 				reqLog,
 				apiKey,
@@ -192,13 +192,13 @@ func (h *OpenAIGatewayHandler) buildVideoFrameModerator(
 				frameBody,
 				"subsequent_turn",
 			)
-			if decision != nil && !decision.AllowNextStage {
+			if decision != nil && !decision.Allowed {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				h.openAISecurityAuditError(c, decision)
+				h.openAIContentModerationError(c, decision)
 				service.MarkResponseCommitted(c)
-				return openaivideo.NewModerationError(securityAuditStatus(decision), securityAuditMessage(decision))
+				return openaivideo.NewModerationError(contentModerationStatus(decision), contentModerationDecisionMessage(decision))
 			}
 		}
 		return nil

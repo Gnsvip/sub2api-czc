@@ -755,7 +755,7 @@ func newVideoRouteHarness(t *testing.T, bridgeEnabled bool, groupPlatform string
 	t.Cleanup(openAIGateway.CloseOpenAIWSPool)
 
 	handlers := &handler.Handlers{
-		Gateway: handler.NewGatewayHandler(
+		Gateway: handler.NewGatewayHandlerWithGoogleServices(
 			genericGateway, openAIGateway, nil, nil, nil,
 			concurrencyService, billingCache, nil, apiKeyService, nil, nil, opt.moderationSvc, nil,
 			cfg, nil,
@@ -1259,10 +1259,6 @@ func (r *videoRouteModerationRepo) CleanupExpiredLogs(context.Context, time.Time
 
 func (r *videoRouteModerationRepo) UpdateLogEmailSent(context.Context, int64, bool) error {
 	return nil
-}
-
-func (r *videoRouteModerationRepo) ListModerationAccountsByIDs(context.Context, []int64) ([]service.ContentModerationExcludedAccount, error) {
-	return nil, nil
 }
 
 type videoRouteChannelRepo struct {

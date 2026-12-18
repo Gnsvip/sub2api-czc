@@ -60,7 +60,7 @@ func ResolveOpenAIAutoResetCreditConfig(account *Account) OpenAIAutoResetCreditC
 }
 
 func isOpenAIAutoResetCreditAccount(account *Account) bool {
-	return account != nil && account.IsOpenAIOAuth()
+	return account != nil && account.IsOpenAIOAuth() && !account.IsCredentialShadow()
 }
 
 // normalizeOpenAIAutoResetCreditExtra 校验管理请求中的配置并剥离服务运行态。

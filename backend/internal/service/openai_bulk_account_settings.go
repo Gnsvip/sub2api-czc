@@ -331,7 +331,7 @@ func validateBulkOpenAISettingsTargets(
 
 		if settings.ignoreDefaultServiceTierDowngrade {
 			if account.Platform != PlatformOpenAI || account.Type != AccountTypeAPIKey {
-				return 0, invalidBulkOpenAITarget(accountID, "ignoring default service_tier downgrade requires an OpenAI API-key account")
+				return invalidBulkOpenAITarget(accountID, "ignoring default service_tier downgrade requires an OpenAI API-key account")
 			}
 			if input.Extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey] == true {
 				credentials := account.Credentials
@@ -339,7 +339,7 @@ func validateBulkOpenAISettingsTargets(
 					credentials = input.Credentials
 				}
 				if err := validateOpenAITierEndpoint(credentials); err != nil {
-					return 0, invalidBulkOpenAITarget(accountID, err.Error())
+					return invalidBulkOpenAITarget(accountID, err.Error())
 				}
 			}
 		}

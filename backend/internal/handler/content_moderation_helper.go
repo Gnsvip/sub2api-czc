@@ -152,7 +152,7 @@ func buildContentModerationInputForStage(c *gin.Context, apiKey *service.APIKey,
 			input.RawRequest.Target = c.Request.URL.RequestURI()
 		}
 	}
-	if input.RawRequest.Stage != "http" {
+	if input.RawRequest.Stage != "http" && input.RawRequest.Stage != "video_frame" {
 		input.RawRequest.Transport = "websocket"
 	}
 	if resolvedPlatform, ok := service.ResolvedTargetPlatformFromContext(requestContext); ok {

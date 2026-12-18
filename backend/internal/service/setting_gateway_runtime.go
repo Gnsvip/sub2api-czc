@@ -529,7 +529,7 @@ func (s *SettingService) GetOpenAICodexClientVersion(ctx context.Context) string
 		}
 		if version == "" {
 			version = NormalizeCodexClientVersion(values[SettingKeyOpenAICodexClientVersionSynced])
-			if _, verified := verifiedCodexWireProfile(version); !verified {
+			if _, verified := verifiedCodexWireProfile(version); !verified || CompareVersions(version, fallback) < 0 {
 				version = ""
 			}
 		}

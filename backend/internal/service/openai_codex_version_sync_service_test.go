@@ -305,12 +305,13 @@ func TestGetOpenAICodexClientVersionPriority(t *testing.T) {
 		want     string
 	}{
 		{name: "面板覆写优先", override: "0.150.0", synced: "0.146.0", want: "0.150.0"},
-		{name: "覆写为空时用同步值", synced: "0.164.0", want: "0.164.0"},
+		{name: "覆写为空时用同步值", synced: codexCLIVersion, want: codexCLIVersion},
 		{name: "两者皆空时用内置常量", want: codexCLIVersion},
-		{name: "非法覆写回退同步值", override: "latest", synced: "0.164.0", want: "0.164.0"},
+		{name: "非法覆写回退同步值", override: "latest", synced: codexCLIVersion, want: codexCLIVersion},
 		{name: "unverified persisted version falls back", synced: "0.999.0", want: codexCLIVersion},
 		{name: "unverified patch falls back", synced: "0.164.1", want: codexCLIVersion},
 		{name: "非法同步值回退内置常量", synced: "not-a-version", want: codexCLIVersion},
+		{name: "同步值低于内置常量时用内置常量", synced: "0.146.0", want: codexCLIVersion},
 	}
 
 	for _, tt := range tests {
@@ -338,7 +339,7 @@ func TestGetOpenAICodexCanonicalUserAgentBuildsFromVersion(t *testing.T) {
 	}}, nil)
 
 	require.Equal(t,
-		"codex-tui/0.164.0"+codexCLIUserAgentSuffix+" (codex-tui; 0.164.0)",
+		"codex-tui/"+codexCLIVersion+codexCLIUserAgentSuffix+" (codex-tui; "+codexCLIVersion+")",
 		svc.GetOpenAICodexCanonicalUserAgent(context.Background()),
 	)
 }
@@ -355,7 +356,7 @@ func TestGetOpenAICodexCanonicalUserAgentRebuildsPanelUAVersion(t *testing.T) {
 		}}, nil)
 
 		require.Equal(t,
-			"codex_cli_rs/0.164.0 (Ubuntu 22.4.0; x86_64) xterm-256color",
+			"codex_cli_rs/"+codexCLIVersion+" (Ubuntu 22.4.0; x86_64) xterm-256color",
 			svc.GetOpenAICodexCanonicalUserAgent(context.Background()),
 		)
 	})
@@ -367,7 +368,7 @@ func TestGetOpenAICodexCanonicalUserAgentRebuildsPanelUAVersion(t *testing.T) {
 		}}, nil)
 
 		require.Equal(t,
-			"codex_cli_rs/0.164.0 (Mac OS X 15.1.0; arm64) iTerm.app",
+			"codex_cli_rs/"+codexCLIVersion+" (Mac OS X 15.1.0; arm64) iTerm.app",
 			svc.GetOpenAICodexCanonicalUserAgent(context.Background()),
 		)
 	})
@@ -379,7 +380,7 @@ func TestGetOpenAICodexCanonicalUserAgentRebuildsPanelUAVersion(t *testing.T) {
 		}}, nil)
 
 		require.Equal(t,
-			"codex-tui/0.164.0 (Ubuntu 22.4.0; x86_64) WindowsTerminal (codex-tui; 0.164.0)",
+			"codex-tui/"+codexCLIVersion+" (Ubuntu 22.4.0; x86_64) WindowsTerminal (codex-tui; "+codexCLIVersion+")",
 			svc.GetOpenAICodexCanonicalUserAgent(context.Background()),
 		)
 	})
@@ -493,8 +494,8 @@ func TestGetOpenAICodexCanonicalUserAgentOutboundIdentity(t *testing.T) {
 		name, manual, synced, want string
 	}{
 		{"manual", "0.154.0", "0.155.1", "0.154.0"},
-		{"synced", "", "0.164.0", "0.164.0"},
-		{"invalid_manual", "latest", "0.164.0", "0.164.0"},
+		{"synced", "", codexCLIVersion, codexCLIVersion},
+		{"invalid_manual", "latest", codexCLIVersion, codexCLIVersion},
 		{"unverified_synced", "", "0.999.0", codexCLIVersion},
 		{"default", "", "", codexCLIVersion},
 		{"invalid_versions", "latest", "invalid", codexCLIVersion},

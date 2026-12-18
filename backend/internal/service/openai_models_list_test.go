@@ -488,7 +488,7 @@ func TestPinnedOpenAIModelsListOAuthSupplementsImageModelsWhenAllowed(t *testing
 		require.Equal(t, []string{"gpt-image-2.6-flare", "gpt-6.3-astra"}, ids)
 	})
 
-	t.Run("mapped oauth account exposes image aliases and ignores text-target lookalikes", func(t *testing.T) {
+	t.Run("native OAuth ignores legacy account aliases and exposes actual image models", func(t *testing.T) {
 		group := &Group{
 			ID: 23, Platform: PlatformOpenAI, AllowImageGeneration: true,
 			CodexModelsManifestConfig: GroupCodexModelsManifestConfig{Enabled: true, AccountIDs: []int64{3}},
@@ -497,9 +497,10 @@ func TestPinnedOpenAIModelsListOAuthSupplementsImageModelsWhenAllowed(t *testing
 		require.NoError(t, err)
 		ids, _ := listIDsAndMap(resp.Body)
 		require.Contains(t, ids, "gpt-6.3-astra")
-		require.Contains(t, ids, "custom-img")
+		require.NotContains(t, ids, "custom-img")
 		require.NotContains(t, ids, "gpt-image-fake")
-		require.NotContains(t, ids, "gpt-image-1")
+		require.Contains(t, ids, "gpt-image-1")
+		require.Contains(t, ids, "gpt-image-2")
 	})
 
 	t.Run("api-key only pinned group keeps upstream list authoritative", func(t *testing.T) {

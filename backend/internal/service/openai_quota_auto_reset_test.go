@@ -691,7 +691,11 @@ func TestOpenAIQuotaAutoResetService_HonorsAttemptCreatedDuringQuery(t *testing.
 			},
 		}))
 	}
-	require.Error(t, svc.evaluateAccount(context.Background(), repo.account.ID))
+	require.NoError(t, svc.evaluateAccount(context.Background(), repo.account.ID))
+	current := repo.stateForTest()
+	require.NotNil(t, current)
+	require.Equal(t, OpenAIAutoResetStatusResetting, current.Status)
+	require.Equal(t, shortOpenAIAutoResetHash("original-card-already-consumed"), current.AttemptCreditHash)
 	require.Zero(t, quota.resetCalls.Load(), "a late query must not switch to the next card")
 	quota.onQuery = nil
 	ageAutoResetCheck(t, repo)
@@ -1188,6 +1192,7 @@ func TestOpenAIQuotaAutoResetService_CancelsRedeemWhenTriggerWindowDisabledMidFl
 
 		// 下一轮评估不得因指纹丢失而切到另一张卡 credit-1。
 		quota.onQuery = nil
+		ageAutoResetCheck(t, repo)
 		require.Error(t, service.evaluateAccount(context.Background(), 502))
 		require.Zero(t, quota.resetCalls.Load())
 	})
@@ -1214,6 +1219,7 @@ func TestOpenAIQuotaAutoResetService_CancelsRedeemWhenTriggerWindowDisabledMidFl
 		require.Equal(t, oldCreditHash, state.AttemptCreditHash)
 
 		quota.usage.autoResetCandidates = savedCandidates
+		ageAutoResetCheck(t, repo)
 		require.NoError(t, service.evaluateAccount(context.Background(), 502))
 		require.Equal(t, int32(1), quota.resetCalls.Load())
 		require.Equal(t, OpenAIAutoResetStatusSuccess, repo.stateForTest().Status)

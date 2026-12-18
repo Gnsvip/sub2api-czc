@@ -99,11 +99,16 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	ctx = s.withExcelBPSRoutingContext(ctx)
 	account = s.accountForExcelBPSRouting(ctx, account)
 
-	if err := validateRetiredOpenAIRequestModel(account, gjson.GetBytes(body, "model").String(), isOpenAIResponsesCompactPath(c), ""); err != nil {
+	// Video requests have a more specific rejection for Spark, before any upload.
+	requestModel := gjson.GetBytes(body, "model").String()
+	if openaivideo.File(ctx) != nil && openai.IsRetiredSparkModel(requestModel) {
+		return nil, s.rejectSparkVideoRead(c, requestModel)
+	}
+	if err := validateRetiredOpenAIRequestModel(account, requestModel, isOpenAIResponsesCompactPath(c), ""); err != nil {
 		writeOpenAIResponsesErrorJSON(c, http.StatusNotFound, gin.H{"error": gin.H{"type": "invalid_request_error", "code": "model_not_found", "message": err.Error()}})
 		return nil, err
 	}
-	if err := s.CheckOpenAIAstraModelPolicy(ctx, account, gjson.GetBytes(body, "model").String()); err != nil {
+	if err := s.CheckOpenAIAstraModelPolicy(ctx, account, requestModel); err != nil {
 		return nil, err
 	}
 	if openaivideo.File(ctx) != nil {

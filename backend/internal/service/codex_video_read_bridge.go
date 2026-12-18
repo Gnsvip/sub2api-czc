@@ -510,6 +510,18 @@ func resolveOpenAIVideoClientModel(ctx context.Context, forwardInputModel string
 	return forwardInputModel
 }
 
+func (s *OpenAIGatewayService) rejectSparkVideoRead(c *gin.Context, upstreamModel string) error {
+	msg := fmt.Sprintf("model %s does not support video_read", upstreamModel)
+	MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
+	return s.writeOpenAIVideoLocalError(
+		c,
+		http.StatusBadRequest,
+		"invalid_request_error",
+		msg,
+		openaivideo.NewTurnError(msg),
+	)
+}
+
 func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 	ctx context.Context,
 	c *gin.Context,
@@ -558,15 +570,7 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 	clientModel := resolveOpenAIVideoClientModel(ctx, forwardInputModel)
 	billingModel, upstreamModel := resolveOpenAIForwardMappedModels(account, forwardInputModel, false)
 	if openai.IsRetiredSparkModel(upstreamModel) {
-		msg := fmt.Sprintf("model %s does not support video_read", upstreamModel)
-		MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
-		return nil, s.writeOpenAIVideoLocalError(
-			c,
-			http.StatusBadRequest,
-			"invalid_request_error",
-			msg,
-			openaivideo.NewTurnError(msg),
-		)
+		return nil, s.rejectSparkVideoRead(c, upstreamModel)
 	}
 	SetOpsUpstreamModel(c, upstreamModel)
 

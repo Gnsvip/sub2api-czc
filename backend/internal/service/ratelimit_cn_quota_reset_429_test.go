@@ -27,7 +27,7 @@ func statedResetIn(d time.Duration) time.Time {
 // 而不是快照里更早的 5h 窗口重置点。
 func TestHandleUpstreamError_ZhipuQuota429CoolsUntilStatedReset(t *testing.T) {
 	repo := &rateLimitAccountRepoStub{}
-	service := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	service := NewRateLimitServiceWithGoogleServices(repo, nil, &config.Config{}, nil, nil)
 	account := newZhipuCodingPlanAccount(12, 100, time.Hour)
 	resetAt := statedResetIn(30 * time.Hour)
 
@@ -51,7 +51,7 @@ func TestHandleUpstreamError_ZhipuQuota429PlainTextAnd1308(t *testing.T) {
 	for name, body := range bodies {
 		t.Run(name, func(t *testing.T) {
 			repo := &rateLimitAccountRepoStub{}
-			service := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+			service := NewRateLimitServiceWithGoogleServices(repo, nil, &config.Config{}, nil, nil)
 			account := newZhipuCodingPlanAccount(100, 40, time.Hour)
 
 			runZhipu429(service, account, body)
@@ -74,7 +74,7 @@ func TestHandleUpstreamError_ZhipuQuota429InvalidStatedResetFallsBackToSnapshot(
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
 			repo := &rateLimitAccountRepoStub{}
-			service := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+			service := NewRateLimitServiceWithGoogleServices(repo, nil, &config.Config{}, nil, nil)
 			account := newZhipuCodingPlanAccount(100, 40, 2*time.Hour)
 
 			runZhipu429(service, account, body)
@@ -89,7 +89,7 @@ func TestHandleUpstreamError_ZhipuQuota429InvalidStatedResetFallsBackToSnapshot(
 // 非智谱账号（Kimi Coding Plan）即使文案相同也保持原有快照冷却。
 func TestHandleUpstreamError_NonZhipuIgnoresStatedReset(t *testing.T) {
 	repo := &rateLimitAccountRepoStub{}
-	service := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	service := NewRateLimitServiceWithGoogleServices(repo, nil, &config.Config{}, nil, nil)
 	account := &Account{
 		ID:          702,
 		Platform:    PlatformKimi,

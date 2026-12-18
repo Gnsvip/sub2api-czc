@@ -1408,6 +1408,54 @@ func TestGatewayVideoReadAccountOptInCompositeGuardAndStagedDeleteCleanup(t *tes
 	require.Contains(t, wUnknownDel.Body.String(), "Files API is not enabled")
 }
 
+func TestVideoFrameModerationRequiresValidVerdict(t *testing.T) {
+	cfg := service.ContentModerationConfig{Enabled: true, Mode: service.ContentModerationModePreBlock, AllGroups: true, BlockStatus: http.StatusForbidden}
+	raw, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	svc := service.NewContentModerationService(&videoRouteSettingRepo{values: map[string]string{
+		service.SettingKeyRiskControlEnabled:      "true",
+		service.SettingKeyContentModerationConfig: string(raw),
+	}}, &videoRouteModerationRepo{}, nil, nil, nil, nil, nil, nil)
+	t.Cleanup(svc.Stop)
+	scope := service.NewContentModerationScopeSnapshot(nil, "")
+	input := service.ContentModerationCheckInput{Model: "gpt-5.4", Scope: &scope}
+	const frame = "data:image/jpeg;base64,AAAA"
+	for _, tc := range []struct {
+		name, response string
+		status         int
+	}{
+		{"missing endpoint", "", 503},
+		{"empty verdict", `{"results":[{}]}`, 503},
+		{"null score", `{"results":[{"category_scores":{"sexual":null}}]}`, 503},
+		{"safe", `{"results":[{"flagged":false,"category_scores":{"sexual":0.1}}]}`, 200},
+		{"category threshold", `{"results":[{"category_scores":{"sexual":0.66}}]}`, 403},
+		{"flagged", `{"results":[{"flagged":true}]}`, 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var endpoint string
+			if tc.response != "" {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Header.Get("Authorization") != "Bearer test-reviewer" {
+						http.Error(w, "wrong credentials", 401)
+						return
+					}
+					_, _ = io.WriteString(w, tc.response)
+				}))
+				t.Cleanup(server.Close)
+				endpoint = server.URL
+			}
+			decision := svc.CheckVideoFrame(context.Background(), input, frame, endpoint, "test-reviewer")
+			if tc.status == http.StatusOK {
+				require.Nil(t, decision)
+				return
+			}
+			require.NotNil(t, decision)
+			require.False(t, decision.Allowed)
+			require.Equal(t, tc.status, decision.StatusCode)
+		})
+	}
+}
+
 func TestGatewayVideoReadModerationBlocksExtractedFramesBeforeSecondTurn(t *testing.T) {
 	var modImagesSeen int
 	var mu sync.Mutex

@@ -25,9 +25,7 @@ func (s *ContentModerationService) CheckVideoFrame(ctx context.Context, input Co
 	if !snap.riskControlEnabled || !cfg.Enabled || cfg.Mode != ContentModerationModePreBlock || input.Scope == nil || !input.Scope.InScope || !cfg.includesGroup(input.Scope.GroupID) || !cfg.includesModel(input.Model) {
 		return nil
 	}
-	if _, trusted := snap.allowlistedUsers[input.UserID]; trusted {
-		return nil
-	}
+	_, input.riskControlLogOnly = snap.allowlistedUsers[input.UserID]
 	u, err := url.Parse(strings.TrimSpace(endpoint))
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
 		(u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())) ||
@@ -60,8 +58,8 @@ func (s *ContentModerationService) CheckVideoFrame(ctx context.Context, input Co
 	}
 	var result struct {
 		Results []struct {
-			Flagged *bool              `json:"flagged"`
-			Scores  map[string]float64 `json:"category_scores"`
+			Flagged *bool               `json:"flagged"`
+			Scores  map[string]*float64 `json:"category_scores"`
 		} `json:"results"`
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 65537))
@@ -69,20 +67,55 @@ func (s *ContentModerationService) CheckVideoFrame(ctx context.Context, input Co
 		return unavailable
 	}
 	verdict := result.Results[0]
-	if verdict.Flagged == nil && len(verdict.Scores) == 0 {
-		return unavailable
+	// Match the category-specific thresholds from sub2api v0.2.30.
+	thresholds := map[string]float64{
+		"harassment":             0.98,
+		"harassment/threatening": 0.90,
+		"hate":                   0.65,
+		"hate/threatening":       0.65,
+		"illicit":                0.95,
+		"illicit/violent":        0.95,
+		"self-harm":              0.65,
+		"self-harm/intent":       0.85,
+		"self-harm/instructions": 0.65,
+		"sexual":                 0.65,
+		"sexual/minors":          0.65,
+		"violence":               0.95,
+		"violence/graphic":       0.95,
 	}
 	block := verdict.Flagged != nil && *verdict.Flagged
-	for _, score := range verdict.Scores {
-		if score < 0 || score > 1 {
+	scores := make(map[string]float64)
+	var category string
+	var highest float64
+	for name, score := range verdict.Scores {
+		threshold, known := thresholds[name]
+		if !known {
+			continue
+		}
+		if score == nil || *score < 0 || *score > 1 {
 			return unavailable
 		}
-		if score >= 0.9 {
+		scores[name] = *score
+		if *score >= threshold {
 			block = true
 		}
+		if category == "" || *score > highest || (*score == highest && name < category) {
+			category, highest = name, *score
+		}
+	}
+	if verdict.Flagged == nil && len(scores) == 0 {
+		return unavailable
 	}
 	if !block {
 		return nil
 	}
-	return &ContentModerationDecision{Blocked: true, Flagged: true, Action: ContentModerationActionBlock, StatusCode: cfg.BlockStatus, Message: cfg.BlockMessage, CategoryScores: verdict.Scores}
+	// Record the decision and a hash, never the image or its data URL.
+	hash := ContentModerationInput{Images: []string{frame}}.Hash()
+	log := s.buildLog(input, cfg, ContentModerationActionBlock, true, category, highest, scores, "", nil, nil, "")
+	log.ThresholdSnapshot = thresholds
+	s.persistContentModerationLog(ctx, cfg, log, hash, false, false)
+	if input.riskControlLogOnly {
+		return nil
+	}
+	return &ContentModerationDecision{Blocked: true, Flagged: true, Action: ContentModerationActionBlock, StatusCode: cfg.BlockStatus, Message: cfg.BlockMessage, CategoryScores: scores, HighestCategory: category, HighestScore: highest, InputHash: hash}
 }

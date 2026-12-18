@@ -71,7 +71,7 @@ func streamFailedTempUnschedRule(status int, keyword, scope string) map[string]a
 
 func newStreamFailedTempUnschedService() (*OpenAIGatewayService, *streamFailedTempUnschedRepo) {
 	repo := &streamFailedTempUnschedRepo{}
-	return &OpenAIGatewayService{rateLimitService: NewRateLimitService(repo, nil, &config.Config{}, nil, nil)}, repo
+	return &OpenAIGatewayService{rateLimitService: NewRateLimitServiceWithGoogleServices(repo, nil, &config.Config{}, nil, nil)}, repo
 }
 
 // Issue #8307: a relay reports an upstream 503 inside an HTTP 200 stream.

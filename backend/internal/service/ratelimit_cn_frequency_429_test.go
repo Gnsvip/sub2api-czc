@@ -104,7 +104,7 @@ func newKimiCodingPlanAccount(h5Used, weeklyUsed float64, resetIn time.Duration)
 // Kimi 引擎过载（#8371）：额度充裕时走秒级 429 兜底，而不是冷却到 5h 窗口结束。
 func TestHandleUpstreamError_KimiEngineOverloadedUsesShortCooldown(t *testing.T) {
 	repo := &rateLimitAccountRepoStub{}
-	service := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	service := NewRateLimitServiceWithGoogleServices(repo, nil, &config.Config{}, nil, nil)
 	account := newKimiCodingPlanAccount(20, 10, 3*time.Hour)
 
 	runZhipu429(service, account, kimiEngineOverloadedBody)
@@ -120,7 +120,7 @@ func TestHandleUpstreamError_KimiEngineOverloadedUsesShortCooldown(t *testing.T)
 // 护栏同样适用于 Kimi：快照显示窗口已接近耗尽时，过载文案也仍冷却到窗口重置点。
 func TestHandleUpstreamError_KimiEngineOverloadedWithExhaustedSnapshotKeepsWindowCooldown(t *testing.T) {
 	repo := &rateLimitAccountRepoStub{}
-	service := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	service := NewRateLimitServiceWithGoogleServices(repo, nil, &config.Config{}, nil, nil)
 	account := newKimiCodingPlanAccount(100, 40, 3*time.Hour)
 
 	runZhipu429(service, account, kimiEngineOverloadedBody)

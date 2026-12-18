@@ -560,6 +560,9 @@ func openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx context.Con
 			return "quota_auto_pause"
 		}
 	}
+	if requiredCapability == OpenAIEndpointCapabilityCodexVideoRead && isOpenAIVideoReadModelUnsupportedForAccount(ctx, nil, nil, account, requestedModel) {
+		return "video_read_spark_unsupported"
+	}
 	if requestedModel != "" && !openAISchedulingModelSupported(ctx, account, requestedModel, requireCompact) {
 		return "model_not_supported"
 	}
@@ -573,9 +576,6 @@ func openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx context.Con
 	if requiredCapability == OpenAIEndpointCapabilityCodexVideoRead {
 		if reason := openAIVideoReadAccountBridgeVetoReason(ctx, nil, nil, account); reason != "" {
 			return reason
-		}
-		if isOpenAIVideoReadModelUnsupportedForAccount(ctx, nil, nil, account, requestedModel) {
-			return "video_read_spark_unsupported"
 		}
 	}
 	if requireCompact && openAICompactSupportTier(account) == 0 {

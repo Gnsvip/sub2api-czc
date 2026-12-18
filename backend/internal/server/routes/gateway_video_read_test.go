@@ -1014,7 +1014,7 @@ func TestGatewayVideoReadCompositePoolNarrowsToOpenAIOAuth(t *testing.T) {
 			"api_key":  "sk-ant",
 			"base_url": "https://anthropic-fake.test",
 			"model_mapping": map[string]any{
-				"shared-multimodal": "claude-sonnet-4-5",
+				"gpt-5.4": "claude-sonnet-4-5",
 			},
 		},
 		GroupIDs: []int64{7100},
@@ -1022,9 +1022,8 @@ func TestGatewayVideoReadCompositePoolNarrowsToOpenAIOAuth(t *testing.T) {
 			{AccountID: 201, GroupID: 7100, Priority: 1},
 		},
 	}
-	openAIOAuthAccount := newOAuthVideoTestAccount(202, 2, map[string]any{
-		"shared-multimodal": "gpt-5.4",
-	})
+	// OAuth exposes native IDs only. The other platform also serves this ID by alias.
+	openAIOAuthAccount := newOAuthVideoTestAccount(202, 2, nil)
 
 	h := newVideoRouteHarness(t, true, service.PlatformComposite, []service.Account{anthropicAccount, openAIOAuthAccount})
 
@@ -1035,7 +1034,7 @@ func TestGatewayVideoReadCompositePoolNarrowsToOpenAIOAuth(t *testing.T) {
 
 	wResp := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{
-		"model": "shared-multimodal",
+		"model": "gpt-5.4",
 		"instructions": "Inspect the uploaded video.",
 		"tools": [{"type": "video_read", "execution": "server"}],
 		"input": [{
@@ -1052,7 +1051,7 @@ func TestGatewayVideoReadCompositePoolNarrowsToOpenAIOAuth(t *testing.T) {
 	h.router.ServeHTTP(wResp, req)
 
 	require.Equal(t, http.StatusOK, wResp.Code, "%s", wResp.Body.String())
-	require.Equal(t, "shared-multimodal", gjson.GetBytes(wResp.Body.Bytes(), "model").String())
+	require.Equal(t, "gpt-5.4", gjson.GetBytes(wResp.Body.Bytes(), "model").String())
 	require.Equal(t, "Video verified on account 202", gjson.GetBytes(wResp.Body.Bytes(), "output.1.content.0.text").String())
 	for _, call := range h.upstream.snapshot() {
 		require.Equal(t, int64(202), call.accountID)
@@ -1281,10 +1280,11 @@ func (r *videoRouteChannelRepo) GetGroupPlatforms(context.Context, []int64) (map
 }
 
 func TestGatewayVideoReadSparkSchedulingAndChannelAliasRestoration(t *testing.T) {
-	// High-priority account 501 maps gpt-5.4 -> gpt-5.3-codex-spark (unsupported for video_read);
-	// lower-priority account 502 maps gpt-5.4 -> gpt-5.4.
-	accSpark := newOAuthVideoTestAccount(501, 1, map[string]any{"gpt-5.4": "gpt-5.3-codex-spark", "gpt-5.3-codex-spark": "gpt-5.3-codex-spark"})
-	accVideo := newOAuthVideoTestAccount(502, 2, map[string]any{"gpt-5.4": "gpt-5.4"})
+	// OAuth ignores account model_mapping. Use an explicit opt-out to exercise
+	// pre-upload filtering, then test direct Spark refusal on the same file.
+	accDisabled := newOAuthVideoTestAccount(501, 1, nil)
+	accDisabled.Extra = map[string]any{"codex_video_read_bridge": false}
+	accVideo := newOAuthVideoTestAccount(502, 2, nil)
 
 	chRepo := &videoRouteChannelRepo{
 		channels: []service.Channel{{
@@ -1299,7 +1299,7 @@ func TestGatewayVideoReadSparkSchedulingAndChannelAliasRestoration(t *testing.T)
 		platforms: map[int64]string{7100: service.PlatformOpenAI},
 	}
 	chSvc := service.NewChannelService(chRepo, nil, nil, nil, nil)
-	h := newVideoRouteHarness(t, true, service.PlatformOpenAI, []service.Account{accSpark, accVideo}, videoRouteOptions{channelSvc: chSvc})
+	h := newVideoRouteHarness(t, true, service.PlatformOpenAI, []service.Account{accDisabled, accVideo}, videoRouteOptions{channelSvc: chSvc})
 
 	wUpload := httptest.NewRecorder()
 	h.router.ServeHTTP(wUpload, buildMultipartMP4Request(t, "/v1/files", "sk-video-alice", routeTestMP4Bytes()))
@@ -1323,7 +1323,7 @@ func TestGatewayVideoReadSparkSchedulingAndChannelAliasRestoration(t *testing.T)
 	require.Equal(t, "Video verified on account 502", gjson.GetBytes(wResp.Body.Bytes(), "output.1.content.0.text").String())
 	require.Equal(t, "video-public-alias", gjson.GetBytes(wResp.Body.Bytes(), "model").String())
 	for _, call := range h.upstream.snapshot() {
-		require.Equal(t, int64(502), call.accountID, "Spark-mapped account 501 must be excluded before upload")
+		require.Equal(t, int64(502), call.accountID, "Opted-out account 501 must be excluded before upload")
 	}
 
 	// Direct request for gpt-5.3-codex-spark (only supported by Spark account) must return 400.

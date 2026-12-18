@@ -187,7 +187,15 @@ func TestOpenAIStreamFailedTempUnschedRule_ExistingStatusHandlingUnchanged(t *te
 	)
 	t.Run("429_without_rule_rate_limits", func(t *testing.T) {
 		svc, repo := newStreamFailedTempUnschedService()
-		status, _ := svc.handleOpenAIStreamTerminalAccountSideEffects(nil, streamFailedTempUnschedAccount(PlatformOpenAI), []byte(payload429), "", nil, "gpt-5.4")
+		account := streamFailedTempUnschedAccount(PlatformOpenAI)
+		ResetOpenAI429Counter(account.ID)
+		t.Cleanup(func() { ResetOpenAI429Counter(account.ID) })
+		for i := 1; i < quota429CooldownThreshold; i++ {
+			status, _ := svc.handleOpenAIStreamTerminalAccountSideEffects(nil, account, []byte(payload429), "", nil, "gpt-5.4")
+			require.Equal(t, http.StatusTooManyRequests, status)
+			require.Zero(t, repo.rateLimitedCalls)
+		}
+		status, _ := svc.handleOpenAIStreamTerminalAccountSideEffects(nil, account, []byte(payload429), "", nil, "gpt-5.4")
 		require.Equal(t, http.StatusTooManyRequests, status)
 		require.Equal(t, 1, repo.rateLimitedCalls)
 		require.Zero(t, repo.tempCalls)

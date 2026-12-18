@@ -543,14 +543,11 @@ func TestForwardOpenAICodexVideoReadFullLoop(t *testing.T) {
 		Credentials: map[string]any{
 			"access_token":       "oauth-secret-token",
 			"chatgpt_account_id": "acct_codex_77",
-			"model_mapping": map[string]any{
-				"custom-video-pro": "gpt-5.4-high",
-			},
 		},
 	}
 
 	reqBody := []byte(`{
-		"model": "custom-video-pro",
+		"model": "gpt-5.4-high",
 		"instructions": "Describe the frames accurately.",
 		"tools": [{"type": "video_read", "execution": "server"}],
 		"input": [{
@@ -567,7 +564,8 @@ func TestForwardOpenAICodexVideoReadFullLoop(t *testing.T) {
 	c, _ := gin.CreateTestContext(rec)
 	req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(reqBody))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(openaivideo.WithFile(req.Context(), stagedFileID, videoBytes))
+	// Native OAuth sees the channel-mapped model; preserve the public alias separately.
+	req = req.WithContext(openaivideo.WithClientModel(openaivideo.WithFile(req.Context(), stagedFileID, videoBytes), "custom-video-pro"))
 	c.Request = req
 
 	result, err := svc.Forward(req.Context(), c, account, reqBody)
@@ -2267,10 +2265,9 @@ func TestCodexVideoReadBridgeRound5Regressions(t *testing.T) {
 		accUnconfigured.Priority = 1
 		accUnconfigured.GroupIDs = []int64{gid}
 
-		accSpark := *newOAuthVideoAccount(2, map[string]any{"codex_video_read_bridge": true})
-		accSpark.Priority = 2
-		accSpark.GroupIDs = []int64{gid}
-		accSpark.Credentials["model_mapping"] = map[string]any{"gpt-5.4": "gpt-5.3-codex-spark"}
+		accDisabled := *newOAuthVideoAccount(2, map[string]any{"codex_video_read_bridge": false})
+		accDisabled.Priority = 2
+		accDisabled.GroupIDs = []int64{gid}
 
 		accOptIn := *newOAuthVideoAccount(3, map[string]any{"codex_video_read_bridge": true})
 		accOptIn.Priority = 3
@@ -2280,14 +2277,14 @@ func TestCodexVideoReadBridgeRound5Regressions(t *testing.T) {
 		cfg.Gateway.CodexVideoReadBridgeEnabled = false
 		svc := &OpenAIGatewayService{
 			cfg:         cfg,
-			accountRepo: &videoBridgeTestAccountRepo{accounts: []Account{accUnconfigured, accSpark, accOptIn}},
+			accountRepo: &videoBridgeTestAccountRepo{accounts: []Account{accUnconfigured, accDisabled, accOptIn}},
 		}
 		selected, err := svc.selectAccountForModelWithExclusions(
 			context.Background(), &gid, PlatformOpenAI, "", "gpt-5.4", nil, false, 0, OpenAIEndpointCapabilityCodexVideoRead, false,
 		)
 		require.NoError(t, err)
 		require.NotNil(t, selected)
-		require.Equal(t, int64(3), selected.ID, "legacy selection entrypoint must skip both unconfigured and Spark-mapped accounts")
+		require.Equal(t, int64(3), selected.ID, "legacy selection entrypoint must skip both unconfigured and explicitly disabled accounts")
 	})
 
 	t.Run("round 6: time-pricing PricingAt reservation, retained outgoing buffer lease, coalesced opt-in cache, and zero-copy/leased SSE reader", func(t *testing.T) {

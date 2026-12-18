@@ -1361,16 +1361,13 @@ func normalizeOpenAIResponsesImageOnlyModel(reqBody map[string]any) bool {
 }
 
 func normalizeOpenAIModelForUpstream(account *Account, model string) string {
-	if base := openai.CanonicalGPT62Or63Model(model); base != "" {
-		return base
+	if openai.IsGPT62Or63Model(model) {
+		return NormalizeOpenAICompatRequestedModel(model)
 	}
 	if openai.IsGPT61SolModelSpelling(model) {
 		return "gpt-6.1-sol"
 	}
 	if account == nil || account.UsesOpenAICodexProtocol() {
-		if openai.GPT63ModelID(model) != "" {
-			return NormalizeOpenAICompatRequestedModel(model)
-		}
 		return normalizeCodexModel(model)
 	}
 	model = strings.TrimSpace(model)

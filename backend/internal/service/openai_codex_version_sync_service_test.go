@@ -339,7 +339,7 @@ func TestGetOpenAICodexCanonicalUserAgentBuildsFromVersion(t *testing.T) {
 	}}, nil)
 
 	require.Equal(t,
-		"codex-tui/0.164.0"+codexCLIUserAgentSuffix+" (codex-tui; 0.164.0)",
+		"codex-tui/"+codexCLIVersion+codexCLIUserAgentSuffix+" (codex-tui; "+codexCLIVersion+")",
 		svc.GetOpenAICodexCanonicalUserAgent(context.Background()),
 	)
 }
@@ -356,7 +356,7 @@ func TestGetOpenAICodexCanonicalUserAgentRebuildsPanelUAVersion(t *testing.T) {
 		}}, nil)
 
 		require.Equal(t,
-			"codex_cli_rs/0.164.0 (Ubuntu 22.4.0; x86_64) xterm-256color",
+			"codex_cli_rs/"+codexCLIVersion+" (Ubuntu 22.4.0; x86_64) xterm-256color",
 			svc.GetOpenAICodexCanonicalUserAgent(context.Background()),
 		)
 	})
@@ -368,7 +368,7 @@ func TestGetOpenAICodexCanonicalUserAgentRebuildsPanelUAVersion(t *testing.T) {
 		}}, nil)
 
 		require.Equal(t,
-			"codex_cli_rs/0.164.0 (Mac OS X 15.1.0; arm64) iTerm.app",
+			"codex_cli_rs/"+codexCLIVersion+" (Mac OS X 15.1.0; arm64) iTerm.app",
 			svc.GetOpenAICodexCanonicalUserAgent(context.Background()),
 		)
 	})
@@ -380,7 +380,7 @@ func TestGetOpenAICodexCanonicalUserAgentRebuildsPanelUAVersion(t *testing.T) {
 		}}, nil)
 
 		require.Equal(t,
-			"codex-tui/0.164.0 (Ubuntu 22.4.0; x86_64) WindowsTerminal (codex-tui; 0.164.0)",
+			"codex-tui/"+codexCLIVersion+" (Ubuntu 22.4.0; x86_64) WindowsTerminal (codex-tui; "+codexCLIVersion+")",
 			svc.GetOpenAICodexCanonicalUserAgent(context.Background()),
 		)
 	})

@@ -140,6 +140,7 @@
           :probe-running="astraProbeRunning"
           :probe-interval-minutes="route.probe_interval_minutes || Number(account.extra?.openai_astra_probe_interval_minutes) || 5"
           :last-sample-at="route.last_sample_at"
+          :degraded-cooldown-until="route.degraded_cooldown_until"
           @toggle-probe="toggleAstraProbe"
           @run-probe="runAstraProbe"
           @set-interval="setAstraProbeInterval"
@@ -260,6 +261,7 @@
           :probe-running="astraProbeRunning"
           :probe-interval-minutes="route.probe_interval_minutes || Number(account.extra?.openai_astra_probe_interval_minutes) || 5"
           :last-sample-at="route.last_sample_at"
+          :degraded-cooldown-until="route.degraded_cooldown_until"
           @toggle-probe="toggleAstraProbe"
           @run-probe="runAstraProbe"
           @set-interval="setAstraProbeInterval"
@@ -1002,13 +1004,14 @@ const codexTiboRoutes = computed(() => {
       verdict: route.verdict,
       recent_samples: route.recent_samples,
       last_sample_at: route.last_sample_at,
+      degraded_cooldown_until: route.degraded_cooldown_until,
       probe_interval_minutes: route.probe_interval_minutes,
       probing: route.probing
     }))
   )
   // Keep the switch available before the first sample and while probing is off.
   if (props.account.platform === 'openai' && ['oauth', 'setup-token', 'apikey'].includes(props.account.type) && !routes.some(route => route.model === 'gpt-6-astra')) {
-    routes.unshift({ model: 'gpt-6-astra', route: 'http', verdict: 'unknown', recent_samples: [], last_sample_at: undefined, probe_interval_minutes: undefined, probing: false })
+    routes.unshift({ model: 'gpt-6-astra', route: 'http', verdict: 'unknown', recent_samples: [], last_sample_at: undefined, degraded_cooldown_until: undefined, probe_interval_minutes: undefined, probing: false })
   }
   return routes
 })

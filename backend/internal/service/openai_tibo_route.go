@@ -22,6 +22,8 @@ const (
 	openAITiboHTTPOKReason     = "tibo_http_ok"
 	openAITiboRouteOrderReason = "tibo_route_order"
 	openAITiboProbeTimeout     = 25 * time.Second
+	openAITiboCooldownMin      = 8 * time.Hour
+	openAITiboCooldownMax      = 12 * time.Hour
 	// A cold account (no sample yet) waits at most this long for its first probe.
 	openAITiboProbeWait = 8 * time.Second
 	// Admin sparkline: last N Tibo probe outcomes, oldest first.
@@ -154,6 +156,9 @@ type openAITiboRouteState struct {
 	// stranded days in the future.
 	nextProbeAt time.Time
 	interval    time.Duration
+	// A confirmed degradation suspends automatic probes without changing
+	// the admin's switch, normal interval, or the account's availability.
+	degradedCooldownUntil time.Time
 	// holdUntil defers probes while the account is rate-limited, overloaded
 	// or temporarily unschedulable; parked stops them while it is paused,
 	// disabled or expired (no known end time).
@@ -295,13 +300,31 @@ func (r *openAITiboRouteState) forceDegraded(now time.Time) bool {
 	r.lastSampleAt = now
 	r.lastSample = openAITiboProbeSample{verdict: openAITiboDegraded}
 	r.rememberSample(r.lastSample, now)
+	// Further mismatches in live traffic must not postpone a due recheck.
+	if changed || r.degradedCooldownUntil.IsZero() {
+		r.startDegradedCooldown(now)
+	}
 	return changed
 }
 
-// effective is the verdict requests use: unknown when there is none yet or
-// no definitive sample has agreed within max_stale.
+func openAITiboDegradedCooldown(draw func(int64) int64) time.Duration {
+	span := int64((openAITiboCooldownMax - openAITiboCooldownMin) / time.Second)
+	return openAITiboCooldownMin + time.Duration(draw(span+1))*time.Second
+}
+
+func (r *openAITiboRouteState) startDegradedCooldown(now time.Time) {
+	r.degradedCooldownUntil = now.Add(openAITiboDegradedCooldown(rand.Int64N))
+	r.nextProbeAt = r.degradedCooldownUntil
+}
+
+// An intentional pause is not a missing observation. Allow the usual
+// max_stale window for the recheck and any recovery votes after it.
 func (r *openAITiboRouteState) effective(now time.Time, cfg openAITiboSettings) openAITiboVerdict {
-	if !r.verdict.definitive() || now.Sub(r.checkedAt) > cfg.maxStale {
+	since := r.checkedAt
+	if r.verdict == openAITiboDegraded && r.degradedCooldownUntil.After(since) {
+		since = r.degradedCooldownUntil
+	}
+	if !r.verdict.definitive() || now.Sub(since) > cfg.maxStale {
 		return openAITiboUnknown
 	}
 	return r.verdict
@@ -389,6 +412,19 @@ func (r *openAITiboRouteState) scheduleNext(_ openAITiboRoute, now time.Time, cf
 	} else {
 		r.clientErrorStreak = 0
 	}
+	switch {
+	case r.verdict == openAITiboHealthy:
+		r.degradedCooldownUntil = time.Time{}
+	case now.Before(r.degradedCooldownUntil):
+		// A manual probe can confirm recovery, but an inconclusive sample
+		// must neither end nor restart an existing cooldown.
+		r.nextProbeAt = r.degradedCooldownUntil
+		r.applyProbeRetryAfter(now)
+		return
+	case r.verdict == openAITiboDegraded && r.lastSample.verdict == openAITiboDegraded && len(r.pending) == 0:
+		r.startDegradedCooldown(now)
+		return
+	}
 	if r.dwellDeferred && r.lastSample.verdict.definitive() {
 		at := r.flippedAt.Add(cfg.minDegradedDwell)
 		if !at.After(now) {
@@ -417,6 +453,10 @@ func (r *openAITiboRouteState) scheduleNext(_ openAITiboRoute, now time.Time, cf
 		}
 	}
 	r.nextProbeAt = now.Add(delay)
+	r.applyProbeRetryAfter(now)
+}
+
+func (r *openAITiboRouteState) applyProbeRetryAfter(now time.Time) {
 	if at := r.lastSample.retryAt; at != nil && at.After(r.nextProbeAt) {
 		retry := *at
 		if limit := now.Add(openAITiboProbeRetryAfterCap); retry.After(limit) {

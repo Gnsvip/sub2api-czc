@@ -7,10 +7,10 @@
       data-testid="astra-probe-toggle"
       :aria-checked="probeEnabled"
       :aria-label="t('admin.accounts.openai.astraProbeToggle')"
-      :title="t('admin.accounts.openai.astraProbeToggleDesc')"
+      :title="cooldownTitle || t('admin.accounts.openai.astraProbeToggleDesc')"
       :disabled="probeSaving"
       class="relative inline-flex h-3.5 w-6 shrink-0 items-center rounded-full transition-colors disabled:cursor-wait disabled:opacity-50"
-      :class="probeEnabled ? 'bg-emerald-500' : 'bg-gray-300 dark:bg-gray-600'"
+      :class="cooldownUntil ? 'bg-amber-500' : probeEnabled ? 'bg-emerald-500' : 'bg-gray-300 dark:bg-gray-600'"
       @click.stop="emit('toggle-probe')"
     >
       <span class="inline-block h-2.5 w-2.5 rounded-full bg-white transition-transform" :class="probeEnabled ? 'translate-x-3' : 'translate-x-0.5'" />
@@ -32,7 +32,14 @@
         :title="slotTitle(slot)"
       />
     </span>
-    <time v-if="latestSampleAt" :datetime="latestSampleAt" :title="formatDateTime(latestSampleAt)" class="text-gray-400" data-testid="astra-probe-time">{{ formatDateTime(latestSampleAt, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) }}</time>
+    <time
+      v-if="cooldownUntil"
+      :datetime="cooldownUntil"
+      :title="cooldownTitle"
+      class="whitespace-nowrap font-medium text-amber-700 dark:text-amber-400"
+      data-testid="astra-probe-cooldown"
+    >{{ t('admin.accounts.openai.astraProbeCooldown', { time: formatDateTime(cooldownUntil, { hour: '2-digit', minute: '2-digit', hour12: false }) }) }}</time>
+    <time v-else-if="latestSampleAt" :datetime="latestSampleAt" :title="formatDateTime(latestSampleAt)" class="text-gray-400" data-testid="astra-probe-time">{{ formatDateTime(latestSampleAt, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) }}</time>
     <span v-if="probeEnabled === false" class="text-gray-400" data-testid="astra-probe-disabled">{{ t('admin.accounts.openai.astraProbeDisabled') }}</span>
     <template v-if="probeEnabled !== undefined">
       <button type="button" data-testid="astra-probe-interval" class="text-blue-600 disabled:opacity-50" :disabled="probeSaving || probeRunning" :title="t('admin.accounts.openai.astraProbeInterval')" @click.stop="editingInterval = !editingInterval">{{ t('admin.accounts.openai.astraProbeMinutes', { minutes: probeIntervalMinutes }) }}</button>
@@ -66,6 +73,7 @@ const props = withDefaults(defineProps<{
   probeRunning?: boolean
   probeIntervalMinutes?: number
   lastSampleAt?: string
+  degradedCooldownUntil?: string
 }>(), {
   samples: () => [],
   compact: true,
@@ -90,6 +98,22 @@ const latestSampleAt = computed(() => {
 })
 
 const { t } = useI18n()
+const cooldownUntil = ref<string>()
+watch(() => [props.degradedCooldownUntil, props.probeEnabled] as const, ([until, enabled], _, onCleanup) => {
+  const remaining = until ? Date.parse(until) - Date.now() : 0
+  cooldownUntil.value = enabled && remaining > 0 ? until : undefined
+  if (!cooldownUntil.value) return
+  const timer = window.setTimeout(() => { cooldownUntil.value = undefined }, remaining)
+  onCleanup(() => window.clearTimeout(timer))
+}, { immediate: true })
+const cooldownTitle = computed(() => {
+  if (!cooldownUntil.value) return ''
+  const hint = t('admin.accounts.openai.astraProbeCooldownHint', { time: formatDateTime(cooldownUntil.value) })
+  return latestSampleAt.value
+    ? hint + '\n' + t('admin.accounts.openai.codexTiboRouteCheckedAt', { time: formatDateTime(latestSampleAt.value) })
+    : hint
+})
+
 const sampleLimit = 24
 
 const shortName = computed(() => {

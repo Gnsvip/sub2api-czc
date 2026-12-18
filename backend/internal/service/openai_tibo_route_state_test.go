@@ -111,8 +111,14 @@ func TestTiboForceDegraded(t *testing.T) {
 	require.Equal(t, openAITiboDegraded, r.verdict)
 	require.Equal(t, now, r.flippedAt)
 	require.Empty(t, r.pending)
+	until := r.degradedCooldownUntil
+	require.GreaterOrEqual(t, until.Sub(now), 8*time.Hour)
+	require.LessOrEqual(t, until.Sub(now), 12*time.Hour)
 	require.False(t, r.forceDegraded(now.Add(time.Second)), "already degraded")
 	require.Equal(t, now, r.flippedAt)
+	require.Equal(t, until, r.nextDue())
+	r.forceDegraded(until)
+	require.True(t, r.due(until), "business traffic cannot starve a due probe")
 }
 
 func TestTiboScheduleCadenceBackoffAndRetryAfter(t *testing.T) {
@@ -126,10 +132,13 @@ func TestTiboScheduleCadenceBackoffAndRetryAfter(t *testing.T) {
 	r.observe(tiboSample(openAITiboDegraded), now, cfg)
 	r.scheduleNext(openAITiboRouteHTTP, now, cfg)
 	require.Equal(t, now.Add(cfg.confirmSpacing), r.nextProbeAt, "confirmation probes are spaced")
+	require.True(t, r.degradedCooldownUntil.IsZero())
 	r.observe(tiboSample(openAITiboDegraded), now, cfg)
 	r.scheduleNext(openAITiboRouteHTTP, now, cfg)
-	require.Equal(t, now.Add(cfg.interval), r.nextProbeAt, "degraded uses the same cadence")
+	require.GreaterOrEqual(t, r.nextProbeAt.Sub(now), 8*time.Hour)
+	require.LessOrEqual(t, r.nextProbeAt.Sub(now), 12*time.Hour)
 
+	now = r.nextProbeAt
 	r.observe(openAITiboProbeSample{verdict: openAITiboUnknown}, now, cfg)
 	r.scheduleNext(openAITiboRouteHTTP, now, cfg)
 	require.Equal(t, now.Add(cfg.interval), r.nextProbeAt, "unknown uses the same cadence")
@@ -137,6 +146,99 @@ func TestTiboScheduleCadenceBackoffAndRetryAfter(t *testing.T) {
 	r.observe(openAITiboProbeSample{verdict: openAITiboUnknown, status: 429, retryAt: &retryAt}, now, cfg)
 	r.scheduleNext(openAITiboRouteHTTP, now, cfg)
 	require.Equal(t, retryAt, r.nextProbeAt, "Retry-After wins when later")
+}
+
+func TestTiboDegradedCooldownRechecksAndRecovers(t *testing.T) {
+	cfg := tiboTestSettings()
+	cfg.interval = 24 * time.Hour
+	var r openAITiboRouteState
+	step := func(at time.Time, verdict openAITiboVerdict) {
+		r.observe(tiboSample(verdict), at, cfg)
+		r.scheduleNext(openAITiboRouteHTTP, at, cfg)
+	}
+	now := time.Now()
+	for range 3 {
+		step(now, openAITiboDegraded)
+		until := r.degradedCooldownUntil
+		require.GreaterOrEqual(t, until.Sub(now), 8*time.Hour)
+		require.LessOrEqual(t, until.Sub(now), 12*time.Hour)
+		require.Equal(t, until, r.nextDue())
+		require.False(t, r.due(until.Add(-time.Nanosecond)))
+		require.True(t, r.due(until))
+		require.Equal(t, openAITiboDegraded, r.effective(until, cfg))
+		require.Equal(t, openAITiboUnknown, r.effective(until.Add(cfg.maxStale+time.Second), cfg))
+		r.applyHold(openAITiboHold{until: until.Add(time.Hour)})
+		require.False(t, r.due(until))
+		require.Equal(t, until.Add(time.Hour), r.nextDue())
+		r.applyHold(openAITiboHold{})
+		require.Equal(t, until, r.nextDue())
+		now = until
+	}
+	step(now, openAITiboHealthy)
+	require.Equal(t, now.Add(cfg.confirmSpacing), r.nextDue())
+	step(r.nextDue(), openAITiboDegraded)
+	require.Equal(t, now.Add(2*cfg.confirmSpacing), r.nextDue(), "finish the recovery vote before cooling again")
+	step(r.nextDue(), openAITiboHealthy)
+	require.Equal(t, openAITiboHealthy, r.verdict)
+	require.True(t, r.degradedCooldownUntil.IsZero())
+	require.Equal(t, r.lastSampleAt.Add(cfg.interval), r.nextDue())
+}
+
+func TestTiboDegradedCooldownPersistsAndGuardsAutomaticProbes(t *testing.T) {
+	ctx := context.Background()
+	tc := newTiboRouteCase(t, false, false)
+	state := tc.svc.openAITiboAccountState(tc.account.ID)
+	cfg := tiboTestSettings()
+	start := time.Now().UTC().Add(-6 * time.Hour)
+	r := &state.http
+	r.observe(tiboSample(openAITiboDegraded), start, cfg)
+	r.scheduleNext(openAITiboRouteHTTP, start, cfg)
+	until := r.nextDue()
+	require.NoError(t, tc.svc.persistOpenAITiboVerdict(tc.account.ID, openAITiboRouteHTTP, openAITiboVerdictRecordFor(r), r.recent))
+	repo := mustTestValue[*tiboAccountRepo](t, tc.svc.accountRepo)
+	repo.setAccount(func(a *Account) { a.Extra[OpenAIAstraProbeIntervalExtraKey] = 1 })
+	account, err := repo.GetByID(ctx, tc.account.ID)
+	require.NoError(t, err)
+	raw := account.Extra[OpenAIAstraPolicyExtraKey]
+	login := CodexLoginAstraResult{Verdict: "healthy", SampledAt: start.Add(time.Hour)}
+	require.Equal(t, until.Format(time.RFC3339Nano), login.History(raw)["degraded_cooldown_until"])
+
+	warm := newTiboRouteCase(t, false, false, cookieWSHTTPResponse("True"), cookieWSHTTPResponse("True"))
+	warm.svc.accountRepo = repo
+	statuses := warm.svc.openAITiboRouteStatuses(account, time.Now())
+	require.Len(t, statuses, 1)
+	require.Equal(t, "degraded", statuses[0].Verdict)
+	require.Equal(t, &until, statuses[0].DegradedCooldownUntil)
+	require.Equal(t, &until, statuses[0].NextProbeAt)
+	require.Nil(t, warm.svc.loadOpenAITiboAccountState(account.ID))
+	warm.svc.probeOpenAITiboRoutes(ctx)
+	require.Equal(t, openAITiboDegraded, warm.svc.openAITiboRequestVerdicts(ctx, account))
+	warm.svc.openaiTiboProbeWG.Wait()
+	resumed := warm.svc.loadOpenAITiboAccountState(account.ID)
+	require.Equal(t, until, resumed.http.nextDue())
+	require.Empty(t, warm.upstream.requests)
+	require.Empty(t, resumed.http.probes)
+	require.Equal(t, 2, warm.svc.openAITiboSchedulerTier(account, openAICodexTicketDefaultModel, time.Now()))
+
+	// A request snapshot from before persistence must not bypass the DB guard.
+	stale := newTiboRouteCase(t, false, false)
+	stale.svc.accountRepo = repo
+	require.Equal(t, openAITiboDegraded, stale.svc.openAITiboRequestVerdicts(ctx, stale.account))
+	stale.svc.openaiTiboProbeWG.Wait()
+	require.Empty(t, stale.upstream.requests)
+	require.Empty(t, stale.svc.loadOpenAITiboAccountState(account.ID).http.probes)
+
+	require.NoError(t, warm.svc.RunOpenAIAstraProbe(ctx, account.ID))
+	require.Equal(t, until, resumed.http.nextDue(), "one manual healthy vote cannot end the pause")
+	require.NoError(t, warm.svc.RunOpenAIAstraProbe(ctx, account.ID))
+	warm.svc.openaiTiboProbeWG.Wait()
+	require.Len(t, warm.upstream.requests, 2)
+	require.Equal(t, openAITiboHealthy, resumed.http.verdict)
+	require.True(t, resumed.http.degradedCooldownUntil.IsZero())
+	require.Equal(t, resumed.http.lastSampleAt.Add(time.Minute), resumed.http.nextDue())
+	stored, err := repo.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	require.Nil(t, openAITiboExtraField(stored.Extra[OpenAIAstraPolicyExtraKey], "degraded_cooldown_until"))
 }
 
 func TestTiboCadenceSpreadBounds(t *testing.T) {
@@ -367,6 +469,14 @@ func TestTiboStartupLoadSeedsFromFullRows(t *testing.T) {
 	tc.svc.probeOpenAITiboRoutes(context.Background())
 	tc.svc.openaiTiboProbeWG.Wait()
 	require.Equal(t, openAITiboDegraded, tc.svc.openAITiboEffective(tc.account.ID, openAITiboRouteHTTP, time.Now()))
+	state := tc.svc.loadOpenAITiboAccountState(tc.account.ID)
+	require.GreaterOrEqual(t, state.http.nextDue().Sub(state.http.checkedAt), 8*time.Hour)
+	require.LessOrEqual(t, state.http.nextDue().Sub(state.http.checkedAt), 12*time.Hour)
+	stored, err := repo.GetByID(context.Background(), tc.account.ID)
+	require.NoError(t, err)
+	again := &openAITiboAccountState{accountID: tc.account.ID}
+	tc.svc.seedOpenAITiboStateLocked(again, stored.Extra, time.Now(), tiboTestSettings())
+	require.Equal(t, state.http.nextDue(), again.http.nextDue(), "legacy records keep the same recheck across restarts")
 	require.Empty(t, tc.upstream.requests, "seeded next probe stays in the future")
 }
 

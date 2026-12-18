@@ -62,19 +62,11 @@ func (r *accountRepository) persistTiboProbeResult(ctx context.Context, id int64
 	if err := json.Unmarshal(raw, &extra); err != nil {
 		return err
 	}
-	var previous struct {
-		StartedAt time.Time `json:"started_at"`
+	newer, err := newerTiboGroupSample(extra, sample)
+	if err != nil {
+		return err
 	}
-	if marker, ok := extra[tiboAutoGroupSampleKey]; ok {
-		encoded, err := json.Marshal(marker)
-		if err != nil {
-			return err
-		}
-		if err := json.Unmarshal(encoded, &previous); err != nil {
-			return err
-		}
-	}
-	if !previous.StartedAt.IsZero() && !sample.StartedAt.After(previous.StartedAt) {
+	if !newer {
 		if err := tx.Rollback(); err != nil {
 			return err
 		}
@@ -101,10 +93,7 @@ func (r *accountRepository) persistTiboProbeResult(ctx context.Context, id int64
 	}
 	// Business skips consume this probe too. Restoring a group or manually
 	// enrolling an account must not make a historical retry move it later.
-	write[tiboAutoGroupSampleKey] = map[string]any{
-		"started_at":   sample.StartedAt.UTC().Format(time.RFC3339Nano),
-		"completed_at": sample.CompletedAt.UTC().Format(time.RFC3339Nano), "verdict": sample.Verdict,
-	}
+	write[tiboAutoGroupSampleKey] = tiboGroupSampleMarker(sample)
 	if err := r.UpdateExtra(dbent.NewTxContext(ctx, tx), id, write); err != nil {
 		return err
 	}
@@ -125,7 +114,31 @@ func (r *accountRepository) persistTiboProbeResult(ctx context.Context, id int64
 	return r.syncSchedulerAccountSnapshot(ctx, id)
 }
 
-func moveTiboAccountGroup(ctx context.Context, client *dbent.Client, id int64, sample service.TiboAutoGroupSample, extra map[string]any) (groups []int64, changed bool, reason string, err error) {
+// Order periodic probes and reauthorization probes by start time under the account lock.
+func newerTiboGroupSample(extra map[string]any, sample service.TiboAutoGroupSample) (bool, error) {
+	var previous struct {
+		StartedAt time.Time `json:"started_at"`
+	}
+	if marker, ok := extra[tiboAutoGroupSampleKey]; ok {
+		encoded, err := json.Marshal(marker)
+		if err != nil {
+			return false, err
+		}
+		if err := json.Unmarshal(encoded, &previous); err != nil {
+			return false, err
+		}
+	}
+	return previous.StartedAt.IsZero() || sample.StartedAt.After(previous.StartedAt), nil
+}
+
+func tiboGroupSampleMarker(sample service.TiboAutoGroupSample) map[string]any {
+	return map[string]any{
+		"started_at":   sample.StartedAt.UTC().Format(time.RFC3339Nano),
+		"completed_at": sample.CompletedAt.UTC().Format(time.RFC3339Nano), "verdict": sample.Verdict,
+	}
+}
+
+func moveTiboAccountGroup(ctx context.Context, client sqlExecutor, id int64, sample service.TiboAutoGroupSample, extra map[string]any) (groups []int64, changed bool, reason string, err error) {
 	// Read the current configuration under the same transaction as the move.
 	// A concurrent disable waits for this transaction, so no move can commit
 	// after that settings save returns. Missing configuration defaults to off.

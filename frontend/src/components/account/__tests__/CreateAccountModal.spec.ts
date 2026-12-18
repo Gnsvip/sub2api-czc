@@ -264,11 +264,11 @@ describe('Codex automatic authorization and remembered settings', () => {
   it.each([
     ['succeeded', '已授权'],
     ['succeeded_personal_workspace_only', '已授权 · 仅个人工作区'],
-    ['succeeded_astra_degraded', '已授权 · 降智，未恢复调度'],
+    ['succeeded_astra_degraded', '已授权 · 降智'],
     ['succeeded_astra_unknown', '已授权 · 检测未完成，未恢复调度'],
     ['succeeded_free_plan', '已授权 · Free 套餐'],
     ['succeeded_personal_workspace_only_free_plan', '已授权 · Free 套餐'],
-    ['succeeded_personal_workspace_only_astra_degraded', '已授权 · 仅个人工作区 · 降智，未恢复调度'],
+    ['succeeded_personal_workspace_only_astra_degraded', '已授权 · 仅个人工作区 · 降智'],
     ['succeeded_personal_workspace_astra_unknown', '已授权 · 个人工作区 · 检测未完成，未恢复调度'],
   ])('shows the authorization and scheduling outcome for %s', (stage, label) => {
     expect(codexLoginTaskLabel({ id: 9, account_id: 42, status: 'succeeded', stage })).toBe(label)

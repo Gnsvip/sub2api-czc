@@ -349,16 +349,20 @@ func (r *openAIExcelOAuthRepository) FinishCodexLogin(ctx context.Context, id in
 		}
 		if history := astra.History(extra[service.OpenAIAstraPolicyExtraKey]); history != nil {
 			probeExtra[service.OpenAIAstraPolicyExtraKey] = history
+			if !astra.Healthy() && (recoverState || status == service.StatusActive) {
+				if err := applyDegradedLoginGroup(ctx, tx, accountID, astra, extra, probeExtra); err != nil {
+					return false, err
+				}
+			}
 		}
 	}
 	probeJSON, err := json.Marshal(probeExtra)
 	if err != nil {
 		return false, err
 	}
-	// Do not expose the new token to routing until its fresh Astra result is
-	// known. Failed/unknown probes keep valid credentials but pause scheduling;
-	// healthy probes never undo an administrator's existing pause. Free plans
-	// stay paused on both initial authorization and recovery.
+	// Only an auth-owned pause may be lifted. Free plans and inconclusive
+	// probes keep the credentials but cannot resume scheduling.
+	definitive := astra.Definitive()
 	_, err = tx.ExecContext(ctx, `UPDATE accounts SET credentials=credentials||$2::jsonb,
  status=CASE WHEN $3 THEN 'active' ELSE status END,
  error_message=CASE WHEN $3 THEN NULL ELSE error_message END,
@@ -370,7 +374,7 @@ func (r *openAIExcelOAuthRepository) FinishCodexLogin(ctx context.Context, id in
 	 WHEN jsonb_typeof(extra->'openai_codex_reauthorization_count')='number'
 	 AND (extra->>'openai_codex_reauthorization_count') ~ '^[0-9]{1,15}$'
 	 THEN (extra->>'openai_codex_reauthorization_count')::bigint ELSE 0 END + 1)
-		 ELSE '{}'::jsonb END || $7::jsonb,updated_at=NOW() WHERE id=$1`, accountID, string(raw), recoverState, service.CodexAuthorizationPending, reauthorization, freePlan || (astra != nil && !astra.Healthy()), string(probeJSON), recoverState && astra != nil && astra.Healthy())
+		 ELSE '{}'::jsonb END || $7::jsonb,updated_at=NOW() WHERE id=$1`, accountID, string(raw), recoverState, service.CodexAuthorizationPending, reauthorization, freePlan || (astra != nil && !definitive), string(probeJSON), recoverState && definitive)
 	if err != nil {
 		return false, err
 	}
@@ -382,6 +386,36 @@ func (r *openAIExcelOAuthRepository) FinishCodexLogin(ctx context.Context, id in
 		return false, err
 	}
 	return true, tx.Commit()
+}
+
+// Move before publishing the recovered account. Waiting for the next periodic
+// probe could route degraded traffic to normal groups. The account is locked
+// and the new definitive point has already passed the history check.
+func applyDegradedLoginGroup(ctx context.Context, tx *sql.Tx, id int64, astra *service.CodexLoginAstraResult, extra, write map[string]any) error {
+	if extra[service.OpenAIAstraProbeEnabledExtraKey] == false || astra.StartedAt.IsZero() {
+		return nil
+	}
+	sample := service.TiboAutoGroupSample{Verdict: astra.Verdict, StartedAt: astra.StartedAt, CompletedAt: astra.SampledAt}
+	newer, err := newerTiboGroupSample(extra, sample)
+	if err != nil || !newer {
+		return err
+	}
+	if extra == nil {
+		extra = make(map[string]any)
+	}
+	groups, moved, _, err := moveTiboAccountGroup(ctx, tx, id, sample, extra)
+	if err != nil {
+		return err
+	}
+	write[tiboAutoGroupSampleKey] = tiboGroupSampleMarker(sample)
+	if !moved {
+		return nil
+	}
+	if restore, ok := extra[tiboAutoGroupRestoreKey]; ok {
+		write[tiboAutoGroupRestoreKey] = restore
+	}
+	return enqueueSchedulerOutbox(ctx, tx, service.SchedulerOutboxEventAccountGroupsChanged,
+		&id, nil, buildSchedulerGroupPayload(groups))
 }
 
 func (r *openAIExcelOAuthRepository) RecordCodexWorkspace(ctx context.Context, id int64, worker string, review service.CodexWorkspaceReview) error {

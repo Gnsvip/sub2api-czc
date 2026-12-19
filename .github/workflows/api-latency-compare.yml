@@ -1,0 +1,51 @@
+name: Compare API moderation latency
+on:
+  push:
+    branches: [codex/fix/api-latency-compare]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 38
+    env:
+      GOMAXPROCS: '2'
+      GOFLAGS: '-p=2'
+      GOMEMLIMIT: 3GiB
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Same runner and same input before and after
+        working-directory: backend
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/compare"
+          mkdir -p "$out"
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          for f in content_moderation.go content_moderation_unified_check.go content_moderation_unified_input.go; do
+            git show '4f4efb2179c75e11f1bcc0ddd346fb86cbaa260a:backend/internal/service/'"$f" > "$tmp/$f"
+          done
+          python3 - "$tmp" <<'PY'
+          import pathlib,sys,json
+          p=pathlib.Path(sys.argv[1])
+          (p/'old.json').write_text(json.dumps({'Replace':{str(pathlib.Path('internal/service',f.name).resolve()):str(f) for f in p.glob('*.go')}}))
+          PY
+          go test -overlay="$tmp/old.json" -tags=unit ./internal/service -run '^TestContentModerationIndexedFieldsMatchLookup$' -bench '^BenchmarkContentModerationLongHistory$' -benchmem -benchtime=2x -count=3 | tee "$out/before.txt"
+          go test -tags=unit ./internal/service -run '^(TestContentModerationIndexedFieldsMatchLookup|TestContentModerationHistoryScanRefresh)$' -bench '^BenchmarkContentModerationLongHistory$' -benchmem -benchtime=2x -count=3 | tee "$out/after.txt"
+      - name: Moderation, cache and history race regression
+        working-directory: backend
+        run: |
+          go test -tags=unit -race ./internal/service ./internal/repository -run '^(TestContentModeration(History|BenignHistory|IndexedFields|FragmentCache)|TestExtractContentModerationFragments|TestSelectContentModerationReviewFragments|TestUnifiedFragmentCache)' -count=1 -timeout=6m
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: api-latency-comparison
+          path: ${{ runner.temp }}/compare/*.txt
+          retention-days: 7

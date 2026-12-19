@@ -105,6 +105,22 @@ func (t *OpenAISlowTiming) MarkForwardEnd() {
 	}
 }
 
+// OpenAIResponseAccessTiming reuses the existing request clock after the
+// handler has returned. Both offsets start at ingress, including retries.
+// An SSE preamble or an error alone cannot produce a first-output sample.
+func OpenAIResponseAccessTiming(c *gin.Context) (forward, first time.Duration, ok bool) {
+	raw, _ := c.Get(openAISlowTimingKey)
+	t, _ := raw.(*OpenAISlowTiming)
+	if t == nil || !t.stream || t.firstForwardAt <= 0 {
+		return 0, 0, false
+	}
+	n := t.firstSemantic.Load()
+	if n <= 0 || time.Duration(n-1) < t.firstForwardAt {
+		return 0, 0, false
+	}
+	return t.firstForwardAt, time.Duration(n - 1), true
+}
+
 func (t *OpenAISlowTiming) Finish(c *gin.Context) {
 	if t == nil || !t.stream || t.count == 0 {
 		return

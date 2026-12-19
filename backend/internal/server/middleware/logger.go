@@ -79,6 +79,15 @@ func Logger() gin.HandlerFunc {
 			fields = append(fields, zap.String("model", model))
 		}
 
+		if method == "POST" && (path == "/v1/responses" || path == "/responses" || path == "/backend-api/codex/responses") {
+			raw, _ := c.Get(gatewayBodyReadMsKey)
+			if ms, ok := raw.(int64); ok {
+				fields = append(fields, zap.Int64(gatewayBodyReadMsKey, ms))
+			}
+			if forward, first, ok := service.OpenAIResponseAccessTiming(c); ok {
+				fields = append(fields, zap.Int64("gateway_forward_start_ms", forward.Milliseconds()), zap.Int64("gateway_first_output_ms", first.Milliseconds()))
+			}
+		}
 		fields = appendOpenAIAccountScheduleAccessFields(fields, c)
 		fields = appendOpenAIWSIncrementalAccessFields(fields, c)
 

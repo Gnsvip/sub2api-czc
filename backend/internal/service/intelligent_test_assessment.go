@@ -316,6 +316,9 @@ func PublicIntelligentAssessment(evaluation map[string]any) map[string]any {
 	}
 	out := map[string]any{"evaluator_version": version, "capability_verdict": "insufficient_evidence"}
 	if visual := publicPelicanVisualAssessment(evaluation); visual != nil {
+		if visual.State == "unavailable" {
+			visual.Reason = "待评分"
+		}
 		out["visual_judgement"] = visual
 	}
 	for _, key := range []string{"answer_verdict", "format_verdict", "image_state", "execution_status"} {

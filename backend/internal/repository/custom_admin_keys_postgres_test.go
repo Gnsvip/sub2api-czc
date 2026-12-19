@@ -164,3 +164,62 @@ func TestAdminFullAccessPostgresStaleEditCannotRestorePrivileges(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, current.Policy.FullAccess)
 }
+
+func TestScopedAdminPelicanVisualRetryPostgres(t *testing.T) {
+	db := scopedAdminKeyTestDB(t)
+	ctx := context.Background()
+	_, err := db.Exec(`ALTER TABLE users ADD COLUMN email text DEFAULT '', ADD COLUMN role text DEFAULT 'admin';
+CREATE TABLE accounts (id bigint PRIMARY KEY);
+INSERT INTO accounts VALUES (1)`)
+	require.NoError(t, err)
+	for _, name := range []string{"180_audit_logs", "255_intelligent_tests", "256_intelligent_assessment_v2", "259_pelican_html_animation_prompt", "289_pelican_default_timeout"} {
+		migration, err := os.ReadFile(filepath.Join("..", "..", "migrations", name+".sql"))
+		require.NoError(t, err)
+		_, err = db.Exec(string(migration))
+		require.NoError(t, err)
+	}
+	var timeout int
+	require.NoError(t, db.QueryRow(`SELECT config->>'timeout_seconds' FROM test_settings WHERE test_type='pelican'`).Scan(&timeout))
+	require.Equal(t, 600, timeout)
+	_, err = db.Exec(`UPDATE test_settings SET config=config || '{"visual_judge_enabled":true}' WHERE test_type='pelican';
+INSERT INTO account_tests (account_id,test_type,status,result,input,anti_degradation,config_snapshot,evaluation,requested_by,finished_at)
+VALUES (1,'pelican','completed','<svg></svg>','test',false,'{"visual_judge_enabled":true,"source":"pelican-schedule","timeout_seconds":1200}',
+        '{"visual_judgement":{"state":"unavailable"},"evaluator_version":3}',9,NOW())`)
+	require.NoError(t, err)
+	repo := &intelligentTestRepository{db: db}
+	filter := service.IntelligentTestFilter{Page: 1, PageSize: 10}
+	page, err := repo.Records(ctx, filter)
+	require.NoError(t, err)
+	require.Empty(t, page.Items)
+	filter.PelicanSchedule = true
+	page, err = repo.Records(ctx, filter)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	id := page.Items[0].ID
+	token, err := repo.ClaimVisualRetry(ctx, 9, id)
+	require.NoError(t, err)
+	_, err = repo.ClaimVisualRetry(ctx, 9, id)
+	require.Error(t, err)
+	record, err := repo.Get(ctx, id)
+	require.NoError(t, err)
+	require.True(t, record.VisualRetrying)
+	score := 88.0
+	record.Score = &score
+	record.Evaluation["visual_judgement"] = &service.PelicanVisualAssessment{State: "passed", Score: &score}
+	record.LeaseToken = "stale"
+	require.Error(t, repo.FinishVisualRetry(ctx, record))
+	record.LeaseToken = token
+	require.NoError(t, repo.FinishVisualRetry(ctx, record))
+	saved, err := repo.Get(ctx, id)
+	require.NoError(t, err)
+	require.False(t, saved.VisualRetrying)
+	require.Equal(t, record.Result, saved.Result)
+	require.Equal(t, record.FinishedAt, saved.FinishedAt)
+	require.Equal(t, record.Status, saved.Status)
+	require.Equal(t, score, *saved.Score)
+	_, err = repo.ClaimVisualRetry(ctx, 9, id)
+	require.Error(t, err)
+	var lease int
+	require.NoError(t, db.QueryRow(`UPDATE account_tests t SET `+intelligentStartSetSQL+` WHERE t.id=$2 RETURNING EXTRACT(EPOCH FROM (lease_until-started_at))::int`, "new", id).Scan(&lease))
+	require.Equal(t, 1350, lease)
+}

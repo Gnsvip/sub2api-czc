@@ -8,6 +8,7 @@ import (
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/google/uuid"
 )
 
 func (r *intelligentTestRepository) DeferForCapacity(ctx context.Context, record *service.IntelligentTestRecord) error {
@@ -100,4 +101,56 @@ func (r *intelligentTestRepository) Reevaluate(ctx context.Context, actor, id in
 		return nil, err
 	}
 	return record, nil
+}
+
+// ClaimVisualRetry reserves a completed result without putting it back in the
+// generation queue. No transaction stays open during the remote review.
+func (r *intelligentTestRepository) ClaimVisualRetry(ctx context.Context, actor, id int64) (string, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback() }()
+	token := uuid.NewString()
+	res, err := tx.ExecContext(ctx, `UPDATE account_tests t
+SET lease_token=$2,lease_until=NOW()+INTERVAL '150 seconds'
+WHERE t.id=$1 AND t.test_type='pelican' AND t.status IN ('completed','success')
+  AND t.evaluation#>>'{visual_judgement,state}'='unavailable'
+  AND t.config_snapshot->>'visual_judge_enabled'='true'
+  AND COALESCE(t.finished_at,t.created_at)>=NOW()-INTERVAL '24 hours'
+  AND (t.lease_until IS NULL OR t.lease_until<=NOW())
+  AND EXISTS (SELECT 1 FROM test_settings s WHERE s.test_type=t.test_type AND s.enabled
+              AND s.config->>'visual_judge_enabled'='true')`, id, token)
+	if err != nil {
+		return "", err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return "", err
+	} else if n != 1 {
+		return "", infraerrors.Conflict("PELICAN_RETRY_UNAVAILABLE", "记录已过期、已评分、正在评分或视觉评分已停用，请刷新后确认")
+	}
+	if err := insertIntelligentAudit(ctx, tx, actor, "admin.intelligent_tests.retry_visual", map[string]any{"record_id": id}); err != nil {
+		return "", err
+	}
+	return token, tx.Commit()
+}
+
+func (r *intelligentTestRepository) FinishVisualRetry(ctx context.Context, record *service.IntelligentTestRecord) error {
+	visual, err := json.Marshal(record.Evaluation["visual_judgement"])
+	if err != nil {
+		return err
+	}
+	res, err := r.db.ExecContext(ctx, `UPDATE account_tests
+SET evaluation=evaluation || jsonb_build_object('visual_judgement',$3::jsonb,'visual_retried_at',NOW()),
+    score=$4,lease_token=NULL,lease_until=NULL
+WHERE id=$1 AND lease_token=$2 AND test_type='pelican' AND status IN ('completed','success')
+  AND evaluation#>>'{visual_judgement,state}'='unavailable'`, record.ID, record.LeaseToken, string(visual), record.Score)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n != 1 {
+		return service.ErrIntelligentTestNotFound
+	}
+	return err
 }

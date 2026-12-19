@@ -13,7 +13,7 @@ import { intelligentTestsAPI, newTestRequestKey, type TestSetting, type TestReco
 import { getAvailableModels } from '@/api/admin/accounts'
 
 vi.mock('@/api/intelligentTests', () => ({
-  intelligentTestsAPI: { settings: vi.fn(), run: vi.fn(), saveSetting: vi.fn(), detail: vi.fn(), publicDetail: vi.fn(), publicAccounts: vi.fn(), publicTests: vi.fn(), image: vi.fn(), animation: vi.fn(), reevaluate: vi.fn(), cancel: vi.fn(), previewEvaluation: vi.fn() },
+  intelligentTestsAPI: { settings: vi.fn(), run: vi.fn(), saveSetting: vi.fn(), detail: vi.fn(), publicDetail: vi.fn(), publicAccounts: vi.fn(), publicTests: vi.fn(), image: vi.fn(), animation: vi.fn(), reevaluate: vi.fn(), retryVisual: vi.fn(), cancel: vi.fn(), previewEvaluation: vi.fn() },
   newTestRequestKey: vi.fn(() => 'fixed-request-key')
 }))
 vi.mock('@/api/admin/accounts', () => ({ getAvailableModels: vi.fn() }))
@@ -36,6 +36,30 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 describe('auto-pelican visual scores', () => {
+  it('retries only a failed review and polls the same completed animation', async () => {
+    vi.useFakeTimers()
+    const saved: TestRecord = { ...record, status: 'completed', raw_truncated: true, result: '<svg></svg>',
+      evaluation: { visual_judgement: { state: 'unavailable', threshold: 70, reason: '画面参数不受支持' } } }
+    vi.mocked(intelligentTestsAPI.detail).mockResolvedValueOnce(saved).mockResolvedValueOnce({
+      ...saved, visual_retrying: false, score: 86,
+      evaluation: { visual_judgement: { state: 'passed', threshold: 70, score: 86, reason: '评审完成' } }
+    })
+    vi.mocked(intelligentTestsAPI.animation).mockResolvedValueOnce({ html: saved.result })
+    const wrapper = mount(TestDetailDialog, { props: { recordId: 1 }, global })
+    await flushPromises()
+    expect(wrapper.text()).toContain('画面参数不受支持')
+    const retry = wrapper.findAll('button').find(button => button.text() === '重新评分')!
+    await retry.trigger('click')
+    await flushPromises()
+    expect(retry.attributes('disabled')).toBeDefined()
+    expect(intelligentTestsAPI.retryVisual).toHaveBeenCalledWith(1)
+    expect(intelligentTestsAPI.run).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(wrapper.text()).toContain('评审完成')
+    expect(wrapper.text()).not.toContain('重新评分')
+    expect(wrapper.emitted('updated')).toHaveLength(1)
+    wrapper.unmount()
+  })
   it('distinguishes passed, anomalous and unscored without claiming account deletion', async () => {
     const wrapper = mount(PelicanVisualAssessment, { props: { assessment: { state: 'passed', score: 85, threshold: 70, reason: '画面完整' } } })
     expect(wrapper.text()).toContain('画面测试通过')
@@ -55,6 +79,7 @@ describe('auto-pelican visual scores', () => {
     const initial = structuredClone(settings[0])
     initial.visual_judge_ready = true
     const wrapper = mount(TestSettingsPanel, { props: { settings: [initial] } })
+    expect(wrapper.get('input[min="30"]').attributes('max')).toBe('1200')
     await wrapper.get('[data-testid="pelican-visual-judge"]').setValue(true)
     expect(wrapper.get('textarea').attributes('readonly')).toBeUndefined()
     await wrapper.get('[data-testid="pelican-pass-score"]').setValue('80')

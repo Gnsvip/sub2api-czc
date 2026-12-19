@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -426,6 +427,60 @@ func (s *ContentModerationService) checkUnifiedFragments(ctx context.Context, in
 	return allow
 }
 
+// Memoize only the deterministic, local hard-keyword scan of historical
+// tool output. Never cache an allow decision or retain message text. The
+// digest covers role, kind, path, context class and text. A new policy builds
+// a new immutable matcher, invalidating all prior scans.
+type contentModerationHistoryScans struct {
+	mu      sync.Mutex
+	matcher *contentModerationKeywordMatcher
+	clean   map[string]struct{}
+}
+
+func (m *contentModerationHistoryScans) remember(matcher *contentModerationKeywordMatcher, hash string) {
+	if hash == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.matcher != matcher || len(m.clean) >= 8192 {
+		m.matcher = matcher
+		m.clean = make(map[string]struct{})
+	}
+	m.clean[hash] = struct{}{}
+}
+
+func (m *contentModerationHistoryScans) prefix(matcher *contentModerationKeywordMatcher, history []ContentModerationFragment) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.matcher != matcher {
+		return 0
+	}
+	for i, fragment := range history {
+		if _, ok := m.clean[fragment.Hash]; !ok {
+			return i
+		}
+	}
+	return len(history)
+}
+
+// Check fresh block/restricted decisions even for previously scanned text.
+// Lock unique hashes in a stable order, for just one bounded cache lookup.
+// A hit or cache failure takes the normal ordered path for audit and replay.
+func (s *ContentModerationService) historyBatchClear(ctx context.Context, cache ContentModerationFragmentBatchCache, namespace string, history []ContentModerationFragment) bool {
+	hashes := make([]string, len(history))
+	for i, fragment := range history {
+		hashes[i] = fragment.Hash
+	}
+	slices.Sort(hashes)
+	hashes = slices.Compact(hashes)
+	for _, hash := range hashes {
+		defer s.acquireContentModerationFragmentDecisionLock(namespace + "\x00" + hash)()
+	}
+	_, _, found, err := cache.GetFirstFragmentCacheEntry(ctx, namespace, hashes)
+	return err == nil && !found
+}
+
 // checkUnifiedHistoryHardKeywords enforces unconditional first-layer hard
 // patterns against history fragments (older tool results; user turns are all
 // reviewable since the partition change). History never reaches the second
@@ -449,7 +504,24 @@ func (s *ContentModerationService) checkUnifiedHistoryHardKeywords(
 		runtime.keywordMatcher == nil {
 		return nil
 	}
-	for _, fragment := range history {
+	batch, canBatch := cache.(ContentModerationFragmentBatchCache)
+	const maxHistoryBatch = 64
+	scanned := 0
+	for i := 0; i < len(history); {
+		if scanned == 0 {
+			scanned = s.historyScans.prefix(runtime.keywordMatcher, history[i:min(i+maxHistoryBatch, len(history))])
+			if scanned > 1 && canBatch && s.historyBatchClear(ctx, batch, namespace, history[i:i+scanned]) {
+				i += scanned
+				scanned = 0
+				continue
+			}
+		}
+		fragment := history[i]
+		i++
+		alreadyScanned := scanned > 0
+		if alreadyScanned {
+			scanned--
+		}
 		release := s.acquireContentModerationFragmentDecisionLock(namespace + "\x00" + fragment.Hash)
 		entry, found, err := s.getUnifiedFragmentCache(ctx, cache, namespace, fragment.Hash)
 		if err == nil && found {
@@ -512,8 +584,13 @@ func (s *ContentModerationService) checkUnifiedHistoryHardKeywords(
 				return decision
 			}
 		}
+		if alreadyScanned {
+			release()
+			continue
+		}
 		keyword, _, _ := classifyUnifiedHardKeywordMatches(fragment, runtime)
 		if keyword == "" {
+			s.historyScans.remember(runtime.keywordMatcher, fragment.Hash)
 			release()
 			continue
 		}

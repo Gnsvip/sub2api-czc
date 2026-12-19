@@ -75,6 +75,12 @@ func TestOpenAISlowTiming_ThresholdAndLongCompletion(t *testing.T) {
 				root.firstSemantic.Store(int64(root.firstForwardAt+tc.wait) + 1)
 			}
 			root.Finish(c)
+			start, first, ok := OpenAIResponseAccessTiming(c)
+			require.Equal(t, !tc.noOutput, ok)
+			if ok {
+				require.Equal(t, root.firstForwardAt, start)
+				require.Equal(t, tc.wait, first-start)
+			}
 			data := readSlowTimingTest(t, root)
 			require.Equal(t, tc.want, data != "")
 			if tc.want {

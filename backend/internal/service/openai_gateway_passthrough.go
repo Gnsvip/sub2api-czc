@@ -762,6 +762,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 		!legacyCompactRequest {
 		projectCodexOutboundHeaders(req.Header, false)
 	}
+	useOpenAIReplayBytes(req, body)
 	if err := applyMappedGPT55LiteCompatibility(req, account, body); err != nil {
 		return nil, err
 	}

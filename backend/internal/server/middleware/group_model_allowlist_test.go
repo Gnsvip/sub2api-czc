@@ -357,6 +357,21 @@ func TestGroupModelAllowlistNoModelPassesThrough(t *testing.T) {
 	}
 }
 
+func TestGroupModelAllowlistReadTiming(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-6-astra"}`))
+	if _, ok := groupModelAllowlistModelsFromBody(c); !ok {
+		t.Fatal("initial read failed")
+	}
+	if value, ok := c.Get(gatewayBodyReadMsKey); !ok || value.(int64) < 0 {
+		t.Fatal("missing body timing")
+	}
+	c.Set(gatewayBodyReadMsKey, int64(1234))
+	if _, ok := groupModelAllowlistModelsFromBody(c); !ok || c.GetInt64(gatewayBodyReadMsKey) != 1234 {
+		t.Fatal("replay overwrote first read")
+	}
+}
+
 func TestGroupModelAllowlistBodyRestoredForHandler(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()

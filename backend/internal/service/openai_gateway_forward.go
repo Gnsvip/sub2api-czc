@@ -2204,6 +2204,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 			req.Header.Del("session_id")
 		}
 	}
+	useOpenAIReplayBytes(req, body)
 	if err := applyMappedGPT55LiteCompatibility(req, account, body); err != nil {
 		return nil, err
 	}

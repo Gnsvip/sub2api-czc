@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"io"
@@ -8,8 +9,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
@@ -57,4 +60,47 @@ func TestCodexRawHTTPPreservesSuccessfulRequestSnapshot(t *testing.T) {
 			require.Equal(t, "Bearer original-synthetic", original.Header.Get("Authorization"))
 		})
 	}
+}
+
+func TestCodexRawHTTPReadReplayableBody(t *testing.T) {
+	body := []byte(strings.Repeat("long input", 1<<15))
+	req, err := http.NewRequest(http.MethodPost, "https://example.invalid/v1/responses", bytes.NewReader(body))
+	require.NoError(t, err)
+	req.GetBody = func() (io.ReadCloser, error) { return pkghttputil.NewPrereadBody(body), nil }
+	got, err := readReplayableBody(req)
+	require.NoError(t, err)
+	require.Same(t, &body[0], &got[0], "the transport can borrow the immutable replay buffer")
+	require.Equal(t, body, got)
+	original, err := io.ReadAll(req.Body)
+	require.NoError(t, err)
+	require.Equal(t, body, original)
+	r := pkghttputil.NewPrereadBody(body)
+	_, err = io.ReadFull(r, make([]byte, 13))
+	require.NoError(t, err)
+	remaining, err := pkghttputil.ReadReplayBody(r)
+	require.NoError(t, err)
+	require.Equal(t, body[13:], remaining)
+}
+
+func TestCodexReplayBodyFallback(t *testing.T) {
+	for _, get := range []func() (io.ReadCloser, error){
+		nil,
+		func() (io.ReadCloser, error) { return nil, io.ErrUnexpectedEOF },
+		func() (io.ReadCloser, error) {
+			return io.NopCloser(io.MultiReader(strings.NewReader("partial"), iotest.ErrReader(io.ErrUnexpectedEOF))), nil
+		},
+	} {
+		req := &http.Request{Body: io.NopCloser(strings.NewReader("complete")), GetBody: get}
+		got, err := readReplayableBody(req)
+		require.NoError(t, err)
+		require.Equal(t, "complete", string(got))
+		restored, err := io.ReadAll(req.Body)
+		require.NoError(t, err)
+		require.Equal(t, got, restored)
+	}
+	got, err := readReplayableBody(&http.Request{Body: http.NoBody})
+	require.NoError(t, err)
+	require.Empty(t, got)
+	_, err = readReplayableBody(&http.Request{Body: io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))})
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 }

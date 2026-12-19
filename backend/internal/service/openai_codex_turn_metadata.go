@@ -274,7 +274,7 @@ func decodeCodexTurnMetadata(raw string) (map[string]any, error) {
 // flat client_metadata and transport headers are compatibility projections.
 // isCompact additionally identifies the legacy /responses/compact endpoint.
 func normalizeCodexRequestMetadata(body []byte, headers http.Header, account *Account, isCompact bool) ([]byte, bool, error) {
-	if account == nil || !account.IsOpenAIOAuthLike() || !gjson.ParseBytes(body).IsObject() {
+	if account == nil || !account.IsOpenAIOAuthLike() || !parseRawJSONView(body).IsObject() {
 		return body, false, nil
 	}
 	if isCompact {
@@ -492,7 +492,7 @@ func ensureCodexClientMetadataDefaults(cm map[string]any, headers http.Header, b
 		// 同一 turn_id 与 turn_started_at（golden 0.163.0）。按最后一条 user
 		// 消息派生回合，而不是按整个请求体——后者每个工具循环请求都不同。
 		turnID, turnStartedAt = resolveCodexTurnIdentity(defaultCodexTurnClock, identitySeed, threadID,
-			codexTurnEvidence{InputTurnSeed: codexInputTurnSeed(gjson.GetBytes(body, "input"))})
+			codexTurnEvidence{InputTurnSeed: codexInputTurnSeed(parseRawJSONView(body).Get("input"))})
 	}
 	windowID := from(metadata["window_id"], cm["x-codex-window-id"], cm["window_id"])
 	if windowID == "" && headers != nil {

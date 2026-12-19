@@ -1781,8 +1781,7 @@ func readReplayableBody(req *http.Request) ([]byte, error) {
 	}
 	if req.GetBody != nil {
 		if rc, err := req.GetBody(); err == nil {
-			body, rerr := io.ReadAll(rc)
-			_ = rc.Close()
+			body, rerr := pkghttputil.ReadReplayBody(rc)
 			if rerr == nil {
 				return body, nil
 			}
@@ -1810,23 +1809,9 @@ func (s *httpUpstreamService) codexH2() *codexwire.H2Pool {
 // faithful client: rustls-h2 ClientHello, h2 preface/SETTINGS, hpack encoding
 // and stream multiplexing matching the official Codex reqwest+hyper stack.
 func (s *httpUpstreamService) doCodexH2Uncontrolled(req *http.Request, proxyURL string, accountID int64, profile *tlsfingerprint.Profile) (*http.Response, error) {
-	var body []byte
-	if req.Body != nil {
-		if req.GetBody != nil {
-			rc, err := req.GetBody()
-			if err == nil {
-				body, _ = io.ReadAll(rc)
-				_ = rc.Close()
-			}
-		}
-		if body == nil {
-			b, err := io.ReadAll(req.Body)
-			if err != nil {
-				return nil, err
-			}
-			body = b
-			req.Body = io.NopCloser(bytes.NewReader(body))
-		}
+	body, err := readReplayableBody(req)
+	if err != nil {
+		return nil, err
 	}
 	ordered := codexwire.OrderCodexHTTPHeadersForPath(req.URL.Path, req.Header)
 	// Framing headers are owned by the transport; content-length is emitted

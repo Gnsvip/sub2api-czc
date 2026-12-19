@@ -1,0 +1,90 @@
+name: Compare full Responses gateway
+on:
+  push:
+    branches: [codex/fix/responses-fast-path-compare]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 38
+    env:
+      GOMAXPROCS: '2'
+      GOFLAGS: '-p=2'
+      GOMEMLIMIT: 3GiB
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Compile both gateway versions with the same test harness
+        working-directory: backend
+        run: |
+          set -euo pipefail
+          tmp="$RUNNER_TEMP/compare-build"
+          mkdir -p "$tmp" "$RUNNER_TEMP/compare"
+          probe=internal/handler/compare_end_to_end_test.go
+          helper=internal/repository/compare_body.go
+          trap 'rm -f -- "$probe" "$helper"' EXIT
+          cp ../.github/compare/gateway.go.txt "$probe"
+          cat > "$helper" <<'GO'
+          //go:build unit
+          package repository
+          import "net/http"
+          func ComparisonTransportBody(req *http.Request) ([]byte,error) {return readReplayableBody(req)}
+          GO
+          python3 - "$tmp" <<'PY'
+          import pathlib,sys,json,subprocess
+          p=pathlib.Path(sys.argv[1])
+          base='70db3c66c824845ae792ee9d251ee9dc6c51bcb1'
+          old={}
+          files=subprocess.check_output(['git','diff','--name-only',base,'HEAD','--','internal/']).decode().splitlines()
+          assert len(files)>=13
+          for f in files:
+              assert f.startswith('backend/internal/') and f.endswith('.go')
+              prev=p/f
+              prev.parent.mkdir(parents=True,exist_ok=True)
+              prev.write_bytes(subprocess.check_output(['git','show',base+':'+f]))
+              old[str(pathlib.Path('..',f).resolve())]=str(prev)
+          print('Overlay', sorted(old))
+          (p/'old.json').write_text(json.dumps({'Replace':old}))
+          PY
+          go test -c -tags=unit -overlay="$tmp/old.json" -o "$tmp/before" ./internal/handler
+          go test -c -tags=unit -o "$tmp/after" ./internal/handler
+      - name: Alternate order, compare valid SSE output, history, moderation and routing
+        working-directory: backend/internal/handler
+        run: |
+          set -euo pipefail
+          tmp="$RUNNER_TEMP/compare-build"
+          out="$RUNNER_TEMP/compare"
+          for run in 1 2 3 4 5 6; do
+            order="before after"
+            if (( run % 2 == 0 )); then order="after before"; fi
+            for variant in $order; do
+              "$tmp/$variant" -test.v -test.run '^TestGatewayComparison$' -test.timeout 180s | tee "$tmp/log"
+              grep '^GATEWAY ' "$tmp/log" >> "$out/$variant.txt"
+            done
+          done
+          python3 - "$out" <<'PY'
+          import statistics,pathlib,sys
+          for v in ('before','after'):
+              data=[list(map(int,line.split()[1:])) for line in (pathlib.Path(sys.argv[1])/(v+'.txt')).read_text().splitlines()]
+              for size in (8,1024,8192):
+                  rows=[x for x in data if x[0]==size]
+                  assert len(rows)==30
+                  print(v,size,'KiB p50 first ms, total ms, allocated MB:',*[round(statistics.median(x[n] for x in rows)/1e6,3) for n in (2,3,4)])
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: responses-comparison
+          path: ${{ runner.temp }}/compare/*.txt
+          retention-days: 7
+      - name: Race checks on replay, request model, admission, bootstrap and compression
+        working-directory: backend
+        run: |
+          go test -tags=unit -race ./internal/pkg/requestmodel ./internal/repository ./internal/service ./internal/handler -run '^(TestCodexRawHTTP|TestCodexReplayBody|TestCodexRequestReplay|TestCodexResponsesBuilderReplay|TestApplyCodexRequestCompression|TestFromBodyCandidates|TestCodexCallOutputGate|TestParseOpenAIResponsesIngressFields|TestOpenAIGatewayHandlerResponses_AstraPro)' -count=1 -timeout=6m

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+const gatewayBodyReadMsKey = "gateway_body_read_ms"
 
 // GroupModelAllowlist 是分组级模型白名单准入中间件。
 //
@@ -123,7 +126,14 @@ func isStagedFilesUploadRoute(c *gin.Context) bool {
 // 不敏感）与 multipart 表单（首/末字段）三类解析器，这里返回「任一解析器可能
 // 绑定到的全部模型值」，调用方必须逐一校验，任一未命中即拒绝。
 func groupModelAllowlistModelsFromBody(c *gin.Context) ([]string, bool) {
+	// Includes waiting for incoming bytes and decoding Content-Encoding.
+	// Record only the first read, never a replay of an already buffered body.
+	_, replay := c.Request.Body.(*httputil.PrereadBody)
+	started := time.Now()
 	body, err := httputil.ReadRequestBodyWithPrealloc(c.Request)
+	if !replay {
+		c.Set(gatewayBodyReadMsKey, time.Since(started).Milliseconds())
+	}
 	if err != nil {
 		AbortRequestBodyReadFailure(c, err)
 		return nil, false

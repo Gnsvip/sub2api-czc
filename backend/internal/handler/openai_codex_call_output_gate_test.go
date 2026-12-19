@@ -56,8 +56,29 @@ func TestCodexCallOutputGateAdmitsEveryRewrite(t *testing.T) {
 		_, rewritten := normalizeCodexCallOutputBootstrap(body, isCodexAutomationCandidate, true)
 		if rewritten {
 			rewrites++
+			require.True(t, mayNeedCodexBootstrap(parseOpenAIResponsesIngressFields(body).Input), "%s", body)
 			require.True(t, mayContainCodexCallOutputCandidate(body, "automation_update"), "%s", body)
 		}
 	}
 	require.Positive(t, rewrites)
+}
+
+func TestCodexCallOutputGateCombined(t *testing.T) {
+	cases := []struct {
+		body string
+		want bool
+	}{
+		{`{"input":"nothing here"}`, false},
+		{`{"tools":[{"name":"automation_update"}],"input":[{"type":"function_call","name":"create_thread"},{"type":"function_call_output","call_id":"c1","output":"ok"}]}`, false},
+		{`{"input":[{"type":"function_call_output","namespace":"agent"}]}`, true},
+		{`{"input":[{"type":"function_call_output","name":"automation_update"}]}`, true},
+		{`{"input":[{"type":"function_call_output","name":"create_thread"}]}`, true},
+		{`{"input":[{"type":"function_call_output","name":"send_message_to_thread"}]}`, true},
+		{`{"\u0069nput":[{"t\u0079pe":"function_call_out\u0070ut","\u006eamespace":"agent"}]}`, true},
+		{`{"input":[{"type":"function_call_output","na\u006de":"automation_update"}]}`, true},
+	}
+	for _, tc := range cases {
+		fields := parseOpenAIResponsesIngressFields([]byte(tc.body))
+		require.Equal(t, tc.want, mayNeedCodexBootstrap(fields.Input), tc.body)
+	}
 }

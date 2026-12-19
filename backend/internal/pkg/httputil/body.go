@@ -61,6 +61,18 @@ func (p *PrereadBody) Bytes() []byte {
 	return p.body
 }
 
+// ReadReplayBody reads and closes a fresh GetBody reader. A PrereadBody
+// already owns the immutable wire bytes, so synchronous transports can
+// borrow them without growing another full-size buffer. Never use the
+// original request body here, and never mutate the returned bytes.
+func ReadReplayBody(rc io.ReadCloser) ([]byte, error) {
+	defer rc.Close()
+	if p, ok := rc.(*PrereadBody); ok && p != nil && p.reader != nil && p.reader.Len() == len(p.body) {
+		return p.body, nil
+	}
+	return io.ReadAll(rc)
+}
+
 // ReadRequestBodyWithPrealloc reads request body with preallocated buffer based
 // on content length, transparently decoding any Content-Encoding the upstream
 // client used to compress the body (zstd, gzip, deflate).

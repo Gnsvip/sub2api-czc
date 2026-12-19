@@ -471,13 +471,6 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 
-	// Reject invalid UTF-8 before JSON transformation so malformed bytes do not
-	// become retryable upstream errors.
-	if !utf8.Valid(body) {
-		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Request body must be valid UTF-8 JSON. Send UTF-8 encoded bytes.")
-		return
-	}
-
 	setOpsRequestContext(c, "", false)
 	sessionHashBody := body
 	body, ok = h.normalizeOpenAIResponsesCompactRequest(c, reqLog, body)
@@ -528,26 +521,31 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		body = cappedBody
 		ingressBodyChanged = true
 	}
-	if normalizedBody, changed := normalizeCodexUntrustedContext(body); changed {
-		body = normalizedBody
-		ingressBodyChanged = true
-		reqLog.Info("openai.codex_untrusted_context_normalized",
-			zap.String("normalization", "call_output_to_user_message"),
-		)
-	}
-	if normalizedBody, changed := normalizeCodexAutomationBootstrap(body); changed {
-		body = normalizedBody
-		ingressBodyChanged = true
-		reqLog.Info("openai.codex_automation_bootstrap_normalized",
-			zap.String("normalization", "call_output_to_user_message"),
-		)
-	}
-	if normalizedBody, changed := normalizeCodexDelegationBootstrap(body); changed {
-		body = normalizedBody
-		ingressBodyChanged = true
-		reqLog.Info("openai.codex_delegation_bootstrap_normalized",
-			zap.String("normalization", "call_output_to_user_message"),
-		)
+	// The routing scan already found input. For ordinary tool histories,
+	// skip three independent full-body probes. Rewritten bodies and possible
+	// candidates always go through the original ordered normalizers.
+	if ingressBodyChanged || mayNeedCodexBootstrap(ingressFields.Input) {
+		if normalizedBody, changed := normalizeCodexUntrustedContext(body); changed {
+			body = normalizedBody
+			ingressBodyChanged = true
+			reqLog.Info("openai.codex_untrusted_context_normalized",
+				zap.String("normalization", "call_output_to_user_message"),
+			)
+		}
+		if normalizedBody, changed := normalizeCodexAutomationBootstrap(body); changed {
+			body = normalizedBody
+			ingressBodyChanged = true
+			reqLog.Info("openai.codex_automation_bootstrap_normalized",
+				zap.String("normalization", "call_output_to_user_message"),
+			)
+		}
+		if normalizedBody, changed := normalizeCodexDelegationBootstrap(body); changed {
+			body = normalizedBody
+			ingressBodyChanged = true
+			reqLog.Info("openai.codex_delegation_bootstrap_normalized",
+				zap.String("normalization", "call_output_to_user_message"),
+			)
+		}
 	}
 	if ingressBodyChanged {
 		ingressFields = parseOpenAIResponsesIngressFields(body)
@@ -2078,10 +2076,11 @@ type openAIResponsesIngressFields struct {
 	ReasoningEffort    string
 	ReasoningEffortTop string
 	OutputConfigEffort string
+	Input              gjson.Result
 }
 
 // parseOpenAIResponsesIngressFields 单次只读扫描 /v1/responses 顶层入口字段，
-// 提取出的字符串全部 clone 断开对原始请求体的引用；ServiceTier 仅在本次同步校验期间使用。
+// 提取出的字符串全部 clone 断开对原始请求体的引用；ServiceTier 和 Input 仅在本次同步校验期间使用。
 func parseOpenAIResponsesIngressFields(body []byte) openAIResponsesIngressFields {
 	fields := openAIResponsesIngressFields{StreamValid: true}
 	if len(body) == 0 {
@@ -2099,12 +2098,18 @@ func parseOpenAIResponsesIngressFields(body []byte) openAIResponsesIngressFields
 		seenReasoning
 		seenReasoningTop
 		seenOutputConfig
+		seenInput
 		seenAll = seenModel | seenStream | seenServiceTier | seenPrevRespID |
-			seenReasoning | seenReasoningTop | seenOutputConfig
+			seenReasoning | seenReasoningTop | seenOutputConfig | seenInput
 	)
 	var seen uint8
 	root.ForEach(func(key, value gjson.Result) bool {
 		switch key.Str {
+		case "input":
+			if seen&seenInput == 0 {
+				seen |= seenInput
+				fields.Input = value
+			}
 		case "model":
 			if seen&seenModel == 0 {
 				seen |= seenModel
@@ -2191,6 +2196,32 @@ func (h *OpenAIGatewayHandler) validateFunctionCallOutputRequest(c *gin.Context,
 	)
 	h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "function_call_output requires item_reference ids matching each call_id on HTTP requests; continuation via previous_response_id is only supported on Responses WebSocket v2")
 	return false
+}
+
+// All three bootstrap rewrites require a function_call_output with either
+// a name or a namespace. The optional fields must belong to the same item:
+// tool declarations and historical calls by themselves are not candidates.
+func mayNeedCodexBootstrap(input gjson.Result) bool {
+	if !input.IsArray() {
+		return false
+	}
+	if !strings.Contains(input.Raw, "function_call_output") && !strings.Contains(input.Raw, `\u`) {
+		return false
+	}
+	candidate := false
+	input.ForEach(func(_, item gjson.Result) bool {
+		if !item.IsObject() {
+			return true
+		}
+		// An escaped member or value can hide a literal. Get performs the
+		// same unescaping and first-key selection as the existing probes.
+		if !strings.Contains(item.Raw, `"name`) && !strings.Contains(item.Raw, `\u`) {
+			return true
+		}
+		candidate = item.Get("type").String() == "function_call_output" && (item.Get("name").Exists() || item.Get("namespace").Exists())
+		return !candidate
+	})
+	return candidate
 }
 
 func normalizeCodexDelegationBootstrap(body []byte) ([]byte, bool) {

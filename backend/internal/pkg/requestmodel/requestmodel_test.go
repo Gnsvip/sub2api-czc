@@ -315,3 +315,13 @@ func TestFromBodyCandidatesMultipartWithJSONPreamble(t *testing.T) {
 		t.Fatalf("candidates = %v, want [gpt-image-2]", got)
 	}
 }
+
+func TestFromBodyCandidatesMixedNestedKeys(t *testing.T) {
+	body := []byte(`{"session":{"model":" a ","Model":"b"},"model":"C","Session":{"mo\u0064el":"d"},"MODEL":"e","model":"f","session":{"model":null}}`)
+	for route, want := range map[string]string{"/v1/live": "a,b,d", "/v1/responses": "C,e,f"} {
+		got := FromBodyCandidates(route, "application/json", body)
+		if strings.Join(got, ",") != want {
+			t.Errorf("%s: %q, want %q", route, got, want)
+		}
+	}
+}

@@ -170,6 +170,43 @@ func contentModerationLineageUnitForFragment(input ContentModerationCheckInput, 
 	return hashes[0], representatives[hashes[0]]
 }
 
+// Large tool results and media can dominate an object. Repeated Get calls
+// rescan those bytes for every absent key. Index once, keeping the first
+// occurrence (including null) and leaving traversal order to the caller.
+// Bound the extra memory even for objects with many unknown keys.
+type moderationObject struct {
+	raw    gjson.Result
+	fields map[string]gjson.Result
+}
+
+func indexModerationObject(value gjson.Result) moderationObject {
+	obj := moderationObject{raw: value}
+	if len(value.Raw) < 1024 || !value.IsObject() {
+		return obj
+	}
+	obj.fields = make(map[string]gjson.Result)
+	value.ForEach(func(key, child gjson.Result) bool {
+		name := key.String()
+		if _, exists := obj.fields[name]; exists {
+			return true
+		}
+		if len(obj.fields) == 64 {
+			obj.fields = nil
+			return false
+		}
+		obj.fields[name] = child
+		return true
+	})
+	return obj
+}
+
+func (obj moderationObject) Get(name string) gjson.Result {
+	if obj.fields != nil {
+		return obj.fields[name]
+	}
+	return obj.raw.Get(name)
+}
+
 // ExtractContentModerationFragments extracts every directly parseable,
 // client-controlled text, filename, and URL without OCR, transcription, or
 // document decoding. It deliberately retains message boundaries for per-
@@ -178,7 +215,7 @@ func ExtractContentModerationFragments(protocol string, body []byte) []ContentMo
 	if len(body) == 0 || !gjson.ValidBytes(body) {
 		return nil
 	}
-	root := gjson.ParseBytes(body)
+	root := indexModerationObject(gjson.ParseBytes(body))
 	fragments := make([]ContentModerationFragment, 0, 16)
 	appendValue := func(value gjson.Result, role, path string) {
 		collectUnifiedModerationValue(value, role, path, "text", &fragments)
@@ -269,7 +306,8 @@ func collectUnifiedModerationMessages(messages gjson.Result, path string, out *[
 		return
 	}
 	index := 0
-	messages.ForEach(func(_, message gjson.Result) bool {
+	messages.ForEach(func(_, raw gjson.Result) bool {
+		message := indexModerationObject(raw)
 		role := normalizeModerationRole(message.Get("role").String())
 		if role == "" {
 			role = "user"
@@ -349,23 +387,24 @@ func collectUnifiedModerationValue(value gjson.Result, role, path, kind string, 
 			return true
 		})
 	case value.IsObject():
-		typeName := strings.ToLower(strings.TrimSpace(value.Get("type").String()))
+		fields := indexModerationObject(value)
+		typeName := strings.ToLower(strings.TrimSpace(fields.Get("type").String()))
 		objectRole := role
 		if objectRole == "" {
 			objectRole = roleForContentType(typeName)
 		}
 		for _, field := range []string{"text", "prompt", "instructions", "description", "filename", "file_name", "fileName", "url", "uri", "file_url", "fileUrl", "file_uri", "fileUri"} {
-			if child := value.Get(field); child.Exists() {
+			if child := fields.Get(field); child.Exists() {
 				collectUnifiedModerationValue(child, objectRole, path+"."+field, fieldKind(field), out)
 			}
 		}
 		if objectRole == "tool" || typeName == "tool" || typeName == "function" || strings.Contains(typeName, "tool_") || strings.Contains(typeName, "function_") {
-			if child := value.Get("name"); child.Exists() {
+			if child := fields.Get("name"); child.Exists() {
 				collectUnifiedModerationValue(child, "tool", path+".name", "tool", out)
 			}
 		}
 		for _, field := range []string{"content", "parts", "input", "output", "arguments", "function", "source", "image_url", "file", "files", "attachments", "file_data", "fileData"} {
-			if child := value.Get(field); child.Exists() {
+			if child := fields.Get(field); child.Exists() {
 				childKind := kind
 				if strings.Contains(strings.ToLower(field), "url") || strings.Contains(strings.ToLower(field), "uri") {
 					childKind = "url"
@@ -391,7 +430,7 @@ func appendUnifiedModerationFragment(out *[]ContentModerationFragment, role, kin
 
 func isInlineBase64MediaURL(value string) bool {
 	value = strings.TrimSpace(value)
-	if len(value) < len("data:x;base64,") || !strings.HasPrefix(strings.ToLower(value), "data:") {
+	if len(value) < len("data:x;base64,") || !strings.EqualFold(value[:len("data:")], "data:") {
 		return false
 	}
 	comma := strings.IndexByte(value, ',')

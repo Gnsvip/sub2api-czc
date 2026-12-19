@@ -487,3 +487,136 @@ func TestContentModerationRawRequestCloneMetadataPreservesRepeatedHeaders(t *tes
 	require.Equal(t, []string{"one", "two"}, raw.Headers.Values("X-Test"))
 	require.Equal(t, []byte("raw"), clone.Body)
 }
+
+// Use the existing extractor as the reference for small objects. The large
+// version differs only by ignored padding in each nested object.
+func TestContentModerationIndexedFieldsMatchLookup(t *testing.T) {
+	for _, body := range []string{
+		`{"extra":"PAD","messages":[{"extra":"PAD","role":"user","content":{"extra":"PAD","text":"first","text":"second","fileName":"report","url":"ref"}}]}`,
+		`{"extra":"PAD","in\u0070ut":[{"extra":"PAD","type":"function_call_output","output":"first","output":"last","text":null,"text":"ignore","name":"run"},{"role":"user","content":"continue"}]}`,
+		`{"extra":"PAD","input":[{"extra":"PAD","description":"tool","name":"run","type":"function","arguments":"line\nnext","file_uri":"ref","content":[{"type":"text","te\u0078t":"文档"}]}],"instructions":"system"}`,
+		`{"extra":"PAD","contents":[{"role":"user","parts":[{"extra":"PAD","text":"look","image_url":"DATA:image/png;BASE64,AAA"}]}]}`,
+	} {
+		extract := func(padding string) []ContentModerationFragment {
+			return ExtractContentModerationFragments(ContentModerationProtocolOpenAIResponses, []byte(strings.ReplaceAll(body, "PAD", padding)))
+		}
+		want := extract("")
+		require.NotEmpty(t, want)
+		require.Equal(t, want, extract(strings.Repeat("x", 2048)))
+	}
+	var wide strings.Builder
+	wide.WriteString(`{"extra":"` + strings.Repeat("x", 2048) + `",`)
+	for i := 0; i < 80; i++ {
+		wide.WriteString(`"unused` + strconv.Itoa(i) + `":null,`)
+	}
+	wide.WriteString(`"input":"after limit"}`)
+	fragments := ExtractContentModerationFragments(ContentModerationProtocolOpenAIResponses, []byte(wide.String()))
+	require.Len(t, fragments, 1)
+	require.Equal(t, "after limit", fragments[0].Text)
+}
+
+type moderationHistoryBatchTestCache struct {
+	contentModerationFragmentMapCache
+	batches int
+	fail    bool
+}
+
+func (c *moderationHistoryBatchTestCache) GetFirstFragmentCacheEntry(ctx context.Context, ns string, hashes []string) (string, ContentModerationFragmentCacheEntry, bool, error) {
+	c.batches++
+	if c.fail {
+		return "", ContentModerationFragmentCacheEntry{}, false, errors.New("batch unavailable")
+	}
+	for _, hash := range hashes {
+		value, found, _ := c.GetFragmentResult(ctx, ns, hash)
+		if found && (value == ContentModerationFragmentBlock || value == ContentModerationFragmentRestricted) {
+			return hash, ContentModerationFragmentCacheEntry{Result: value}, true, nil
+		}
+	}
+	return "", ContentModerationFragmentCacheEntry{}, false, nil
+}
+
+func TestContentModerationHistoryScanRefresh(t *testing.T) {
+	for _, test := range []string{"new block", "batch failure", "policy changed", "text changed"} {
+		t.Run(test, func(t *testing.T) {
+			cfg := defaultContentModerationConfig()
+			cfg.Enabled = true
+			cfg.Mode = ContentModerationModePreBlock
+			cfg.KeywordBlockingMode = ContentModerationKeywordModeKeywordOnly
+			cfg.FirstLayerStage = ContentModerationFirstLayerStageEnforce
+			cfg.SecondLayerEnabled = false
+			cache := &moderationHistoryBatchTestCache{}
+			svc := &ContentModerationService{hashCache: cache, repo: &contentModerationTestRepo{}}
+			runtime := &contentModerationRuntimeSnapshot{config: cfg, riskControlEnabled: true, keywordMatcher: newContentModerationKeywordMatcher([]string{"blockedword"}), fragmentCacheNamespace: "test"}
+			scope := NewContentModerationScopeSnapshot(nil, "GPT")
+			body := `{"input":[{"type":"function_call_output","output":"quarterly report"},{"type":"function_call_output","output":"second report"},{"role":"user","content":"continue"}]}`
+			check := func() *ContentModerationDecision {
+				return svc.checkUnifiedFragments(context.Background(), ContentModerationCheckInput{Body: []byte(body), Scope: &scope, Protocol: ContentModerationProtocolOpenAIResponses}, runtime)
+			}
+			require.True(t, check().Allowed)
+			require.True(t, check().Allowed)
+			require.Equal(t, 1, cache.batches)
+			_, history := partitionContentModerationReviewFragments(ExtractContentModerationFragments(ContentModerationProtocolOpenAIResponses, []byte(body)))
+			require.Len(t, history, 2)
+			switch test {
+			case "new block", "batch failure":
+				cache.fail = test == "batch failure"
+				require.NoError(t, cache.PutFragmentResult(context.Background(), "test", history[1].Hash, ContentModerationFragmentBlock, 0, 0, 0))
+			case "policy changed":
+				runtime.keywordMatcher = newContentModerationKeywordMatcher([]string{"quarterly"})
+			case "text changed":
+				body = strings.Replace(body, "second", "blockedword", 1)
+			}
+			require.True(t, check().Blocked)
+			require.Empty(t, svc.fragmentDecisionLocks)
+		})
+	}
+}
+
+func BenchmarkContentModerationLongHistory(b *testing.B) {
+	for _, mib := range []int{1, 32} {
+		// Synthetic tool output and ordinary conversation. No remote calls.
+		var payload strings.Builder
+		payload.WriteString(`{"input":[`)
+		line := `compiler output: check complete, all expected files are present.\n`
+		tool := strings.Repeat(line, (32<<10)/len(line))
+		for i := 0; i < mib*32; i++ {
+			payload.WriteString(`{"type":"function_call_output","output":"` + tool + strconv.Itoa(i) + `"},`)
+		}
+		payload.WriteString(`{"role":"user","content":"summarize the report"}]}`)
+		scope := NewContentModerationScopeSnapshot(nil, "GPT")
+		input := ContentModerationCheckInput{Body: []byte(payload.String()), UserID: 1, Scope: &scope, Protocol: ContentModerationProtocolOpenAIResponses}
+		cfg := defaultContentModerationConfig()
+		cfg.Enabled = true
+		cfg.Mode = ContentModerationModePreBlock
+		cfg.KeywordBlockingMode = ContentModerationKeywordModeKeywordOnly
+		cfg.SecondLayerEnabled = false
+		runtime := &contentModerationRuntimeSnapshot{config: cfg, riskControlEnabled: true, keywordMatcher: newContentModerationKeywordMatcher([]string{"blockedword", "prohibited phrase"}), fragmentCacheNamespace: "bench"}
+		for _, warm := range []bool{false, true} {
+			mode := "cold"
+			if warm {
+				mode = "repeat"
+			}
+			b.Run(strconv.Itoa(mib)+"MiB/"+mode, func(b *testing.B) {
+				cache := &moderationHistoryBatchTestCache{}
+				svc := &ContentModerationService{hashCache: cache, repo: &contentModerationTestRepo{}}
+				check := func() {
+					if !svc.checkUnifiedFragments(context.Background(), input, runtime).Allowed {
+						b.Fatal("unexpected rejection")
+					}
+				}
+				if warm {
+					check()
+				}
+				b.SetBytes(int64(len(input.Body)))
+				b.ReportAllocs()
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					if !warm {
+						svc = &ContentModerationService{hashCache: &moderationHistoryBatchTestCache{}, repo: &contentModerationTestRepo{}}
+					}
+					check()
+				}
+			})
+		}
+	}
+}

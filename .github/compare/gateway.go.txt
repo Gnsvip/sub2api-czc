@@ -72,6 +72,7 @@ func TestGatewayComparison(t *testing.T) {
 	}}, &contentModerationHandlerTestRepo{}, nil, nil, nil, nil, nil, nil)
 	t.Cleanup(h.contentModerationService.Stop)
 	router := gin.New()
+	router.Use(mw.RequestLogger(), mw.Logger(), ContentModerationRequestLifecycle())
 	router.POST("/v1/responses", func(c *gin.Context) {
 		id := int64(3132)
 		c.Set(string(mw.ContextKeyAPIKey), &service.APIKey{ID: 99, GroupID: &id,
@@ -127,11 +128,12 @@ func TestGatewayComparison(t *testing.T) {
 			history := root.Get("input").Array()
 			for j := 0; j < count; j++ {
 				id := fmt.Sprintf("call_%04d", j)
+				wireID := fmt.Sprintf("fc_%04d", j)
 				idx := 2*j + 1
 				require.Greater(t, len(history), idx+1)
-				require.Equal(t, id, history[idx].Get("call_id").String())
+				require.Equal(t, wireID, history[idx].Get("call_id").String())
 				require.Equal(t, "read_file", history[idx].Get("name").String())
-				require.Equal(t, id, history[idx+1].Get("call_id").String())
+				require.Equal(t, wireID, history[idx+1].Get("call_id").String())
 				require.True(t, history[idx+1].Get("output").String() == block+id, "incomplete output %d", j)
 			}
 			require.True(t, strings.Contains(history[0].Raw, "review results") && strings.Contains(history[len(history)-1].Raw, "summarize the report"))

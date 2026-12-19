@@ -43,7 +43,7 @@ jobs:
           base='70db3c66c824845ae792ee9d251ee9dc6c51bcb1'
           old={}
           files=subprocess.check_output(['git','diff','--name-only',base,'HEAD','--','internal/']).decode().splitlines()
-          assert len(files)>=13
+          assert len(files)==18
           for f in files:
               assert f.startswith('backend/internal/') and f.endswith('.go')
               prev=p/f
@@ -87,4 +87,4 @@ jobs:
       - name: Race checks on replay, request model, admission, bootstrap and compression
         working-directory: backend
         run: |
-          go test -tags=unit -race ./internal/pkg/requestmodel ./internal/repository ./internal/service ./internal/handler -run '^(TestCodexRawHTTP|TestCodexReplayBody|TestCodexRequestReplay|TestCodexResponsesBuilderReplay|TestApplyCodexRequestCompression|TestFromBodyCandidates|TestCodexCallOutputGate|TestParseOpenAIResponsesIngressFields|TestOpenAIGatewayHandlerResponses_AstraPro)' -count=1 -timeout=6m
+          go test -tags=unit -race ./internal/server/middleware ./internal/pkg/requestmodel ./internal/repository ./internal/service ./internal/handler -run '^(TestGroupModelAllowlistReadTiming|TestOpenAISlowTiming_|TestCodexRawHTTP|TestCodexReplayBody|TestCodexRequestReplay|TestCodexResponsesBuilderReplay|TestApplyCodexRequestCompression|TestFromBodyCandidates|TestCodexCallOutputGate|TestParseOpenAIResponsesIngressFields|TestOpenAIGatewayHandlerResponses_AstraPro)' -count=1 -timeout=6m

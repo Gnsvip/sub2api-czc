@@ -126,13 +126,13 @@ func (s *IntelligentTestService) UpdateSetting(ctx context.Context, actor int64,
 	if cfg.GroupID < 0 || (setting.TestType == "pelican" && setting.Enabled && cfg.ScheduleEnabled && cfg.GroupID == 0) {
 		return intelligentTestBad("请选择自动测试使用的分组")
 	}
-	if err := validateIntelligentTestConfig(cfg, s.evaluators); err != nil {
+	if err := validateIntelligentTestConfig(cfg, s.evaluators, setting.TestType == "pelican"); err != nil {
 		return err
 	}
 	return s.repo.UpdateSetting(ctx, actor, setting)
 }
 
-func validateIntelligentTestConfig(cfg *IntelligentTestConfig, evaluators map[string]IntelligentTestEvaluator) error {
+func validateIntelligentTestConfig(cfg *IntelligentTestConfig, evaluators map[string]IntelligentTestEvaluator, pelican bool) error {
 	if cfg.VisualPassScore < 0 || cfg.VisualPassScore > 100 {
 		return intelligentTestBad("画面通过分数须为 1–100")
 	}
@@ -144,8 +144,12 @@ func validateIntelligentTestConfig(cfg *IntelligentTestConfig, evaluators map[st
 	if len(cfg.Prompt) == 0 || utf8.RuneCountInString(cfg.Prompt) > 16000 || utf8.RuneCountInString(cfg.Model) > 200 || utf8.RuneCountInString(cfg.ExpectedAnswer) > 200 || utf8.RuneCountInString(cfg.AnswerUnit) > 32 {
 		return intelligentTestBad("prompt/model/answer length is invalid")
 	}
-	if cfg.TimeoutSeconds < 30 || cfg.TimeoutSeconds > 600 {
-		return intelligentTestBad("timeout_seconds must be 30–600")
+	maxTimeout := 600
+	if pelican {
+		maxTimeout = 1200
+	}
+	if cfg.TimeoutSeconds < 30 || cfg.TimeoutSeconds > maxTimeout {
+		return intelligentTestBad(fmt.Sprintf("timeout_seconds must be 30–%d", maxTimeout))
 	}
 	if _, ok := evaluators[cfg.Evaluator]; !ok {
 		return intelligentTestBad("unknown evaluator")
@@ -794,6 +798,9 @@ func (s *IntelligentTestService) run(ctx context.Context, r *IntelligentTestReco
 	timeout := time.Duration(r.ConfigSnapshot.TimeoutSeconds) * time.Second
 	if timeout <= 0 {
 		timeout = 30 * time.Second
+		if r.TestType == "pelican" {
+			timeout = 600 * time.Second
+		}
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -860,7 +867,7 @@ func (s *IntelligentTestService) PreviewEvaluation(ctx context.Context, actor in
 	if len(output) > 512<<10 {
 		return nil, intelligentTestBad("试判输出不能超过 512 KiB")
 	}
-	if err := validateIntelligentTestConfig(&cfg, s.evaluators); err != nil {
+	if err := validateIntelligentTestConfig(&cfg, s.evaluators, cfg.Evaluator == "svg_structure"); err != nil {
 		return nil, err
 	}
 	e := s.evaluators[cfg.Evaluator].Evaluate(output, cfg)
@@ -883,7 +890,7 @@ func (s *IntelligentTestService) Reevaluate(ctx context.Context, actor, id int64
 	}
 	return s.repo.Reevaluate(ctx, actor, id, func(r *IntelligentTestRecord) error {
 		if r.ConfigSnapshot != nil && r.ConfigSnapshot.VisualJudgeEnabled {
-			return intelligentTestBad("视觉评分需要调用模型，请重新运行测试；本地重评不会覆盖已有视觉评分")
+			return intelligentTestBad("本地重评不会覆盖视觉评分，待评分记录请使用「重新评分」")
 		}
 		if r.ConfigSnapshot == nil || r.RawTruncated || strings.TrimSpace(r.Result) == "" {
 			return intelligentTestBad("原始答复或配置不完整，无法自动重评")

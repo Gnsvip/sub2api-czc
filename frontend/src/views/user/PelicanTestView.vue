@@ -26,7 +26,6 @@
           >
             {{ formatSlot(row.created_at) }}
             <span class="mt-1 block" :class="resultTone(row)">{{ resultLabel(row) }}</span>
-            <span v-if="isIncomplete(row)" class="mt-1 block text-amber-700 dark:text-amber-400">{{ t('pelicanTest.incompleteLabel') }}</span>
           </button>
         </div>
         <article v-if="selected" class="relative min-w-0 flex-1 overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-dark-700 dark:bg-dark-800">
@@ -45,7 +44,7 @@
           </div>
           <details class="border-t border-gray-100 p-4 dark:border-dark-700" data-testid="pelican-details">
             <summary class="cursor-pointer text-sm text-gray-500">{{ t('pelicanTest.details') }}</summary>
-            <PelicanVisualAssessment :assessment="selected.visual_judgement" class="mt-4" />
+            <PelicanVisualAssessment v-if="selected.visual_judgement?.state !== 'unavailable'" :assessment="selected.visual_judgement" class="mt-4" />
             <dl class="grid grid-cols-2 gap-3 py-4 text-sm sm:grid-cols-4">
               <div>
                 <dt class="text-xs text-gray-400">{{ t('pelicanTest.time') }}</dt>
@@ -146,7 +145,7 @@ function resultLabel(item: PelicanTestItem) {
   if (isIncomplete(item)) return t('pelicanTest.incompleteLabel')
   if (item.visual_judgement?.state === 'passed') return t('pelicanTest.passed')
   if (item.visual_judgement?.state === 'anomalous') return t('pelicanTest.anomalous')
-  if (item.visual_judgement?.state === 'unavailable') return t('pelicanTest.scoringFailed')
+  if (item.visual_judgement?.state === 'unavailable') return t('pelicanTest.pendingScore')
   return t('pelicanTest.unscored')
 }
 
@@ -157,7 +156,7 @@ function resultTone(item: PelicanTestItem) {
 }
 
 function ribbonTone(item: PelicanTestItem) {
-  if (isIncomplete(item)) return 'bg-amber-600'
+  if (isIncomplete(item) || item.visual_judgement?.state === 'unavailable') return 'bg-amber-600'
   if (item.visual_judgement?.state === 'passed') return 'bg-emerald-700'
   if (item.visual_judgement?.state === 'anomalous') return 'bg-rose-700'
   return 'bg-gray-500'
@@ -195,8 +194,8 @@ onMounted(async () => {
   try {
     const page = await pelicanTestsAPI.list(1, 33, true, listController.signal)
     if (disposed || listController.signal.aborted || !pelican.visible) return
-    items.value = page.items || []
-    const first = items.value.find((item) => (item.has_html ?? !!item.html) && !isIncomplete(item)) ?? items.value[0]
+    items.value = (page.items || []).filter(item => !isIncomplete(item))
+    const first = items.value.find(item => item.has_html ?? !!item.html) ?? items.value[0]
     if (first) void selectResult(first)
   } catch (err) {
     if (disposed || listController.signal.aborted || !pelican.visible) return

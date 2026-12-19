@@ -21,7 +21,7 @@ type IntelligentTestConfig struct {
 	ExpectedAnswer     string                       `json:"expected_answer"`
 	TimeoutSeconds     int                          `json:"timeout_seconds"`
 	// Source marks how the run was created. "pelican-schedule" is the user-page
-	// timer and is hidden from the admin intelligent-test console.
+	// timer and is listed separately in administrator history.
 	Source string `json:"source,omitempty"`
 }
 type IntelligentTestSetting struct {
@@ -55,6 +55,7 @@ type IntelligentTestRecord struct {
 	StartedAt       *time.Time             `json:"started_at"`
 	FinishedAt      *time.Time             `json:"finished_at"`
 	CreatedAt       time.Time              `json:"created_at"`
+	VisualRetrying  bool                   `json:"visual_retrying,omitempty"`
 	LeaseToken      string                 `json:"-"`
 }
 type IntelligentTestCardTest struct {
@@ -85,6 +86,7 @@ type IntelligentTestOverview struct {
 }
 type IntelligentTestFilter struct {
 	// User pelican projections share the exact same visibility query.
+	PelicanSchedule                                                bool
 	PelicanSummary                                                 bool
 	PelicanID                                                      int64
 	Page, PageSize                                                 int
@@ -191,6 +193,8 @@ type IntelligentTestRepository interface {
 	Finish(context.Context, *IntelligentTestRecord) error
 	DeferForCapacity(context.Context, *IntelligentTestRecord) error
 	Cancel(context.Context, int64, int64) (*IntelligentTestRecord, error)
+	ClaimVisualRetry(context.Context, int64, int64) (string, error)
+	FinishVisualRetry(context.Context, *IntelligentTestRecord) error
 	Reevaluate(context.Context, int64, int64, func(*IntelligentTestRecord) error) (*IntelligentTestRecord, error)
 	Capabilities(context.Context, int64, IntelligentTestFilter) ([]AccountCapability, int64, error)
 	PublicRecords(context.Context, int64, IntelligentTestFilter) (*PublicAccountTests, error)

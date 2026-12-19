@@ -53,7 +53,7 @@ class CanvasWrapper(HTMLParser):
                             "display": {"block", "flex", "grid"},
                             "align-items": {"center"}, "justify-content": {"center"},
                             "place-items": {"center"}, "min-height": {"100vh"},
-                            "box-sizing": {"border-box"},
+                            "box-sizing": {"border-box"}, "overflow": {"hidden"},
                         }.get(property_name, set())
                     if not valid:
                         raise ValueError("unsupported_outer_style")
@@ -117,11 +117,28 @@ def normalize_duplicate_classes(svg):
     return svg
 
 
+def fenced_document(output):
+    # Match the preview's first HTML/SVG code fence. Only plain prose and
+    # literal SVG tag examples may surround it, never a second drawing.
+    pattern = r"```(?:html|svg|xml)?[ \t]*\r?\n(.*?)(?:\r?\n```|\Z)"
+    for block in re.finditer(pattern, output, re.I | re.S):
+        if not re.search(r"<(?:html|svg)(?:[\s/>]|$)", block[1], re.I):
+            continue
+        outside = output[:block.start()] + "\n" + output[block.end():]
+        outside = re.sub(r"<svg>\s*(?:\.{3}|…)\s*</svg>|<svg>", "", outside, flags=re.I)
+        if re.search(r"<\s*[a-z!/?]", outside, re.I):
+            raise ValueError("extra_markup")
+        return block[1]
+    return output
+
+
 def checked_svg(output, extracted=False, canvas_style=None):
     from pelican_eval.svg import extract_svg
     # Check the whole answer: JS outside the SVG can drive its animation too.
     if re.search(r"<!\s*(?:DOCTYPE\b(?!\s+html\s*>)|ENTITY)|<\s*script\b|\bon\w+\s*=", output, re.I):
         raise ValueError("unsupported_script")
+    if not extracted:
+        output = fenced_document(output)
     svg = output if extracted else extract_svg(output)
     if not svg:
         raise ValueError("missing_svg")
@@ -230,7 +247,7 @@ def evaluate(payload):
     import pelican_eval.judge as judge_module
 
     threshold = payload.get("threshold", 70)
-    deadline = time.monotonic() + 65.0
+    deadline = time.monotonic() + 110.0
     result = {"state": "unavailable", "threshold": threshold, "reason": "评分暂不可用"}
     try:
         canvas_style = {}
@@ -241,8 +258,25 @@ def evaluate(payload):
         frames = [render_png(checked_svg(animation.bake(t), extracted=True), 512, background) for t in times]
         first = png_bytes(render_png(checked_svg(animation.bake(0.0), extracted=True), 1024, background))
         sheet = png_bytes(contact_sheet(frames, times))
+    except ET.ParseError:
+        result["reason"] = "SVG 格式无效，请检查标签闭合、属性重复或多个根画面"
+        return result
+    except ValueError as exc:
+        result["reason"] = {
+            "unsupported_outer_style": "HTML 外层样式超出评分支持范围",
+            "unsupported_outer_markup": "HTML 外层含额外标签或不支持的属性",
+            "unsupported_outer_content": "画面外还有可见内容",
+            "extra_markup": "代码块外存在其他画面或标签",
+            "incomplete_wrapper": "HTML 外层标签不完整",
+            "unsupported_script": "检测到脚本、事件属性或不安全的文档声明",
+            "unsupported_resource": "画面含外部资源或不支持的嵌入内容",
+            "missing_svg": "没有找到完整的 SVG 画面",
+            "svg_too_complex": "SVG 节点超过 2000 个",
+            "unsupported_canvas": "画布尺寸或宽高比超出限制",
+        }.get(str(exc), "画面参数或动画格式不受支持")
+        return result
     except Exception:
-        result["reason"] = "画面无法按评分规则渲染，或包含脚本、外部样式/资源及多个画面；未判定画面质量"
+        result["reason"] = "无法渲染动画采样帧，请检查 SVG 和动画格式"
         return result
     try:
         subject = payload.get("subject", "鹈鹕")
@@ -272,10 +306,13 @@ def evaluate(payload):
                       reason=judgement["observations"][:1600], dimensions=dimensions,
                       rubric=JUDGE_VERSION if subject == "鹈鹕" else "animal-judge-v1", judge_model=cfg.model[:200], sample_count=len(samples),
                       frame_times=times, checklist=judgement["checklist"])
+    except judge_module.JudgeConfigError:
+        result["reason"] = "视觉评审配置不完整，请检查模型和协议设置"
     except Exception:
         # Do not expose endpoints, credentials, provider bodies or raw model
         # output in public test results, stderr, or server logs.
-        result["reason"] = "视觉评审未完成，请检查评审配置或稍后重试；未判定画面质量"
+        result["reason"] = ("视觉评审超时，请稍后重试" if time.monotonic() >= deadline
+                            else "评审服务请求失败或未返回有效评分，请检查模型配置或稍后重试")
     return result
 
 

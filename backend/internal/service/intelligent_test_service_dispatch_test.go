@@ -98,3 +98,63 @@ func (r *startEnqueuedRepo) ClaimID(_ context.Context, id int64) (*IntelligentTe
 }
 
 func (r *startEnqueuedRepo) Finish(context.Context, *IntelligentTestRecord) error { return nil }
+
+type pelicanRetryRepo struct {
+	IntelligentTestRepository
+	record *IntelligentTestRecord
+	saved  *IntelligentTestRecord
+}
+
+func (r *pelicanRetryRepo) IsAdmin(_ context.Context, actor int64) (bool, error) {
+	return actor == 9, nil
+}
+
+func (r *pelicanRetryRepo) Get(context.Context, int64) (*IntelligentTestRecord, error) {
+	return r.record, nil
+}
+
+func (r *pelicanRetryRepo) ClaimVisualRetry(context.Context, int64, int64) (string, error) {
+	return "lease", nil
+}
+
+func (r *pelicanRetryRepo) FinishVisualRetry(_ context.Context, record *IntelligentTestRecord) error {
+	r.saved = record
+	return nil
+}
+
+func TestAutoPelicanRetryUsesSavedPictureOnly(t *testing.T) {
+	ctx := context.Background()
+	cfg := IntelligentTestConfig{Evaluator: "svg_structure", Prompt: "original", VisualJudgeEnabled: true, TimeoutSeconds: 1200, VisualPassScore: 65}
+	evaluators := DefaultIntelligentTestEvaluators()
+	require.NoError(t, validateIntelligentTestConfig(&cfg, evaluators, true))
+	require.Error(t, validateIntelligentTestConfig(&cfg, evaluators, false))
+	cfg.TimeoutSeconds++
+	require.Error(t, validateIntelligentTestConfig(&cfg, evaluators, true))
+	cfg.TimeoutSeconds = 600
+	const drawing = "<html><body><svg></svg></body></html>"
+	repo := &pelicanRetryRepo{record: &IntelligentTestRecord{
+		ID: 7, TestType: "pelican", Status: "completed", Result: drawing, RawTruncated: true, ConfigSnapshot: &cfg,
+		Evaluation: map[string]any{"visual_judgement": unavailablePelicanAssessment(65, "error")},
+	}}
+	var calls int
+	svc := &IntelligentTestService{repo: repo, runCtx: ctx, visualJudge: func(_ context.Context, output, prompt string, threshold int) *PelicanVisualAssessment {
+		calls++
+		if output != drawing || prompt != "original" || threshold != 65 {
+			t.Error("review did not use the original drawing, subject and threshold")
+		}
+		score := 78.0
+		return &PelicanVisualAssessment{State: "passed", Score: &score, Threshold: threshold}
+	}}
+	require.ErrorIs(t, svc.RetryVisual(ctx, 1, 7), ErrIntelligentTestForbidden)
+	repo.record.Result = "<html><svg>"
+	require.Error(t, svc.RetryVisual(ctx, 9, 7))
+	repo.record.Result = drawing
+	require.NoError(t, svc.RetryVisual(ctx, 9, 7))
+	svc.wg.Wait()
+	require.NotNil(t, repo.saved)
+	require.Equal(t, "lease", repo.saved.LeaseToken)
+	require.Equal(t, "completed", repo.saved.Status)
+	require.Equal(t, 78.0, *repo.saved.Score)
+	require.Error(t, svc.RetryVisual(ctx, 9, 7))
+	require.Equal(t, 1, calls)
+}

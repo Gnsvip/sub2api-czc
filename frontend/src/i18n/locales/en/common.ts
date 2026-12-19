@@ -510,7 +510,7 @@ export default {
     passed: 'Passed',
     anomalous: 'Anomalous',
     unscored: 'Unscored',
-    scoringFailed: 'Scoring failed',
+    pendingScore: 'Awaiting score',
     details: 'Score and test details',
     empty: 'No results in the last 24 hours. Wait for the next automatic run.',
     time: 'Requested at (Beijing)',

@@ -171,6 +171,7 @@ func (h *IntelligentTestHandler) Records(c *gin.Context) {
 	if !ok {
 		return
 	}
+	f.PelicanSchedule = c.Query("pelican_schedule") == "true"
 	out, err := h.svc.Records(c.Request.Context(), actor, f)
 	if !response.ErrorFrom(c, err) {
 		response.Success(c, out)
@@ -281,6 +282,20 @@ func (h *IntelligentTestHandler) Cancel(c *gin.Context) {
 	out, err := h.svc.Cancel(c.Request.Context(), actor, id)
 	if !response.ErrorFrom(c, err) {
 		response.Success(c, out)
+	}
+}
+
+func (h *IntelligentTestHandler) RetryVisual(c *gin.Context) {
+	actor, ok := intelligentAdminActor(c)
+	if !ok {
+		return
+	}
+	id, ok := IntelligentTestParamID(c, "id")
+	if !ok {
+		return
+	}
+	if err := h.svc.RetryVisual(c.Request.Context(), actor, id); !response.ErrorFrom(c, err) {
+		response.Success(c, gin.H{"visual_retrying": true})
 	}
 }
 

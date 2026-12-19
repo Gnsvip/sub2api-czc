@@ -175,7 +175,7 @@ func applyCodexHTTPWireMetadata(req *http.Request, body []byte, account *Account
 	if req == nil || account == nil || !account.IsOpenAI() || !account.IsOpenAIOAuthLike() {
 		return body, nil
 	}
-	root := gjson.ParseBytes(body)
+	root := parseRawJSONView(body)
 	if !root.IsObject() {
 		return body, nil
 	}

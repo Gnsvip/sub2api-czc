@@ -208,3 +208,56 @@ func TestDoOpenAIUpstreamKeepsCodexBodyWhenAccountSwitchOff(t *testing.T) {
 	require.Empty(t, upstream.header.Get("Content-Encoding"))
 	require.Equal(t, body, upstream.body)
 }
+
+func TestCodexRequestReplayUsesIndependentReaders(t *testing.T) {
+	body := []byte(`{"model":"gpt-6-astra","input":"` + strings.Repeat("hello", 8192) + `"}`)
+	req := newCodexUpstreamTestRequest(t, chatgptCodexURL, body)
+	useOpenAIReplayBytes(req, body)
+	r1, err := req.GetBody()
+	require.NoError(t, err)
+	r2, err := req.GetBody()
+	require.NoError(t, err)
+	_, err = io.ReadFull(r1, make([]byte, 11))
+	require.NoError(t, err)
+	require.Equal(t, body, readRequestBody(t, r2))
+	require.Equal(t, body[11:], readRequestBody(t, r1))
+	require.NoError(t, applyCodexRequestCompression(req, codexCompressionEnabledAccount()))
+	replay, err := req.GetBody()
+	require.NoError(t, err)
+	wire := readRequestBody(t, replay)
+	require.Equal(t, wire, readRequestBody(t, req.Body))
+	require.Equal(t, body, decodeZstd(t, wire))
+	req.GetBody = nil
+	useOpenAIReplayBytes(req, wire)
+	require.Nil(t, req.GetBody, "one-shot body must not become replayable")
+}
+
+func TestCodexResponsesBuilderReplayMatchesFinalBody(t *testing.T) {
+	svc := &OpenAIGatewayService{cfg: codexProbeConfig(nil), tiboRouteDisabled: true}
+	account := codexCompressionEnabledAccount()
+	account.Credentials = map[string]any{"access_token": "synthetic-access", "chatgpt_account_id": "synthetic-account"}
+	for _, passthrough := range []bool{false, true} {
+		c := codexSourceTestContext(codexSourceTestUA, "codex_cli_rs", "0.0.0")
+		body := codexCompressionTestBody()
+		var req *http.Request
+		var err error
+		if passthrough {
+			req, err = svc.buildUpstreamRequestOpenAIPassthrough(context.Background(), c, account, body, "synthetic-access")
+		} else {
+			req, err = svc.buildUpstreamRequest(context.Background(), c, account, body, "synthetic-access", true, "", true)
+		}
+		require.NoError(t, err)
+		require.NotNil(t, req.GetBody)
+		expected := readRequestBody(t, req.Body)
+		require.Contains(t, string(expected), "client_metadata")
+		require.Equal(t, int64(len(expected)), req.ContentLength)
+		for i := 0; i < 2; i++ {
+			r, err := req.GetBody()
+			require.NoError(t, err)
+			require.Equal(t, expected, readRequestBody(t, r))
+			require.NoError(t, r.Close())
+		}
+		require.NoError(t, applyCodexRequestCompression(req, account))
+		require.Equal(t, expected, decodeZstd(t, readRequestBody(t, req.Body)))
+	}
+}

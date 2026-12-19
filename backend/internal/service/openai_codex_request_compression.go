@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -44,6 +45,16 @@ func isCodexResponsesUpstreamRequest(req *http.Request) bool {
 		strings.TrimSuffix(req.URL.Path, "/") == endpoint.Path
 }
 
+// Both Responses builders have the final immutable slice at this point.
+// Each replay gets an independent cursor. Later rewrites (including Lite
+// compatibility and compression) must replace GetBody with their own bytes.
+func useOpenAIReplayBytes(req *http.Request, body []byte) {
+	if len(body) == 0 || req.GetBody == nil || req.ContentLength != int64(len(body)) {
+		return
+	}
+	req.GetBody = func() (io.ReadCloser, error) { return httputil.NewPrereadBody(body), nil }
+}
+
 // applyCodexRequestCompression compresses the final body of an upstream request
 // to the ChatGPT Codex Responses endpoint with zstd when the account enables it,
 // as the official Codex client does when signed in with ChatGPT. It must run
@@ -62,8 +73,7 @@ func applyCodexRequestCompression(req *http.Request, account *Account) error {
 	if err != nil {
 		return fmt.Errorf("read codex request body for compression: %w", err)
 	}
-	body, err := io.ReadAll(bodyReader)
-	_ = bodyReader.Close()
+	body, err := httputil.ReadReplayBody(bodyReader)
 	if err != nil {
 		return fmt.Errorf("read codex request body for compression: %w", err)
 	}
@@ -81,10 +91,8 @@ func applyCodexRequestCompression(req *http.Request, account *Account) error {
 		_ = req.Body.Close()
 	}
 	req.Body = io.NopCloser(bytes.NewReader(compressed))
-	req.GetBody = func() (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader(compressed)), nil
-	}
 	req.ContentLength = int64(len(compressed))
+	useOpenAIReplayBytes(req, compressed)
 	req.Header.Del("Content-Length")
 	req.Header.Set("Content-Encoding", codexRequestContentEncoding)
 	return nil

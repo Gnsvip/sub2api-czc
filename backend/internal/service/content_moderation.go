@@ -862,6 +862,7 @@ type ContentModerationService struct {
 	secondLayerCacheMisses        atomic.Int64
 	secondLayerCacheWrites        atomic.Int64
 	secondLayerCacheErrors        atomic.Int64
+	historyScans                  contentModerationHistoryScans
 	fragmentDecisionMu            sync.Mutex
 	fragmentDecisionLocks         map[string]*contentModerationFragmentDecisionLock
 	secondLayerReviewMu           sync.Mutex

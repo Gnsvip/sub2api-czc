@@ -20,7 +20,7 @@
               <label class="text-xs text-gray-500">账号池 / 分组<select v-model="filters.group_id" class="input mt-1.5"><option value="">全部账号池</option><option v-for="group in groups" :key="group.id" :value="String(group.id)">{{ group.name }}</option></select></label>
               <label class="text-xs text-gray-500">账号状态<select v-model="filters.account_status" class="input mt-1.5"><option value="">全部状态</option><option value="schedulable">正常</option><option value="error">异常</option><option value="disabled">停用</option></select></label>
             </template>
-            <label class="text-xs text-gray-500">测试类型<select v-model="filters.test_type" class="input mt-1.5"><option value="">全部测试</option><option v-for="setting in settings" :key="setting.test_type" :value="setting.test_type">{{ setting.name || testName(setting.test_type) }}</option></select></label>
+            <label class="text-xs text-gray-500">测试类型<select v-model="filters.test_type" class="input mt-1.5"><option value="">{{ mode === 'history' ? '全部手动测试' : '全部测试' }}</option><option v-if="mode === 'history'" value="pelican-schedule">鹈鹕定时测试</option><option v-for="setting in settings" :key="setting.test_type" :value="setting.test_type">{{ setting.name || testName(setting.test_type) }}</option></select></label>
             <label class="text-xs text-gray-500">测试结果<select v-model="filters.status" class="input mt-1.5"><option value="">全部结果</option><option v-for="(label, value) in statusLabels" :key="value" :value="value">{{ label }}</option></select></label>
             <template v-if="mode === 'history'">
               <label class="text-xs text-gray-500">开始时间<input v-model="filters.from" type="datetime-local" class="input mt-1.5" /></label>
@@ -135,6 +135,10 @@ function applyFilters() {
   for (const [key, value] of Object.entries(filters)) { if (value !== '' && value !== false) next[key] = value }
   if (props.mode === 'history') {
     if (filters.search && !/^[1-9]\d*$/.test(filters.search)) { error.value = '请输入有效的账号编号'; return }
+    if (filters.test_type === 'pelican-schedule') {
+      next.test_type = 'pelican'
+      next.pelican_schedule = true
+    }
     delete next.search; next.account_id = filters.search || undefined
     for (const key of ['from', 'to'] as const) if (filters[key]) next[key] = new Date(filters[key]).toISOString()
     if (filters.from && filters.to && filters.from > filters.to) { error.value = '结束时间不能早于开始时间'; return }

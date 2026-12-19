@@ -55,7 +55,7 @@ const messages = {
     pelicanTest: {
       subtitle: '每半小时自动', passed: '通过', anomalous: '异常', unscored: '未评分', details: '评分与测试详情',
       empty: '暂无测试结果',
-      scoringFailed: '评分失败',
+      pendingScore: '待评分',
       time: '发起时间（北京）',
       group: '测试分组',
       model: '模型',
@@ -149,7 +149,7 @@ describe('PelicanTestView', () => {
     vi.mocked(pelicanTestsAPI.visibility).mockRejectedValueOnce(new Error('offline'))
     expect(await store.refresh()).toBe(false)
   })
-  it('selects a complete result and labels interrupted attempts without rendering partial HTML', async () => {
+  it('hides interrupted attempts and shows a complete picture as awaiting a score', async () => {
     const base = {
       model: 'gpt-6-astra', group_name: 'GPT-PRO', reasoning_effort: 'low',
       prompt: 'draw', created_at: '2026-09-24T06:00:00Z', duration_ms: 90053
@@ -166,15 +166,10 @@ describe('PelicanTestView', () => {
     await flushPromises()
     await loadPreview(wrapper)
     expect(wrapper.get('iframe').attributes('srcdoc')).toContain('id="complete"')
-    const buttons = wrapper.findAll('button')
-    expect(buttons[0].text()).toContain('输出未完成')
-    expect(buttons[1].text()).toContain('输出未完成')
-    expect(buttons[2].text()).toContain('评分失败')
-    await buttons[0].trigger('click')
-    expect(wrapper.find('iframe').exists()).toBe(false)
-    expect(wrapper.get('article > p[role="status"]').text()).toContain('未返回完整内容')
-    await buttons[1].trigger('click')
-    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('输出未完成')
+    expect(wrapper.text()).not.toContain('评分失败')
+    expect(wrapper.text()).not.toContain('评审超时')
+    expect(wrapper.get('[data-testid="pelican-ribbon"]').text()).toBe('待评分')
     wrapper.unmount()
   })
 

@@ -77,7 +77,7 @@ class Judge:
     def evaluate(self, first_frame: bytes, contact_sheet: bytes, animated: bool, deadline: float | None = None) -> dict:
         """同一组画面独立评 samples 次后取平均；SVG 里没有动画时 animation_quality 记 0。"""
         images = [base64.b64encode(png).decode() for png in (first_frame, contact_sheet)]
-        deadline = deadline if deadline is not None else time.monotonic() + 65.0
+        deadline = deadline if deadline is not None else time.monotonic() + 110.0
         samples = []
         failures = 0
         with ThreadPoolExecutor(self.config.samples) as pool:

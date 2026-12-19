@@ -237,7 +237,7 @@ func (r *intelligentTestRepository) UserPelicanTests(ctx context.Context, f serv
 FROM account_tests t
 JOIN accounts a ON a.id=t.account_id
 JOIN test_settings s ON s.test_type=t.test_type
-WHERE t.test_type='pelican' AND t.status NOT IN ('queued','running','cancelled')
+WHERE t.test_type='pelican' AND t.status IN ('completed','success')
   AND s.enabled AND s.user_visible
   AND (s.config->>'group_id')::bigint=$1
   AND t.config_snapshot->>'group_id'=s.config->>'group_id'
@@ -255,16 +255,14 @@ WHERE t.test_type='pelican' AND t.status NOT IN ('queued','running','cancelled')
 		base += " AND t.id=$2"
 		args = append(args, f.PelicanID)
 	}
-	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) `+base, args...).Scan(&out.Total); err != nil {
-		return nil, err
-	}
-	limitParam := len(args) + 1
-	args = append(args, f.PageSize, (f.Page-1)*f.PageSize)
+	// A completed transport can still contain truncated HTML. Stream the
+	// group's 24-hour window and paginate only after validating the preview.
+	offset := (f.Page - 1) * f.PageSize
 	rows, err := r.db.QueryContext(ctx, `SELECT t.id,t.status,t.result,t.model,t.created_at,t.finished_at,t.duration_ms,
 COALESCE((SELECT name FROM groups WHERE id=$1 AND deleted_at IS NULL),''),
 COALESCE(NULLIF(t.config_snapshot#>>'{execution,reasoning_effort}',''),'low'),
 COALESCE(NULLIF(t.input,''),NULLIF(t.config_snapshot->>'prompt',''),''),t.evaluation
-`+base+fmt.Sprintf(" ORDER BY t.id DESC LIMIT $%d OFFSET $%d", limitParam, limitParam+1), args...)
+`+base+" ORDER BY t.id DESC", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -276,20 +274,24 @@ COALESCE(NULLIF(t.input,''),NULLIF(t.config_snapshot->>'prompt',''),''),t.evalua
 		if err := rows.Scan(&item.ID, &item.Status, &raw, &item.Model, &item.CreatedAt, &item.FinishedAt, &item.DurationMS, &item.GroupName, &item.ReasoningEffort, &item.Prompt, &assessment); err != nil {
 			return nil, err
 		}
+		if item.Status != "completed" && item.Status != "success" {
+			continue
+		}
+		item.HTML, item.PreviewIssue = service.PreviewIntelligentTestHTML(raw)
+		if item.HTML == "" {
+			continue
+		}
+		out.Total++
+		if out.Total <= int64(offset) || len(out.Items) >= f.PageSize {
+			continue
+		}
 		var evaluation map[string]any
 		if err := json.Unmarshal(assessment, &evaluation); err != nil {
 			return nil, err
 		}
 		public := service.PublicIntelligentAssessment(evaluation)
 		item.VisualJudgement, _ = public["visual_judgement"].(*service.PelicanVisualAssessment)
-		if item.Status != "completed" && item.Status != "success" {
-			// Preserve the history entry, but do not present interrupted output
-			// as a successfully generated picture.
-			item.PreviewIssue = "incomplete"
-		} else {
-			item.HTML, item.PreviewIssue = service.PreviewIntelligentTestHTML(raw)
-		}
-		item.HasHTML = item.HTML != ""
+		item.HasHTML = true
 		if f.PelicanSummary {
 			item.HTML = ""
 		}

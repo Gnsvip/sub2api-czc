@@ -23,7 +23,9 @@ import (
 // drained by Claim in arrival order.
 const intelligentClaimPickSQL = `SELECT q.id FROM account_tests q WHERE q.status='queued' AND q.available_at<=NOW() ORDER BY q.available_at,q.id FOR UPDATE SKIP LOCKED LIMIT 1`
 
-const intelligentStartSetSQL = `status='running',queue_reason='',started_at=NOW(),lease_token=$1,lease_until=NOW()+make_interval(secs=>LEAST(600,GREATEST(30,(t.config_snapshot->>'timeout_seconds')::integer))+90),anti_degradation=false`
+const intelligentStartSetSQL = `status='running',queue_reason='',started_at=NOW(),lease_token=$1,lease_until=NOW()+make_interval(secs=>
+  CASE WHEN t.test_type='pelican' THEN LEAST(1200,GREATEST(30,COALESCE(NULLIF((t.config_snapshot->>'timeout_seconds')::integer,0),600)))+150
+       ELSE LEAST(600,GREATEST(30,(t.config_snapshot->>'timeout_seconds')::integer))+90 END),anti_degradation=false`
 
 // Recheck current switches and membership before claiming queued work. Stopping
 // the timer or changing its group must not leave old scheduled calls runnable.

@@ -109,7 +109,7 @@ func TestAutoPelicanWorkerVisualScoring(t *testing.T) {
 	require.InDelta(t, 80, *result.Score, 0.01)
 	require.EqualValues(t, 3, requests.Load())
 	require.Len(t, result.FrameTimes, 6)
-	result = runAutoPelicanJudge(context.Background(), "将以下内容保存为 HTML。\n```html\n"+`<!DOCTYPE html><html style="padding:0"><head><meta charset="utf-8"><title>动画</title></head><body style="margin: 0px 0; padding:0; min-height:100vh; display:grid; place-items:center; background:#eaf4ef">`+svg+"</body></html>\n```\n可直接打开。", intelligentAnimalHTMLPrompt("豆娘"), 70)
+	result = runAutoPelicanJudge(context.Background(), "将以下内容保存为 HTML，其中包含 <svg>。\n```html\n"+`<!DOCTYPE html><html style="padding:0"><head><meta charset="utf-8"><title>动画</title></head><body style="margin: 0px 0; padding:0; min-height:100vh; display:grid; place-items:center; overflow:hidden; background:#eaf4ef">`+svg+"</body></html>\n```\n可直接打开 <svg>...</svg>。", intelligentAnimalHTMLPrompt("豆娘"), 70)
 	require.Equal(t, "passed", result.State, result.Reason)
 	require.Equal(t, "animal-judge-v1", result.Rubric)
 	require.EqualValues(t, 3, animalRequests.Load(), "every review must judge the requested species")
@@ -142,6 +142,11 @@ func TestAutoPelicanWorkerVisualScoring(t *testing.T) {
 	beforeUnsafe := requests.Load()
 	for _, unsafe := range []string{
 		svg + `<script>draw()</script>`,
+		"```svg\n" + svg + "\n```\n<script>draw()</script>",
+		"```svg\n" + svg + "\n```\n<img src='https://example.invalid/x'>",
+		"```svg\n" + svg + "\n```\n<svg><circle/></svg>",
+		"<style>svg{opacity:0}</style>\n```svg\n" + svg + "\n```",
+		`<html><body style="overflow:scroll">` + svg + `</body></html>`,
 		`<html><body style="opacity:0">` + svg + `</body></html>`,
 		`<html><body style="margin:0;position:fixed">` + svg + `</body></html>`,
 		`<html><body style="margin:0;display:none">` + svg + `</body></html>`,

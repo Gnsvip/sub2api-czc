@@ -35,7 +35,7 @@ const intelligentAdminManualSQL = `COALESCE(t.config_snapshot->>'source','') <> 
   WHERE (r.request_key LIKE 'pelican-slot-%' OR r.request_key LIKE 'pelican-hourly-%')
     AND t.id = ANY(r.record_ids)
 )`
-const intelligentRecordColumns = `t.id,t.account_id,t.test_type,t.status,t.score,t.result,t.result_image,t.input,t.raw_response,t.raw_truncated,t.error_message,t.duration_ms,t.model,t.anti_degradation,t.config_snapshot,t.evaluation,t.started_at,t.finished_at,t.created_at,COALESCE(t.lease_token,''),t.queue_reason,t.available_at`
+const intelligentRecordColumns = `t.id,t.account_id,t.test_type,t.status,t.score,t.result,t.result_image,t.input,t.raw_response,t.raw_truncated,t.error_message,t.duration_ms,t.model,t.anti_degradation,t.config_snapshot,t.evaluation,t.started_at,t.finished_at,t.created_at,CASE WHEN t.lease_until<=NOW() AND t.status IN ('completed','success') THEN '' ELSE COALESCE(t.lease_token,'') END,t.queue_reason,t.available_at`
 const intelligentSummaryColumns = `t.id,t.account_id,t.test_type,t.status,t.score,LEFT(t.result,1200),t.result_image,'','',t.raw_truncated,t.error_message,t.duration_ms,t.model,t.anti_degradation,'{}'::jsonb,t.evaluation,t.started_at,t.finished_at,t.created_at,'',t.queue_reason,t.available_at`
 
 type intelligentScanner interface{ Scan(...any) error }
@@ -50,6 +50,7 @@ func scanIntelligentRecord(row intelligentScanner) (*service.IntelligentTestReco
 	if err != nil {
 		return nil, err
 	}
+	r.VisualRetrying = r.TestType == "pelican" && (r.Status == "completed" || r.Status == "success") && r.LeaseToken != ""
 	r.ConfigSnapshot = &service.IntelligentTestConfig{}
 	if err := json.Unmarshal(cfg, r.ConfigSnapshot); err != nil {
 		return nil, err
@@ -196,7 +197,11 @@ func intelligentRecordWhere(f service.IntelligentTestFilter) *intelligentWhere {
 	if f.OnlyAbnormal {
 		w.parts = append(w.parts, `(t.status IN ('failed','rate_limited','account_error','model_error','request_error','network_error','suspected_degradation') OR t.evaluation->>'answer_verdict' IN ('incorrect','undetermined'))`)
 	}
-	w.parts = append(w.parts, intelligentAdminManualSQL)
+	if f.PelicanSchedule {
+		w.parts = append(w.parts, "t.test_type='pelican' AND NOT ("+intelligentAdminManualSQL+")")
+	} else {
+		w.parts = append(w.parts, intelligentAdminManualSQL)
+	}
 	return w
 }
 func (r *intelligentTestRepository) Records(ctx context.Context, f service.IntelligentTestFilter) (*service.IntelligentTestRecords, error) {

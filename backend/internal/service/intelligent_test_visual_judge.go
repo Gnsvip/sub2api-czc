@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"math"
 	"os"
 	"os/exec"
@@ -84,18 +85,20 @@ func runAutoPelicanJudge(ctx context.Context, output, prompt string, threshold i
 	if animal == "" {
 		return unavailablePelicanAssessment(threshold, "未识别测试题目中的主角，未判定画面质量")
 	}
-	if !pelicanJudgeConfigured() || len(output) > 256<<10 {
-		return fallback
+	if !pelicanJudgeConfigured() {
+		return unavailablePelicanAssessment(threshold, "视觉评分环境或模型配置不完整")
 	}
-	// Generation has its own deadline. The queue lease reserves 90 seconds;
-	// judging (including waiting for a worker) must finish within that reserve.
-	ctx, cancel := context.WithTimeout(ctx, 75*time.Second)
+	if len(output) > 256<<10 {
+		return unavailablePelicanAssessment(threshold, "原始答复超过 256 KiB 评分上限")
+	}
+	// Independent of generation. The lease also leaves time for persistence.
+	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 	select {
 	case pelicanJudgeSlots <- struct{}{}:
 		defer func() { <-pelicanJudgeSlots }()
 	case <-ctx.Done():
-		return fallback
+		return unavailablePelicanAssessment(threshold, "等待视觉评分工作进程超时或已取消")
 	}
 	dir, err := os.MkdirTemp("", "sub2api-pelican-")
 	if err != nil {
@@ -142,6 +145,9 @@ func runAutoPelicanJudge(ctx context.Context, output, prompt string, threshold i
 	// stderr may contain provider responses; discard it rather than persist
 	// credentials or raw errors in a public result.
 	if err := cmd.Run(); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return unavailablePelicanAssessment(threshold, "视觉评分超过 120 秒，请稍后重试")
+		}
 		return fallback
 	}
 	return decodePelicanVisualAssessment(stdout.Bytes(), threshold)
@@ -205,4 +211,57 @@ func publicPelicanVisualAssessment(evaluation map[string]any) *PelicanVisualAsse
 		return nil
 	}
 	return &result
+}
+
+// RetryVisual scores the saved output and original prompt. RawTruncated only
+// describes the diagnostic stream, not the completeness of Result.
+func (s *IntelligentTestService) RetryVisual(ctx context.Context, actor, id int64) error {
+	if err := s.authorize(ctx, actor); err != nil {
+		return err
+	}
+	r, err := s.repo.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	visual := publicPelicanVisualAssessment(r.Evaluation)
+	if r.TestType != "pelican" || (r.Status != "completed" && r.Status != "success") ||
+		r.ConfigSnapshot == nil || !r.ConfigSnapshot.VisualJudgeEnabled || r.ConfigSnapshot.Evaluator != "svg_structure" ||
+		visual == nil || visual.State != "unavailable" {
+		return intelligentTestBad("只能重评已生成且待评分的鹈鹕画面")
+	}
+	if preview, _ := PreviewIntelligentTestHTML(r.Result); preview == "" || len(r.Result) > intelligentPelicanHTMLLimit {
+		return intelligentTestBad("画面不完整或超出大小限制，无法重新评分")
+	}
+	if s.visualJudge == nil && !pelicanJudgeConfigured() {
+		return intelligentTestBad("请先检查视觉评审模型和评分环境")
+	}
+
+	s.mu.Lock()
+	runCtx := s.runCtx
+	if runCtx == nil || runCtx.Err() != nil {
+		s.mu.Unlock()
+		return intelligentTestBad("评分服务尚未就绪")
+	}
+	s.wg.Add(1)
+	s.mu.Unlock()
+	r.LeaseToken, err = s.repo.ClaimVisualRetry(ctx, actor, id)
+	if err != nil {
+		s.wg.Done()
+		return err
+	}
+	go func() {
+		defer s.wg.Done()
+		defer func() {
+			if recover() != nil {
+				slog.Error("pelican visual retry interrupted", "id", id)
+			}
+		}()
+		s.scorePelican(runCtx, r)
+		saveCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := s.repo.FinishVisualRetry(saveCtx, r); err != nil {
+			slog.Error("cannot save pelican visual retry", "id", id)
+		}
+	}()
+	return nil
 }

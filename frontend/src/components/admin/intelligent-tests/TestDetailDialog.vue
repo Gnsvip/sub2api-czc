@@ -20,6 +20,12 @@
         <p v-if="execution.tls_reason" class="mt-2 text-xs text-amber-700">{{ execution.tls_reason }}</p>
       </section>
       <TestAssessment :assessment="record.evaluation" :status="record.status" :public-view="publicView" />
+      <div v-if="canRetryVisual" class="flex flex-wrap items-center gap-3 text-sm">
+        <button type="button" class="btn btn-secondary" :disabled="actionBusy || record.visual_retrying" @click="retryVisual">
+          {{ record.visual_retrying || actionBusy ? '评分中…' : '重新评分' }}
+        </button>
+        <span class="text-xs text-gray-500">仅调用视觉评审模型，可能产生费用。保留原动画，不重新生成。</span>
+      </div>
       <dl v-if="!publicView && record.evaluation?.expected_answer" class="grid grid-cols-2 gap-3 text-sm">
         <div><dt class="text-xs text-gray-500">标准答案</dt><dd class="break-words">{{ record.evaluation.expected_answer }}</dd></div>
         <div><dt class="text-xs text-gray-500">抽取答案</dt><dd class="break-words">{{ record.evaluation.actual_answer || '无法唯一确定' }}</dd></div>
@@ -44,7 +50,7 @@
         <button v-if="record && !publicView" class="btn btn-secondary" @click="emit('history', record.account_id, record.test_type)">查看历史测试</button>
         <button v-if="canReevaluate" class="btn btn-secondary" :disabled="actionBusy" @click="act('reevaluate')">按 B 方案重新评估（不调用模型）</button>
         <button v-if="record?.status === 'queued' && !publicView" class="btn btn-secondary" :disabled="actionBusy" @click="act('cancel')">取消排队</button>
-        <button v-if="record && !publicView" class="btn btn-primary" :disabled="isPending(record.status) || running" @click="emit('run', record.account_id, record.test_type)">重新测试</button>
+        <button v-if="record && !publicView" class="btn btn-primary" :disabled="isPending(record.status) || running || actionBusy || record.visual_retrying" @click="emit('run', record.account_id, record.test_type)">重新测试</button>
         <button class="btn btn-secondary" @click="emit('close')">关闭</button>
       </div>
     </template>
@@ -71,9 +77,32 @@ const execution = computed(() => {
 const loading = ref(false), error = ref('')
 const actionBusy = ref(false), actionError = ref('')
 const { copied, copyToClipboard } = useClipboard()
+const canRetryVisual = computed(() => {
+  const item = record.value
+  return !props.publicView && item?.test_type === 'pelican' && !!item.result &&
+    ['completed', 'success'].includes(item.status) && item.evaluation?.visual_judgement?.state === 'unavailable'
+})
+async function retryVisual() {
+  const item = record.value
+  if (!canRetryVisual.value || !item || actionBusy.value || item.visual_retrying) return
+  const version = ++requestVersion
+  clearTimeout(timer)
+  actionBusy.value = true
+  actionError.value = ''
+  try {
+    await intelligentTestsAPI.retryVisual(item.id)
+    if (version !== requestVersion) return
+    item.visual_retrying = true
+    timer = setTimeout(load, 5000)
+  } catch (err) {
+    if (version === requestVersion) actionError.value = extractApiErrorMessage(err, '提交重新评分失败')
+  } finally {
+    actionBusy.value = false
+  }
+}
 const canReevaluate = computed(() => {
   const item = record.value
-  return !props.publicView && item && !item.raw_truncated && item.evaluation?.evaluator_version !== currentEvaluatorVersion && !!item.result &&
+  return !props.publicView && item && !item.evaluation?.visual_judgement && !item.raw_truncated && item.evaluation?.evaluator_version !== currentEvaluatorVersion && !!item.result &&
     (['success', 'suspected_degradation', 'completed'].includes(item.status) || (item.status === 'failed' && !!item.evaluation?.method && !item.error_message))
 })
 async function act(action: 'cancel' | 'reevaluate') {
@@ -100,10 +129,11 @@ async function load() {
   const version = ++requestVersion
   loading.value = record.value === null
   try {
-    const result = props.publicView ? { ...await intelligentTestsAPI.publicDetail(id), started_at: null } : await intelligentTestsAPI.detail(id)
+    const result: TestRecord = props.publicView ? { ...await intelligentTestsAPI.publicDetail(id), started_at: null } : await intelligentTestsAPI.detail(id)
     if (version !== requestVersion) return
+    if (record.value?.visual_retrying && !result.visual_retrying) emit('updated')
     record.value = result; error.value = ''
-    if (isPending(result.status) || props.publicView) timer = setTimeout(load, 5000)
+    if (isPending(result.status) || result.visual_retrying || props.publicView) timer = setTimeout(load, 5000)
   } catch (err) {
     if (version === requestVersion) { record.value = null; error.value = extractApiErrorMessage(err, '无法获取测试结果') }
   } finally { if (version === requestVersion) loading.value = false }

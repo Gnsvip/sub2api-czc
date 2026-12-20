@@ -40,15 +40,6 @@
           >
             <Icon name="book" size="md" />
           </a>
-          <router-link
-            v-if="showModelPlazaEntry"
-            to="/model-plaza"
-            class="flex h-10 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-gray-500 hover:bg-gray-100 hover:text-gray-700 dark:text-dark-400 dark:hover:bg-dark-800 dark:hover:text-white"
-            :title="t('nav.modelPlaza')"
-          >
-            <Icon name="grid" size="md" />
-            <span class="hidden sm:inline">{{ t('nav.modelPlaza') }}</span>
-          </router-link>
           <button
             class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 dark:text-dark-400 dark:hover:bg-dark-800"
             :title="isDark ? t('home.switchToLight') : t('home.switchToDark')"
@@ -95,7 +86,6 @@
       <header class="wrap">
         <div class="brand"><img :src="siteLogo || '/logo.svg'" alt="" />{{ siteName }}</div>
         <nav>
-          <router-link v-if="showModelPlazaEntry" to="/model-plaza">{{ t('nav.modelPlaza') }}</router-link>
           <a href="#quick">{{ t('home.docs') }}</a>
           <a href="#services">{{ t('home.stage.services') }}</a>
           <a href="#help">{{ t('home.stage.help') }}</a>
@@ -193,7 +183,6 @@ import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { sanitizeUrl } from '@/utils/url'
 import { resolveDocumentationUrl } from '@/utils/docUrl'
-import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 
 const { t } = useI18n()
 
@@ -208,7 +197,6 @@ const docUrl = computed(() => resolveDocumentationUrl(appStore.cachedPublicSetti
 const homeContent = computed(() => appStore.cachedPublicSettings?.home_content || '')
 const hasHomeContent = computed(() => homeContent.value.trim().length > 0)
 const compactHomeEnabled = computed(() => appStore.cachedPublicSettings?.compact_home_enabled === true)
-const modelPlazaEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.modelPlaza))
 
 // Check if homeContent is a URL (for iframe display)
 const isHomeContentUrl = computed(() => {
@@ -221,18 +209,13 @@ const isDark = ref(document.documentElement.classList.contains('dark'))
 
 // Auth state
 const isAuthenticated = computed(() => authStore.isAuthenticated)
-const modelPlazaRequiresAuth = computed(
-  () => appStore.cachedPublicSettings?.model_plaza_require_auth === true,
-)
-const showModelPlazaEntry = computed(
-  () => modelPlazaEnabled.value && (isAuthenticated.value || !modelPlazaRequiresAuth.value),
-)
 const isAdmin = computed(() => authStore.isAdmin)
 const dashboardPath = computed(() => isAdmin.value ? '/admin/dashboard' : '/dashboard')
 const destination = computed(() => isAuthenticated.value ? dashboardPath.value : '/login')
 const brands = [['anthropic', 'Claude'], ['openai', 'ChatGPT'], ['gemini', 'Gemini'], ['grok', 'Grok']]
 const features = [
-  { key: 'connect', icon: 'terminal' }, { key: 'switch', icon: 'sparkles' }, { key: 'usage', icon: 'creditCard' }
+  { key: 'connect', icon: 'terminal' }, { key: 'switch', icon: 'sparkles' },
+  { key: 'failover', icon: 'refresh' }, { key: 'usage', icon: 'creditCard' }
 ] as const
 const questions = computed(() => [
   { question: t('home.stage.q1'), answer: t('home.stage.a1') },
@@ -321,6 +304,15 @@ onMounted(() => {
 .copy,.brands {position:relative;z-index:1;}
 .eyebrow {display:flex;align-items:center;gap:10px;color:var(--accent);font:600 12px/1.35 ui-monospace,Consolas,monospace;letter-spacing:1.5px;}
 .eyebrow::before {content:"";width:23px;height:2px;background:currentColor;}
+.copy .eyebrow::before {width:8px;height:8px;border-radius:50%;background:#13bd79;box-shadow:0 0 0 4px #13bd7920;}
+@media(prefers-reduced-motion:no-preference) {
+  .copy .eyebrow::before {animation:gateway-pulse 1.9s ease-in-out infinite;}
+}
+@keyframes gateway-pulse {
+  0%,100% {opacity:.72;box-shadow:0 0 0 2px #13bd791f;}
+  48% {opacity:1;box-shadow:0 0 0 6px #13bd7933,0 0 14px #13bd7959;}
+  82% {box-shadow:0 0 0 9px #13bd7900;}
+}
 .landing h1 {font-size:clamp(35px,5.45vw,70px);font-weight:800;letter-spacing:-.04em;line-height:1.21;margin:18px 0;}
 .landing h1 span {color:var(--accent);display:block;}
 .landing p {color:var(--quiet);font-size:clamp(14px,1.5vw,17px);line-height:1.85;max-width:26em;text-wrap:pretty;}
@@ -342,7 +334,7 @@ onMounted(() => {
 .codebar {border-bottom:1px solid #294348;font-size:13px;padding:5px 15px;color:#bfd0d1;}
 .codebar button[aria-pressed=true],.codebar button:hover {color:#81ecd6;}
 .terminal-container pre {min-height:154px;padding:18px;font-size:14px;line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere;}
-.features {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:21px;margin-top:30px;}
+.features {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-top:30px;}
 .features article {background:var(--paper);border-radius:17px;border:1px solid var(--edge);padding:25px;}
 .features article :deep(svg),.guide {color:var(--accent);}
 .features h3 {font-size:18px;font-weight:600;margin:16px 0 8px;}
@@ -357,10 +349,11 @@ onMounted(() => {
   .wrap {width:92%;}
   .landing header {flex-wrap:wrap;}
   .landing nav {order:3;justify-content:center;width:100%;flex-wrap:wrap;font-size:13px;}
+  .features {grid-template-columns:repeat(2,minmax(0,1fr));}
   .features article {padding:18px;}
 }
 @media(max-width:700px){
-  .split,.features {grid-template-columns:minmax(0,1fr);}
+  .split {grid-template-columns:minmax(0,1fr);}
   .brand {font-size:21px;gap:6px;}
   .brand img {width:32px;height:32px;}
   .landing header {gap:9px;padding-top:14px;}
@@ -369,7 +362,7 @@ onMounted(() => {
   .landing nav {font-size:12px;gap:12px;}
   .landing h1 {font-size:clamp(31px,8.5vw,44px);margin:0 0 12px;}
   .copy {text-align:center;}
-  .copy .eyebrow {display:none;}
+  .copy .eyebrow {justify-content:center;font-size:10px;margin-bottom:10px;}
   .copy p {margin:auto;font-size:13px;}
   .buttons {justify-content:center;margin-top:16px;gap:10px;}
   .buttons a {font-size:13px;}
@@ -381,6 +374,7 @@ onMounted(() => {
   .terminal-container pre {font-size:12px;padding:14px;}
 }
 @media(max-width:460px){
+  .features {grid-template-columns:minmax(0,1fr);}
   .brands {grid-template-columns:repeat(2,minmax(0,1fr));}
   .brands li:nth-child(3) {border:0;}
 }

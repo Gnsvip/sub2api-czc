@@ -59,7 +59,7 @@ function json(route: Route, body: unknown) {
   })
 }
 
-async function preparePublicGuide(page: Page, backendMode = true) {
+async function preparePublicGuide(page: Page, backendMode = true, pricing = false) {
   await page.addInitScript((settings) => {
     localStorage.clear()
     localStorage.setItem('theme', 'light')
@@ -68,7 +68,7 @@ async function preparePublicGuide(page: Page, backendMode = true) {
       writable: true,
       value: settings,
     })
-  }, { ...publicSettings, backend_mode_enabled: backendMode })
+  }, { ...publicSettings, backend_mode_enabled: backendMode, model_plaza_enabled: pricing })
 
   await page.route('**/setup/status**', (route) => json(route, {
     code: 0,
@@ -225,11 +225,26 @@ test('landing page uses the local guide, loads one scene at a time and respects 
   await expect(page.locator('.landing h1')).toContainText('全球顶级大模型')
   await expect(page.locator('.landing .buttons a[href="/guide"]')).toBeVisible()
   await expect(page.locator('a[href*="model-plaza"]')).toHaveCount(0)
+  info.setTimeout(70000)
+  await expect(page.locator('.features article')).toHaveCount(4)
+  await expect(page.locator('.features')).toContainText('多账号自动切换')
+  const lamp = page.locator('.copy .eyebrow')
+  await expect(lamp).toBeVisible()
+  expect(await lamp.evaluate(el => getComputedStyle(el, '::before').animationName)).toBe('none')
   const stage = page.locator('.showcase')
   await stage.scrollIntoViewIfNeeded()
   await expect(stage.locator('.figure img')).toBeVisible()
-  await stage.getByText('ChatGPT', { exact: true }).click()
-  await expect(stage.locator('.figure img')).toHaveAttribute('alt', 'ChatGPT')
+  for (const [name, pad] of [['DeepSeek', 0.054], ['Claude', 0.043], ['Gemini', 0.055], ['ChatGPT', 0.034]] as const) {
+    await stage.getByText(name, { exact: true }).click()
+    const poster = stage.locator('.figure img[alt="' + name + '"]')
+    await expect(poster).toBeVisible()
+    await expect.poll(() => poster.evaluate((el, inset) => {
+      const img = el.getBoundingClientRect()
+      const shadow = document.querySelector('.foot-shadow')!.getBoundingClientRect()
+      return Math.abs(img.bottom - img.height * inset - (shadow.y + shadow.height / 2))
+    }, pad)).toBeLessThan(1.5)
+    if (name === 'Claude') await page.screenshot({ path: info.outputPath('home-claude-poster.png') })
+  }
   expect(models).toHaveLength(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy()
   await page.screenshot({ path: info.outputPath('home-still.png') })
@@ -240,11 +255,62 @@ test('landing page uses the local guide, loads one scene at a time and respects 
   }
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await expect(stage.locator('canvas.ready')).toHaveCount(1, { timeout: 15000 })
+  await expect(stage.locator('.figure img')).toHaveCount(0)
+  expect(await lamp.evaluate(el => getComputedStyle(el, '::before').animationName)).not.toBe('none')
+  expect(await stage.locator('canvas').evaluate(el => parseFloat(getComputedStyle(el).transitionDuration))).toBeGreaterThan(0)
   expect(models).toHaveLength(1)
   expect(models[0]).toContain('gpt')
   await page.screenshot({ path: info.outputPath('home-3d.png') })
-  await stage.getByText('DeepSeek', { exact: true }).click()
-  await expect(stage.locator('canvas.ready')).toHaveCount(1, { timeout: 10000 })
-  expect(models).toHaveLength(2)
-  await page.screenshot({ path: info.outputPath('home-deepseek.png') })
+  for (const [name, id] of [['DeepSeek', 'deepseek'], ['Claude', 'claude'], ['Gemini', 'gemini']] as const) {
+    await stage.getByText(name, { exact: true }).click()
+    await expect(stage).toHaveAttribute('data-character', id)
+    await expect(stage.locator('canvas.ready')).toHaveCount(1, { timeout: 15000 })
+    await expect(stage.locator('.figure img')).toHaveCount(0)
+    await page.screenshot({ path: info.outputPath('home-' + id + '.png') })
+  }
+  expect(models).toHaveLength(4)
+  for (const name of ['DeepSeek', 'Claude', 'ChatGPT']) await stage.getByText(name, { exact: true }).click()
+  await expect(stage).toHaveAttribute('data-character', 'gpt')
+  await expect(stage.locator('canvas.ready')).toHaveCount(1, { timeout: 15000 })
+  await expect(stage.locator('.figure img')).toHaveCount(0)
+  await stage.locator('.figure').click()
+  await page.screenshot({ path: info.outputPath('home-switched.png') })
+})
+
+test('price cards show one group in CNY and stay off the homepage', async ({ page }, info) => {
+  await preparePublicGuide(page, false, true)
+  await page.route('**/settings/public**', route => json(route, {
+    code: 0, data: { ...publicSettings, backend_mode_enabled: false, model_plaza_enabled: true }
+  }))
+  const prices = { input_price: 4e-6, output_price: 20e-6, cache_write_price: 5e-6, cache_read_price: 0.2e-6 }
+  const groups = ['Claude Kiro', 'Claude Max', 'Claude Max Plus'].map((name, i) => ({
+    name, id: i + 1, platform: 'anthropic', description: '按分组选择适合的模型。',
+    rate_multiplier: [0.4, 1.1, 1.2][i], subscription_type: 'standard',
+    models: ['opus', 'sonnet', 'haiku'].map(model => ({
+      name: model + '-' + (i + 1), platform: 'anthropic',
+      pricing: { ...prices, billing_mode: 'token', intervals: [] }, official_pricing: prices
+    }))
+  }))
+  await page.route('**/api/v1/model-plaza*', route => json(route, { code: 0, data: { description: '', groups } }))
+  await page.goto('/home')
+  await expect(page.locator('.features article')).toHaveCount(4)
+  await expect(page.locator('a[href*="model-plaza"]')).toHaveCount(0)
+  await page.goto('/model-plaza')
+  const table = page.locator('.yuan-table')
+  await expect(page.locator('.price-group')).toHaveCount(3)
+  await expect(table.locator('tbody tr')).toHaveCount(3)
+  await expect(table).toContainText('¥1.6')
+  await expect(table).toContainText('¥28')
+  await expect(table).toContainText('省 94%')
+  await expect(table).toContainText('¥0.08')
+  await expect(page.locator('.price-group').first()).toContainText('0.6 折')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy()
+  await page.screenshot({ path: info.outputPath('home-prices.png') })
+  await page.locator('.price-group').nth(1).click()
+  await expect(table).toContainText('opus-2')
+  await expect(table).not.toContainText('opus-1')
+  await page.getByRole('button', { name: '官方参考价', exact: true }).click()
+  await expect(table).toContainText('¥28')
+  await expect(table).not.toContainText('¥4.4')
+  await expect(table.locator('.savings')).toHaveCount(0)
 })

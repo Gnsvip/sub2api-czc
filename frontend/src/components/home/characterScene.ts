@@ -5,7 +5,11 @@ import {
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 
 // Keep the player isolated from the dashboard and render only the selected character.
-export async function playCharacter(canvas: HTMLCanvasElement, url: string, signal: AbortSignal) {
+export interface CharacterSurface {
+  renderer?: WebGLRenderer
+}
+
+export async function playCharacter(canvas: HTMLCanvasElement, url: string, signal: AbortSignal, surface: CharacterSurface) {
   const response = await fetch(url, { signal, priority: 'low' })
   if (!response.ok) throw new Error('Character unavailable')
   const bytes = await response.arrayBuffer()
@@ -31,7 +35,6 @@ export async function playCharacter(canvas: HTMLCanvasElement, url: string, sign
       if (material instanceof MeshStandardMaterial && material.name === 'porcelain') face = material.map
     }
   })
-  let renderer: WebGLRenderer | undefined
   let observer: ResizeObserver | undefined
   let frame = 0
   let last = 0
@@ -58,13 +61,14 @@ export async function playCharacter(canvas: HTMLCanvasElement, url: string, sign
       texture.dispose()
       if (typeof ImageBitmap !== 'undefined' && texture.image instanceof ImageBitmap) texture.image.close()
     })
-    renderer?.dispose()
     signal.removeEventListener('abort', dispose)
   }
   if (signal.aborted) { dispose(); return }
   signal.addEventListener('abort', dispose, { once: true })
   try {
-    renderer = new WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'low-power' })
+    // One canvas owns one context. Retire the old scene, not the GPU state under its successor.
+    const renderer = surface.renderer ??= new WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'low-power' })
+    if (renderer.getContext().isContextLost()) throw new Error('Character surface unavailable')
     const camera = new OrthographicCamera(-4, 4, 4, -4, 0.1, 60)
     const key = new DirectionalLight(0xfff4eb, 2.1)
     key.position.set(-4, 6, 5)
@@ -81,7 +85,7 @@ export async function playCharacter(canvas: HTMLCanvasElement, url: string, sign
     const resize = () => {
       const w = canvas.clientWidth
       const h = canvas.clientHeight
-      if (!w || !h || !renderer) return
+      if (!w || !h) return
       const height = Math.max(size / relativeHeight, (bounds.max.x - bounds.min.x) * h / w * 1.12)
       camera.top = height * 0.9
       camera.bottom = -height * 0.1
@@ -96,7 +100,7 @@ export async function playCharacter(canvas: HTMLCanvasElement, url: string, sign
     observer = new ResizeObserver(resize)
     observer.observe(canvas)
     const animate = (now: number) => {
-      if (disposed || !renderer) return
+      if (disposed) return
       frame = requestAnimationFrame(animate)
       if (last && now - last < 32) return
       const dt = last ? Math.min(0.08, (now - last) / 1000) : 0
@@ -116,6 +120,9 @@ export async function playCharacter(canvas: HTMLCanvasElement, url: string, sign
       renderer.render(scene, camera)
     }
     animate(performance.now())
+    if (!renderer.info.render.calls || renderer.getContext().isContextLost()) {
+      throw new Error('Character frame unavailable')
+    }
     return {
       setVisible(visible: boolean) {
         cancelAnimationFrame(frame)

@@ -1,6 +1,17 @@
 <template>
   <div class="plaza-pricing-table overflow-x-auto" :style="accentStyle">
-    <table class="w-full table-auto border-collapse text-sm tabular-nums" :class="officialOnly ? 'min-w-[560px]' : 'min-w-[920px]'">
+    <table class="w-full table-auto border-collapse text-sm tabular-nums" :class="yuanPrices ? 'yuan-table' : officialOnly ? 'min-w-[560px]' : 'min-w-[920px]'">
+      <thead v-if="yuanPrices">
+        <tr>
+          <th>{{ t('modelPlaza.modelId') }}</th>
+          <th>{{ t('modelPlaza.inputPrice') }}</th>
+          <th>{{ t('modelPlaza.outputPrice') }}</th>
+          <th>{{ t('modelPlaza.cacheCreate') }}</th>
+          <th>{{ t('modelPlaza.cacheRead') }}</th>
+          <th v-if="!officialOnly">{{ t('modelPlaza.saved') }}</th>
+        </tr>
+      </thead>
+      <template v-else>
       <colgroup v-if="!officialOnly">
         <col class="w-[25%]" />
         <col class="w-[11%]" />
@@ -56,6 +67,7 @@
           <th class="px-3 py-2 font-medium">{{ t('modelPlaza.table.cache') }}</th>
         </tr>
       </thead>
+      </template>
       <tbody>
         <tr
           v-for="{ model: m, period, key } in rows"
@@ -122,6 +134,15 @@
             </div>
           </td>
 
+          <PlazaYuanCells v-if="yuanPrices"
+            :model="m" :official-only="officialOnly" :peak="!!peakWindow"
+            :rate="billingMode(m) === BILLING_MODE_TOKEN
+              ? modelRate(m) * (period?.multiplier ?? 1)
+              : requestRate(m) * (period?.multiplier ?? 1)"
+            :paid-tiers="billingMode(m) === BILLING_MODE_TOKEN ? tokenIntervals(m) : []"
+            :reference-tiers="officialIntervals(m)" :tier-label="tierLabel" :tier-hint="tierHint(m)"
+            :per-unit="perUnitSuffix(m)" />
+          <template v-else>
           <template v-if="!officialOnly">
           <!-- token 计费:输入 / 输出 / 缓存(写/读),有阶梯时每档一行;档位标签只放输入列,其余列按行对齐 -->
           <template v-if="billingMode(m) === BILLING_MODE_TOKEN">
@@ -327,6 +348,7 @@
               {{ t('modelPlaza.savings', { value: savings(m) }) }}
             </div>
           </td>
+          </template>
         </tr>
       </tbody>
     </table>
@@ -337,6 +359,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
+import PlazaYuanCells from './PlazaYuanCells.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { formatScaled, resolveIntervalPrices } from '@/utils/pricing'
 import { platformAccentColor, platformBadgeLightClass, platformLabel } from '@/utils/platformColors'
@@ -363,6 +386,7 @@ function reasoningEffortMultipliers(model: PlazaModel): [string, number][] {
 const props = defineProps<{
   models: PlazaModel[]
   officialOnly?: boolean
+  yuanPrices?: boolean
   /** 分组平台;实付分区底色随平台着色,未知平台回退品牌青。 */
   platform?: string
   /** 分组默认倍率。 */
@@ -620,6 +644,20 @@ function trimZero(n: number): string {
 </script>
 
 <style scoped>
+.plaza-pricing-table:has(.yuan-table) {border-radius:12px;border:1px solid #e3ebe9;}
+.dark .plaza-pricing-table:has(.yuan-table) {border-color:#32434b;}
+.yuan-table th {background:#f7faf9;text-align:left;font-size:13px;font-weight:550;padding:12px;color:#45515e;border-bottom:1px solid #e6ebe9;}
+.dark .yuan-table th {background:#17262e;color:#d7e3e5;border-color:#32434b;}
+.yuan-table th:first-child {padding-left:20px;width:21%;}
+.yuan-table tr > td:first-child {border-right:0;overflow-wrap:anywhere;}
+@media(max-width:900px){
+  .yuan-table,.yuan-table tbody {display:block;}
+  .yuan-table thead {display:none;}
+  .yuan-table tbody tr {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding-bottom:10px;}
+  .yuan-table tr > td:first-child {grid-column:span 2;background:#f5faf9;padding:10px 12px;}
+  .dark .yuan-table tr > td:first-child {background:#18262c;}
+}
+
 /* 实付分区配色统一从 --plaza-accent(平台主色)派生,新增平台无需扩展样式 */
 .plaza-pricing-table {
   --pz-title: color-mix(in srgb, var(--plaza-accent) 88%, black);

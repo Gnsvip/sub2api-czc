@@ -839,3 +839,42 @@ it('shows savings only for comparable base prices and separates reference prices
   await wrapper.setProps({ officialOnly: false, models: [tokenModel({ official_pricing: null })] })
   expect(wrapper.text()).not.toContain('modelPlaza.savings')
 })
+
+describe('CNY group and reference price columns', () => {
+  it('uses the user rate and separates cache reads, writes and official prices', async () => {
+    const wrapper = mountTable([tokenModel()], 1, 0.4)
+    await wrapper.setProps({ yuanPrices: true })
+    const cells = wrapper.findAll('tbody td')
+    expect(cells).toHaveLength(6)
+    expect(cells[1].get('strong').text()).toBe('¥1.2')
+    expect(cells[1].get('.line-through').text()).toBe('¥21')
+    expect(cells[3].get('strong').text()).toBe('¥1.5')
+    expect(cells[4].get('strong').text()).toBe('¥0.12')
+    await wrapper.setProps({ officialOnly: true })
+    expect(wrapper.get('tbody strong').text()).toBe('¥21')
+    expect(wrapper.find('.savings').exists()).toBe(false)
+  })
+
+  it('keeps image prices per image with the independent rate and no token comparison', async () => {
+    const m = tokenModel()
+    m.pricing!.billing_mode = 'image'
+    m.pricing!.per_request_price = 0.03
+    const wrapper = mountTable([m], 0.2, 0.4, { imageRateIndependent: true, imageRateMultiplier: 1.5 })
+    await wrapper.setProps({ yuanPrices: true })
+    expect(wrapper.get('.media strong').text()).toBe('¥0.045')
+    expect(wrapper.find('.reference').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('modelPlaza.savings')
+  })
+
+  it('displays both context tiers and skips comparisons when thresholds differ', async () => {
+    const m = tokenModel()
+    const tier = { min_tokens: 0, max_tokens: 272000, input_price: 1e-6, output_price: 2e-6, cache_write_price: null, cache_read_price: null, per_request_price: null }
+    m.pricing!.intervals = [tier, { ...tier, min_tokens: 272000, max_tokens: null, input_price: 2e-6 }]
+    m.official_pricing!.intervals = [{ ...tier, max_tokens: 100000 }]
+    const wrapper = mountTable([m], 0.15)
+    await wrapper.setProps({ yuanPrices: true })
+    expect(wrapper.findAll('tbody td')[1].findAll('strong').map(n => n.text())).toEqual(['¥0.15', '¥0.3'])
+    expect(wrapper.find('.line-through').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('modelPlaza.savings')
+  })
+})

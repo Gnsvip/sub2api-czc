@@ -9,8 +9,10 @@ entry. Do not edit generated files in `backend/internal/web/dist`.
   `https://api.aifxo.com`. API credentials are placeholders only.
 - Screenshots in `images/` are the approved cropped/redacted copies. Keep
   galleries collapsed and display one image at a time.
-- Preserve the desktop Codex installation order and separate `config.toml` /
-  `auth.json` instructions. The auth JSON example contains only `OPENAI_API_KEY`.
+- After installing the client, guide Codex users through CC Switch import,
+  selecting Codex CLI (HTTP), switching to AIFXO and verifying usage. Keep
+  the manual `config.toml` / `auth.json` instructions collapsed as a fallback.
+  Preserve file deep links. The auth JSON example contains only `OPENAI_API_KEY`.
 - The configuration-tool link uses an immutable GitHub release asset. Upload the
   existing 1.2.0 ZIP with that release; do not commit executable archives here.
 - The outer guide chooses bundled/custom mode from the existing settings API.

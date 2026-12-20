@@ -169,6 +169,8 @@ export default {
     announcements: '公告',
     apiKeys: 'API 密钥',
     usage: '使用记录',
+    usageShort: '用量',
+    todayUsed: '今日已用',
     redeem: '兑换',
     affiliate: '邀请返利',
     affiliateManagement: '邀请返利',
@@ -505,7 +507,7 @@ export default {
   },
 
   pelicanTest: {
-    subtitle: '北京时间每半小时发起 · 08:00 首轮，24:00 末轮 · 保留 24 小时',
+    subtitle: '为确保模型全程满血不降智，后台每分钟进行一次智商检测。\n每天 08:00 至 24:00（北京时间），系统还会每半小时进行一次鹈鹕测试，结果保留 24 小时。',
     passed: '通过',
     anomalous: '异常',
     unscored: '未评分',

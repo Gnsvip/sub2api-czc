@@ -76,6 +76,32 @@ beforeEach(() => {
 })
 
 describe('MonitorSettingsPanel platform configuration', () => {
+  it('requires an explicit target and separate media permission within the monitored scope', async () => {
+    const value = config()
+    value.platforms[0].enabled = true
+    value.idle_probes = { enabled: true, interval_minutes: 5, failure_threshold: 2, targets: [] }
+    mocks.groups.mockResolvedValue([42, 43].map(id => ({
+      id, name: 'Group', platform: 'openai', status: 'active', allow_image_generation: true,
+    })))
+    const wrapper = await panel(value)
+    const picker = wrapper.findAllComponents(Select).find(s => s.props('placeholder') === 'channelMonitorV2.settings.probeGroup')!
+    expect(picker.props('options')).toEqual([{ value: 42, label: 'Group · #42' }])
+    picker.vm.$emit('update:modelValue', 42)
+    await flushPromises()
+    await button(wrapper, 'addProbe').trigger('click')
+    expect(button(wrapper, 'save').attributes('disabled')).toBeDefined()
+    const model = wrapper.get('input[placeholder="channelMonitorV2.settings.probeModel"]')
+    await model.setValue('gpt-image-2')
+    expect(button(wrapper, 'save').attributes('disabled')).toBeDefined()
+    await wrapper.get('input[aria-label="channelMonitorV2.settings.probeMedia"]').setValue(true)
+    expect(button(wrapper, 'save').attributes('disabled')).toBeUndefined()
+    await model.setValue('gpt-5.4')
+    await button(wrapper, 'save').trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig.mock.calls[0][0].idle_probes.targets)
+      .toEqual([{ group_id: 42, model: 'gpt-5.4', allow_media: false }])
+  })
+
   it('adds a missing provider and saves its models without changing existing settings', async () => {
     const original = config()
     const wrapper = await panel(original)

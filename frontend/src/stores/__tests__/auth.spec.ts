@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
+import { useTodayUsageStore } from '@/stores/todayUsage'
+
+const { getStats } = vi.hoisted(() => ({ getStats: vi.fn() }))
+vi.mock('@/api/usage', () => ({ usageAPI: { getStats } }))
 
 // Mock authAPI
 const mockLogin = vi.fn()
@@ -28,6 +32,9 @@ const fakeUser = {
   email: 'test@example.com',
   role: 'user' as const,
   balance: 100,
+  balance_notify_enabled: false,
+  balance_notify_threshold: null,
+  balance_notify_extra_emails: [],
   concurrency: 5,
   status: 'active' as const,
   allowed_groups: null,
@@ -363,6 +370,45 @@ describe('useAuthStore', () => {
     it('未认证时抛出错误', async () => {
       const store = useAuthStore()
       await expect(store.refreshUser()).rejects.toThrow('Not authenticated')
+    })
+  })
+
+  describe('侧栏今日已用', () => {
+    it('按本地自然日复用实际扣费，跨天失效，查询失败不显示零', async () => {
+      const auth = useAuthStore()
+      auth.user = { ...fakeUser }
+      const usage = useTodayUsageStore()
+      vi.setSystemTime(new Date(2026, 11, 20, 23, 59, 58))
+      getStats.mockResolvedValueOnce({ total_cost: 8, total_actual_cost: 1.25 })
+      await Promise.all([usage.refresh(), usage.refresh()])
+      expect(getStats).toHaveBeenCalledTimes(1)
+      expect(getStats).toHaveBeenCalledWith('today')
+      expect(usage.cost).toBe(1.25)
+      vi.advanceTimersByTime(3000)
+      getStats.mockRejectedValueOnce(new Error('offline'))
+      await usage.refresh()
+      expect(usage.cost).toBeNull()
+      vi.advanceTimersByTime(60000)
+      getStats.mockResolvedValueOnce({ total_actual_cost: 0 })
+      await usage.refresh()
+      expect(usage.cost).toBe(0)
+    })
+
+    it('切换登录用户时丢弃前一位用户迟到的统计结果', async () => {
+      const auth = useAuthStore()
+      auth.user = { ...fakeUser }
+      const usage = useTodayUsageStore()
+      let finish!: (result: { total_actual_cost: number }) => void
+      getStats.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      const pending = usage.refresh()
+      auth.user = { ...fakeAdminUser }
+      getStats.mockResolvedValueOnce({ total_actual_cost: 2 })
+      await usage.refresh()
+      finish({ total_actual_cost: 99 })
+      await pending
+      expect(usage.cost).toBe(2)
+      auth.user = null
+      expect(usage.cost).toBeNull()
     })
   })
 

@@ -73,6 +73,20 @@ func TestChannelMonitorV2HistogramPercentilesAreMergedFromCounts(t *testing.T) {
 	require.Equal(t, int64(1000), *lat.P95Ms)
 }
 
+func TestChannelMonitorV2ProbeNeverOverridesTraffic(t *testing.T) {
+	green := &service.ChannelMonitorV2Availability{Source: "probe", State: "healthy"}
+	m := service.ChannelMonitorV2Metric{}
+	require.Same(t, green, channelMonitorV2BucketAvailability(m, service.ChannelMonitorV2HealthFor(m), green))
+	m = service.ChannelMonitorV2Metric{RequestCount: 2, ErrorRequests: 2, ErrorRate: 1}
+	got := channelMonitorV2BucketAvailability(m, service.ChannelMonitorV2HealthFor(m), green)
+	require.Equal(t, "critical", got.State)
+	require.Equal(t, "sparse", got.Source)
+	applyIgnoredErrors(&m, 2)
+	got = channelMonitorV2BucketAvailability(m, service.ChannelMonitorV2HealthFor(m), green)
+	require.Equal(t, "unknown", got.State)
+	require.Equal(t, "ignored", got.Source)
+}
+
 func TestChannelMonitorV2MetricIncludesSuccessRate(t *testing.T) {
 	acc := newMetricAccumulator()
 	acc.success, acc.errors = 80, 20

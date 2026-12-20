@@ -18,7 +18,7 @@ vi.mock('vue-i18n', () => ({ useI18n: () => ({ locale: { value: 'zh' } }) }))
 const reload = vi.fn()
 
 const mountSwitcher = () =>
-  mount(LocaleSwitcher, { global: { stubs: { Icon: true, transition: false } } })
+  mount(LocaleSwitcher, { global: { stubs: { Icon: true } } })
 
 const choose = async (wrapper: ReturnType<typeof mountSwitcher>, name: string) => {
   await wrapper.get('button').trigger('click')
@@ -38,15 +38,14 @@ describe('LocaleSwitcher', () => {
     vi.unstubAllGlobals()
   })
 
-  // 分组名称等内容由后端按请求语言返回，已加载的数据要靠整页刷新换成新语言
-  it('reloads the page after switching to another language', async () => {
+  it('closes the dropdown without reloading the page after a language change', async () => {
     const wrapper = mountSwitcher()
 
     await choose(wrapper, 'English')
 
     expect(setLocale).toHaveBeenCalledWith('en')
-    expect(reload).toHaveBeenCalledTimes(1)
-    expect(setLocale.mock.invocationCallOrder[0]).toBeLessThan(reload.mock.invocationCallOrder[0])
+    expect(reload).not.toHaveBeenCalled()
+    expect(wrapper.findAll('button')).toHaveLength(1)
   })
 
   it('does nothing when the current language is chosen again', async () => {

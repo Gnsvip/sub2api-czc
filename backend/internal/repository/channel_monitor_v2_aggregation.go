@@ -71,6 +71,9 @@ var channelMonitorV2RetentionRules = []channelMonitorV2RetentionRule{
 }
 
 func (r *channelMonitorV2Repository) pruneChannelMonitorV2Retention(ctx context.Context, tx *sql.Tx, now time.Time) error {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM channel_monitor_v2_idle_probes WHERE bucket_start < $1", now.Add(-channelMonitorV2RetentionMax)); err != nil {
+		return err
+	}
 	// During historical bootstrap, retain all 1m facts until the cursor reaches
 	// the oldest rollup boundary. Otherwise adjacent chunks would rebuild the
 	// same daily bucket from source rows already pruned by the prior chunk.

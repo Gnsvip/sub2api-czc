@@ -866,15 +866,25 @@ describe('CNY group and reference price columns', () => {
     expect(wrapper.text()).not.toContain('modelPlaza.savings')
   })
 
-  it('displays both context tiers and skips comparisons when thresholds differ', async () => {
+  it('switches context tiers without stacking prices or comparing unequal thresholds', async () => {
     const m = tokenModel()
     const tier = { min_tokens: 0, max_tokens: 272000, input_price: 1e-6, output_price: 2e-6, cache_write_price: null, cache_read_price: null, per_request_price: null }
     m.pricing!.intervals = [tier, { ...tier, min_tokens: 272000, max_tokens: null, input_price: 2e-6 }]
     m.official_pricing!.intervals = [{ ...tier, max_tokens: 100000 }]
     const wrapper = mountTable([m], 0.15)
-    await wrapper.setProps({ yuanPrices: true })
-    expect(wrapper.findAll('tbody td')[1].findAll('strong').map(n => n.text())).toEqual(['¥0.15', '¥0.3'])
+    await wrapper.setProps({ yuanPrices: true, family: 'openai' })
+    expect(wrapper.findAll('tbody td')).toHaveLength(5)
+    expect(wrapper.text()).not.toContain('modelPlaza.cacheCreate')
+    const options = wrapper.findAll('.context-option')
+    expect(options.map(b => b.text())).toEqual(['≤272K', '>272K'])
+    const amounts = () => wrapper.findAll('tbody td')[1].findAll('strong').map(n => n.text())
+    expect(amounts()).toEqual(['¥0.15'])
+    await options[1].trigger('click')
+    expect(amounts()).toEqual(['¥0.3'])
     expect(wrapper.find('.line-through').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('modelPlaza.savings')
+    await wrapper.setProps({ officialOnly: true })
+    expect(amounts()).toEqual(['¥7'])
+    expect(wrapper.findAll('.context-option').map(b => b.text())).toEqual(['≤100K'])
   })
 })

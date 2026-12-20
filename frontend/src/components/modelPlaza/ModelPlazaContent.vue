@@ -1,5 +1,5 @@
 <template>
-  <div class="space-y-5">
+  <div class="min-w-0 space-y-4">
     <!-- 页头(独立形态下展示标题;后台形态 AppHeader 已有页面标题) -->
     <div v-if="!embedded">
       <h1 class="text-2xl font-bold tracking-tight text-gray-900 dark:text-white sm:text-3xl">{{ t('modelPlaza.title') }}</h1>
@@ -33,7 +33,9 @@
       {{ t('modelPlaza.loadFailed') }}
     </div>
     <template v-else>
-      <div class="flex flex-wrap items-center gap-x-5 gap-y-1 rounded-xl border border-gray-200 bg-white px-5 py-3 text-sm text-gray-600 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-300">
+      <PlazaFilterBar v-if="catalog.length" :families="catalog.map(([key]) => key)" :active="activeFamily"
+        @select="selectedFamily = $event" />
+      <div class="flex flex-wrap items-center gap-x-5 gap-y-1 rounded-lg border border-gray-200 bg-white px-5 py-3 text-sm text-gray-600 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-300">
         <strong class="inline-flex items-center gap-2 text-gray-900 dark:text-white">
           <Icon name="calculator" size="sm" class="text-primary-600 dark:text-primary-400" />{{ t('modelPlaza.rules') }}
         </strong>
@@ -41,16 +43,11 @@
         <span>{{ t('modelPlaza.formula') }}</span>
       </div>
 
-      <div class="min-w-0 overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-card dark:border-dark-700 dark:bg-dark-800">
+      <div class="min-w-0 overflow-hidden rounded-lg border border-gray-200 bg-white shadow-card dark:border-dark-700 dark:bg-dark-800">
         <div class="flex flex-wrap items-center gap-3 border-b border-gray-100 px-4 py-4 sm:px-5 dark:border-dark-700">
           <h2 class="mr-auto flex items-center gap-2 text-lg font-semibold text-gray-900 dark:text-white">
             <Icon name="checkCircle" size="md" class="text-primary-600 dark:text-primary-400" />{{ t('modelPlaza.list') }}
           </h2>
-          <button type="button" class="inline-flex items-center gap-1.5 text-xs font-medium text-gray-500 hover:text-primary-600 dark:text-dark-300"
-            :aria-expanded="filtersOpen" @click="filtersOpen = !filtersOpen">
-            <Icon name="filter" size="sm" />{{ t('modelPlaza.filter') }}
-            <span v-if="searchActive || selectedPlatform !== 'all' || selectedRate !== 'all'" class="h-2 w-2 rounded-full bg-primary-500"></span>
-          </button>
           <span class="hidden text-xs text-gray-500 xl:inline dark:text-dark-300">{{ t('modelPlaza.choose') }}</span>
           <div class="flex rounded-full bg-gray-100 p-1 dark:bg-dark-900" role="group" :aria-label="t('modelPlaza.list')">
             <button v-for="view in ['groupPrice', 'reference']" :key="view" type="button"
@@ -59,22 +56,10 @@
               :aria-pressed="mode === view" @click="mode = view">{{ t('modelPlaza.' + view) }}</button>
           </div>
         </div>
-        <div class="space-y-4 p-3 sm:p-5">
-          <PlazaFilterBar
-            v-if="filtersOpen"
-            :platforms="platforms"
-            :groups="groupOptions"
-            :rates="rates"
-            :platform="selectedPlatform"
-            :rate="selectedRate"
-            :search="searchQuery"
-            @update:platform="selectedPlatform = $event"
-            @update:rate="selectedRate = $event"
-            @update:search="searchQuery = $event"
-          />
+        <div class="space-y-5 p-3 sm:p-5">
           <div v-if="cards.length" class="price-groups" role="group" :aria-label="t('modelPlaza.filters.groupLabel')">
             <button v-for="{ group, rate, discount } in cards" :key="group.id"
-              type="button" class="price-group min-w-0 rounded-xl border px-4 py-3 text-left transition-colors"
+              type="button" class="price-group min-w-0 rounded-lg border px-4 py-4 text-left transition-colors"
               :aria-pressed="activeGroup?.id === group.id"
               :class="activeGroup?.id === group.id
                 ? 'border-primary-500 bg-primary-50/80 dark:border-primary-400 dark:bg-primary-900/25'
@@ -95,7 +80,7 @@
             </button>
           </div>
           <template v-if="activeGroup">
-            <PlazaGroupSection :group="activeGroup" :official-only="mode === 'reference'" :yuan-prices="!usdDetails" />
+            <PlazaGroupSection :key="activeFamily + ':' + activeGroup.id" :group="activeGroup" :family="activeFamily" :official-only="mode === 'reference'" :yuan-prices="!usdDetails" />
             <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500 dark:text-dark-300">
               <span>{{ usdDetails ? t('modelPlaza.priceHint') : t('modelPlaza.disclaimer') }}</span>
               <button type="button" class="font-medium text-primary-700 hover:underline dark:text-primary-300"
@@ -103,7 +88,7 @@
             </div>
           </template>
           <p v-else class="py-10 text-center text-sm text-gray-500 dark:text-dark-300">
-            {{ searchActive ? t('modelPlaza.noSearchResult') : t('modelPlaza.empty') }}
+            {{ t('modelPlaza.empty') }}
           </p>
         </div>
       </div>
@@ -112,12 +97,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import Icon from '@/components/icons/Icon.vue'
 import PlazaFilterBar from './PlazaFilterBar.vue'
+import { groupByFamily } from './plazaFamilies'
 import PlazaGroupSection from './PlazaGroupSection.vue'
 import { groupCny, officialCny, effectiveRate, groupDiscount } from './plazaCurrency'
 import type { ModelPlazaResponse } from '@/api/modelPlaza'
@@ -136,14 +122,9 @@ const authStore = useAuthStore()
 const isAuthenticated = computed(() => authStore.isAuthenticated)
 
 const mode = ref('groupPrice')
-const selectedPlatform = ref<string>('all')
+const selectedFamily = ref<string>()
 const selectedGroupId = ref<number>()
-const filtersOpen = ref(false)
 const usdDetails = ref(false)
-const selectedRate = ref<number | 'all'>('all')
-const searchQuery = ref('')
-
-const searchActive = computed(() => searchQuery.value.trim() !== '')
 
 const descriptionHtml = computed(() => {
   const md = props.response?.description?.trim()
@@ -151,64 +132,23 @@ const descriptionHtml = computed(() => {
   return DOMPurify.sanitize(marked.parse(md) as string)
 })
 
-const platforms = computed(() =>
-  [...new Set((props.response?.groups ?? []).map((g) => g.platform).filter(Boolean))].sort()
+const catalog = computed(() => groupByFamily(props.response?.groups ?? []))
+const section = computed(() =>
+  catalog.value.find(([key]) => key === selectedFamily.value) ?? catalog.value[0]
 )
-
-const groupOptions = computed(() =>
-  (props.response?.groups ?? []).map((g) => ({
-    id: g.id,
-    name: g.name,
-    platform: g.platform,
-    rate: effectiveRate(g)
-  }))
-)
-
-/** 全量生效倍率;当前组合下不可用的项由 FilterBar 置灰而非隐藏。 */
-const rates = computed(() =>
-  [...new Set((props.response?.groups ?? []).map(effectiveRate))].sort((a, b) => a - b)
-)
-
-/** 数据刷新后选中的倍率可能不复存在,重置为全部。 */
-watch(rates, (list) => {
-  if (selectedRate.value !== 'all' && !list.includes(selectedRate.value)) {
-    selectedRate.value = 'all'
-  }
-})
-
-const filteredGroups = computed(() => {
-  let groups = props.response?.groups ?? []
-  if (selectedPlatform.value !== 'all') {
-    groups = groups.filter((g) => g.platform === selectedPlatform.value)
-  }
-  if (selectedRate.value !== 'all') {
-    groups = groups.filter((g) => effectiveRate(g) === selectedRate.value)
-  }
-  // 模型名搜索:分组内只留命中的模型,整组无命中则隐藏该分组。
-  const q = searchQuery.value.trim().toLowerCase()
-  if (q) {
-    groups = groups
-      .map((g) => ({ ...g, models: g.models.filter((m) => m.name.toLowerCase().includes(q)) }))
-      .filter((g) => g.models.length > 0)
-  }
-  // 专属倍率会改变生效值,不能只依赖后端按默认倍率的排序。
-  return [...groups].sort(
-    (a, b) => effectiveRate(a) - effectiveRate(b) || a.name.localeCompare(b.name)
-  )
-})
-
-// Derive the visible selection after all filters, including live permission changes.
+const activeFamily = computed(() => section.value?.[0] ?? '')
+const groups = computed(() => section.value?.[1] ?? [])
 const activeGroup = computed(() =>
-  filteredGroups.value.find(g => g.id === selectedGroupId.value) ?? filteredGroups.value[0]
+  groups.value.find(g => g.id === selectedGroupId.value) ?? groups.value[0]
 )
-const cards = computed(() => filteredGroups.value.map(group => ({
+const cards = computed(() => groups.value.map(group => ({
   group, rate: effectiveRate(group), discount: groupDiscount(group)
 })))
 </script>
 
 <style scoped>
 .price-groups {display:flex;flex-wrap:wrap;gap:12px;}
-.price-group {min-width:min(100%,210px);max-width:100%;}
+.price-group {min-width:min(100%,196px);max-width:100%;}
 @media (max-width: 700px) {
   .price-groups {flex-wrap:nowrap;overflow-x:auto;padding-bottom:5px;scroll-snap-type:x proximity;}
   .price-group {flex:0 0 auto;min-width:160px;max-width:85%;scroll-snap-align:start;}

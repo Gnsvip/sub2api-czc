@@ -101,6 +101,47 @@ func (r *openAIAccountTestRepo) SetError(_ context.Context, id int64, errorMsg s
 	return nil
 }
 
+func TestIdleTextProbeRequiresCompleteResponseAndDoesNotPersist(t *testing.T) {
+	for _, tc := range []struct {
+		name, platform, model, body string
+		success                     bool
+	}{
+		{"openai", PlatformOpenAI, "gpt-5.4", paddedOpenAIDeltaSSE(t, "OK", 32), true},
+		{"wrong answer", PlatformOpenAI, "gpt-5.4", paddedOpenAIDeltaSSE(t, "wrong", 32), false},
+		{"incomplete", PlatformOpenAI, "gpt-5.4", "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\n", false},
+		{"claude", PlatformAnthropic, "claude-sonnet-4", "data: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"OK\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n", true},
+		{"truncated claude", PlatformAnthropic, "claude-sonnet-4", "data: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"OK\"}}\n\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := newJSONResponse(http.StatusOK, tc.body)
+			resp.Header.Set("Content-Type", "text/event-stream")
+			resp.Header.Set("x-codex-primary-used-percent", "88")
+			upstream := &queuedHTTPUpstream{responses: []*http.Response{resp}}
+			repo := &openAIAccountTestRepo{}
+			svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream, cfg: &config.Config{}}
+			account := &Account{ID: 89, Platform: tc.platform, Type: AccountTypeOAuth, Concurrency: 1, Credentials: map[string]any{"access_token": "test-token"}}
+			require.Equal(t, tc.success, svc.runIdleTextProbe(context.Background(), account, 7, tc.model))
+			require.Len(t, upstream.requests, 1)
+			payload := decodeCodexProbeTestBody(t, upstream.requests[0])
+			require.Contains(t, string(payload), "Reply with OK only.")
+			if tc.platform == PlatformAnthropic {
+				require.NotContains(t, string(payload), "cache_control")
+				require.NotContains(t, string(payload), "prompt_cache_key")
+				require.Equal(t, int64(32), gjson.GetBytes(payload, "max_tokens").Int())
+			} else {
+				require.False(t, gjson.GetBytes(payload, "store").Bool())
+				// The Codex transport creates an isolated session on every probe.
+				session := upstream.requests[0].Header.Get("session-id")
+				require.NotEmpty(t, session)
+				require.Equal(t, session, gjson.GetBytes(payload, "prompt_cache_key").String())
+			}
+			require.Empty(t, repo.updatedExtra)
+			require.Zero(t, repo.setErrorID)
+			require.Zero(t, repo.rateLimitedID)
+		})
+	}
+}
+
 func TestAccountTestService_OpenAISuccessPersistsSnapshotFromHeaders(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx, recorder := newTestContext()

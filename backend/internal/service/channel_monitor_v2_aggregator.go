@@ -15,7 +15,7 @@ const (
 	// Retention walks back to the longest stored tier (1d rollup = 90d). Per-tier
 	// prune in the repository drops short-lived 1m/user/hist facts earlier.
 	channelMonitorV2RetentionMax = 90 * 24 * time.Hour
-	// First tick after upgrade prioritizes the default 90m view (with small padding).
+	// First tick after upgrade fills the 90m view before backfilling the full day.
 	channelMonitorV2BootstrapFirst = 2 * time.Hour
 	// Always refresh a small trailing window so late writes land without
 	// re-aggregating large history every tick.
@@ -42,6 +42,7 @@ type channelMonitorRuntimeSubscriber interface {
 }
 
 type ChannelMonitorV2Aggregator struct {
+	probe      func(context.Context, ChannelMonitorV2ProbeTarget, string) (success, observed bool)
 	repo       ChannelMonitorV2Repository
 	db         *sql.DB
 	settings   channelMonitorRuntimeReader
@@ -110,6 +111,9 @@ func (s *ChannelMonitorV2Aggregator) Start() {
 			}
 		}
 		go s.loop()
+		if s.probe != nil {
+			go s.probeLoop(s.ctx)
+		}
 	})
 }
 

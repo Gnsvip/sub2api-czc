@@ -60,6 +60,15 @@ export default {
     empty: { title: 'No data to display', description: 'Try changing the time range or filters' },
     bucket: { minutes: '{count}-minute buckets', hours: '{count}-hour buckets', days: '{count}-day buckets' },
     matrix: {
+      probeDescription: 'User requests take priority. Configured groups call a model every {minutes} minutes while idle.',
+      dayWindow: 'Last 24 hours, 30 minutes per cell.',
+      probeLegend: 'Stripes indicate idle probes',
+      sparseLegend: 'Limited user traffic, availability only',
+      probeResult: '{time} idle probe · {state}',
+      probeElapsed: 'Total probe time {value}',
+      probeOnly: 'No user traffic. Probes are excluded from usage metrics.',
+      ignored: 'Only excluded errors in this interval. Availability is unknown.',
+      states: { healthy: 'Healthy', warning: 'Slow or failed check', critical: 'Repeated failures', unknown: 'No data' },
       title: 'Availability trend', description: 'Each row is a channel dimension and each block is an aggregate interval; hover for details', wheelZoom: 'Scroll over blocks to zoom in (narrower range, wider blocks)', wheelZoomX: 'Scroll over blocks to zoom in (narrower range, wider blocks)', dimension: 'Channel dimension', emptyTitle: 'No matrix data for the selected window', legendAria: 'Health score legend', bad: 'Bad', good: 'Good', healthyLegend: 'Healthy (≥80)', warningLegend: 'Watch (50–79)', criticalLegend: 'Critical (<50)', unknownLegend: 'No traffic / insufficient samples', noTraffic: 'No traffic in this interval', noTrafficAt: '{time} · no traffic', scoreLine: 'Health score {score}', resetZoom: 'Reset zoom'
     },
     chart: {
@@ -89,12 +98,12 @@ export default {
         'System mode is currently {mode}. V2 minute aggregation will not run; this config can be prepared now and takes effect after switching to {modeV2}. Change mode under System Settings → Feature switches.',
       modeClosed: 'Channel monitor disabled',
       modeV1: 'V1 active probes',
-      modeV2: 'V2 passive monitoring',
+      modeV2: 'V2 usage monitoring',
       enableTitle: 'Enable V2 aggregation',
       enableHint:
-        'Applies when system mode is V2. Turning this off only stops this config’s aggregation; the system mode switch remains under Feature switches.',
+        'Applies in V2 mode. Turning this off stops aggregation and idle probes.',
       refreshTitle: 'Aggregation interval',
-      refreshHint: 'Affects matrix time granularity and refresh cadence',
+      refreshHint: 'Controls aggregation and refresh frequency. Idle probes have a separate interval.',
       refreshAria: 'Aggregation interval',
       selectPlatform: 'Select a platform',
       addPlatform: 'Add platform',
@@ -108,6 +117,18 @@ export default {
       groupsSelected: '{count} groups selected',
       groupsAll: 'All groups',
       groupsEmpty: 'No groups available',
+      probeTitle: 'Idle group probes',
+      probeHint: 'Choose one model per group. A user request or error in the last interval skips the check. Unlisted groups never run probes.',
+      probeInterval: 'Probe interval',
+      probeThreshold: 'Consecutive failures before red',
+      probeGroup: 'Select a monitored group',
+      probeModel: 'Model ID supported by the group',
+      probePaused: 'Paused. Check group status and scope.',
+      probeMedia: 'Allow paid image or video generation',
+      addProbe: 'Add group',
+      removeProbe: 'Remove',
+      probeInvalid: 'Enter a single valid model ID, opt in to media if needed and choose a threshold from 2 to 5.',
+      probeCost: 'Up to {count} upstream calls per idle group per day. Probes consume upstream quota and are excluded from user bills, usage and cache rates.'
       errorsTitle: 'Error categories and ignores',
       errorsHint:
         'Checked “ignore” categories are excluded from error rate and health score, but still appear greyed in the error breakdown. Unmatched errors roll into “Other”.',
@@ -139,7 +160,7 @@ export default {
       descriptionV1:
         'System mode is V1 active probes: manage probe monitors and run checks now; V2 aggregation does not run.',
       descriptionV2:
-        'System mode is V2 passive monitoring: configure aggregation dimensions; V1 active probes do not run.',
+        'V2 uses user requests first. You can enable idle probes for selected groups. V1 jobs stay off.'
       tabAria: 'Monitor management',
       tabV2: 'V2 data monitor config',
       tabV1Active: 'V1 active probes',

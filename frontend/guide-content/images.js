@@ -18,6 +18,7 @@ export const IMAGES={
   "aifxo-config": { src: new URL("./images/aifxo-config.webp", import.meta.url).href, width: 1102, height: 872 },
   "aifxo-usage": { src: new URL("./images/aifxo-usage.webp", import.meta.url).href, width: 1102, height: 872 },
   "cc-add": { src: new URL("./images/cc-add.webp", import.meta.url).href, width: 891, height: 595 },
+  "cc-active": { src: new URL("./images/cc-active.webp", import.meta.url).href, width: 880, height: 149 },
   "cc-fields": { src: new URL("./images/cc-fields.webp", import.meta.url).href, width: 889, height: 593 },
   "cc-usage-menu": { src: new URL("./images/cc-usage-menu.webp", import.meta.url).href, width: 888, height: 591 },
   "cc-usage-settings": { src: new URL("./images/cc-usage-settings.webp", import.meta.url).href, width: 883, height: 593 },
@@ -27,5 +28,5 @@ export const IMAGES={
   "desktop-store": { src: new URL("./images/desktop-store.webp", import.meta.url).href, width: 819, height: 676 },
   "desktop-store-error": { src: new URL("./images/desktop-store-error.webp", import.meta.url).href, width: 1182, height: 687 },
   "desktop-system-proxy-off": { src: new URL("./images/desktop-system-proxy-off.webp", import.meta.url).href, width: 985, height: 627 },
-  "site-cc-import": { src: new URL("./images/site-cc-import.webp", import.meta.url).href, width: 1242, height: 362 }
+  "site-cc-import": { src: new URL("./images/site-cc-import.webp", import.meta.url).href, width: 878, height: 128 }
 };

@@ -118,10 +118,12 @@ func TestIdleTextProbeRequiresCompleteResponseAndDoesNotPersist(t *testing.T) {
 			resp.Header.Set("x-codex-primary-used-percent", "88")
 			upstream := &queuedHTTPUpstream{responses: []*http.Response{resp}}
 			repo := &openAIAccountTestRepo{}
-			svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream, cfg: &config.Config{}}
+			// queuedHTTPUpstream records DoWithTLS, the default diagnostic transport.
+			svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream, cfg: codexProbeConfig(nil)}
 			account := &Account{ID: 89, Platform: tc.platform, Type: AccountTypeOAuth, Concurrency: 1, Credentials: map[string]any{"access_token": "test-token"}}
-			require.Equal(t, tc.success, svc.runIdleTextProbe(context.Background(), account, 7, tc.model))
+			ok := svc.runIdleTextProbe(context.Background(), account, 7, tc.model)
 			require.Len(t, upstream.requests, 1)
+			require.Equal(t, tc.success, ok)
 			payload := decodeCodexProbeTestBody(t, upstream.requests[0])
 			require.Contains(t, string(payload), "Reply with OK only.")
 			if tc.platform == PlatformAnthropic {

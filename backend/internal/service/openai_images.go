@@ -12,12 +12,15 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/textproto"
 	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -784,6 +787,87 @@ func (s *OpenAIGatewayService) ForwardImages(
 	}
 }
 
+// Never infer delivery from a timeout string or from the absence of a response.
+// In particular, a redirect or an internal replay can fail to dial after the
+// original POST has already reached a provider.
+func openAIImagesPreSendFailure(err error) GatewayFailureReason {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return ""
+	}
+	var plugin *PluginTransportError
+	if errors.As(err, &plugin) && plugin.RequestSent {
+		return ""
+	}
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op != "dial" {
+		return ""
+	}
+	var dns *net.DNSError
+	switch {
+	case errors.As(err, &dns):
+		return "images_dns"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "images_connect_refused"
+	case errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTUNREACH):
+		return "images_unreachable"
+	case op != nil && op.Timeout():
+		return "images_dial_timeout"
+	default:
+		return ""
+	}
+}
+
+func (s *OpenAIGatewayService) doOpenAIImagesUpstream(ctx context.Context, c *gin.Context, req *http.Request, proxyURL string, account *Account) (*http.Response, error) {
+	var connected atomic.Bool
+	mark := func() { connected.Store(true) }
+	trace := &httptrace.ClientTrace{
+		GotConn:              func(httptrace.GotConnInfo) { mark() },
+		WroteHeaderField:     func(string, []string) { mark() },
+		WroteHeaders:         mark,
+		WroteRequest:         func(httptrace.WroteRequestInfo) { mark() },
+		GotFirstResponseByte: mark,
+	}
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	start := time.Now()
+	resp, err := s.doOpenAIUpstream(req, proxyURL, account)
+	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(start).Milliseconds())
+	if err == nil {
+		return resp, nil
+	}
+	var reason GatewayFailureReason
+	if resp == nil && !connected.Load() && ctx.Err() == nil && req.Context().Err() == nil &&
+		(c == nil || c.Writer == nil || !c.Writer.Written()) {
+		reason = openAIImagesPreSendFailure(err)
+	}
+	safeErr := sanitizeUpstreamErrorMessage(err.Error())
+	setOpsUpstreamError(c, 0, safeErr, "")
+	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+		ProxyID: opsUpstreamProxyID(account), ProxyName: opsUpstreamProxyName(account),
+		Platform: account.Platform, AccountID: account.ID, AccountName: account.Name,
+		UpstreamURL: safeUpstreamURL(req.URL.String()),
+		Kind:        "request_error", Reason: string(reason), Message: safeErr,
+	})
+	if reason == "" {
+		return nil, fmt.Errorf("upstream request failed: %s", safeErr)
+	}
+	// Use the existing reachability cooldown (including the pool-mode and
+	// configuration exemptions), but never replay a failed dial on this account.
+	if !account.IsPoolMode() {
+		s.tempUnscheduleOpenAITransportError(ctx, account, safeErr, openAITransportReachabilityCooldown)
+	}
+	return nil, newOpenAIImagesDialFailover(reason)
+}
+
+func newOpenAIImagesDialFailover(reason GatewayFailureReason) *UpstreamFailoverError {
+	return &UpstreamFailoverError{
+		StatusCode:        http.StatusBadGateway,
+		ResponseBody:      openAITransportFailoverBody,
+		Scope:             GatewayFailureScopeAccount,
+		Reason:            reason,
+		NextAccountAction: NextAccountRetry,
+	}
+}
+
 func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	ctx context.Context,
 	c *gin.Context,
@@ -838,24 +922,9 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
 	}
-	upstreamStart := time.Now()
-	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
-	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
+	resp, err := s.doOpenAIImagesUpstream(ctx, c, upstreamReq, proxyURL, account)
 	if err != nil {
-		safeErr := sanitizeUpstreamErrorMessage(err.Error())
-		setOpsUpstreamError(c, 0, safeErr, "")
-		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
-			ProxyID:            opsUpstreamProxyID(account),
-			ProxyName:          opsUpstreamProxyName(account),
-			Platform:           account.Platform,
-			AccountID:          account.ID,
-			AccountName:        account.Name,
-			UpstreamStatusCode: 0,
-			UpstreamURL:        safeUpstreamURL(upstreamReq.URL.String()),
-			Kind:               "request_error",
-			Message:            safeErr,
-		})
-		return nil, fmt.Errorf("upstream request failed: %s", safeErr)
+		return nil, err
 	}
 	if resp.StatusCode >= 400 {
 		respBody := s.readUpstreamErrorBody(resp)
@@ -864,23 +933,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))
 		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
-		if isOpenAIImagesInsufficientBalance(respBody) {
-			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
-				ProxyID:            opsUpstreamProxyID(account),
-				ProxyName:          opsUpstreamProxyName(account),
-				Platform:           account.Platform,
-				AccountID:          account.ID,
-				AccountName:        account.Name,
-				UpstreamStatusCode: resp.StatusCode,
-				UpstreamRequestID:  resp.Header.Get("x-request-id"),
-				UpstreamURL:        safeUpstreamURL(upstreamReq.URL.String()),
-				Kind:               "failover",
-				Message:            OpenAIImagesInsufficientBalanceMessage,
-			})
-			s.coolOpenAIImagesInsufficientBalance(upstreamCtx, account)
-			return nil, newOpenAIImagesInsufficientBalanceFailoverError(resp.StatusCode, resp.Header, respBody)
-		}
-		if s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody) {
+		if !openAIImagesTerminalHTTPError(resp.StatusCode, respBody) && s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody) {
 			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 				ProxyID:            opsUpstreamProxyID(account),
 				ProxyName:          opsUpstreamProxyName(account),

@@ -267,6 +267,9 @@ func (s *OpenAIGatewayService) forwardExcelBPSImages(ctx context.Context, c *gin
 			MarkOpsClientCancellation(c, false)
 			return nil, false, context.Canceled
 		}
+		if failover, ok := err.(*UpstreamFailoverError); ok && !c.Writer.Written() {
+			return nil, false, failover
+		}
 		if errors.Is(err, errExcelBPSProxyUnavailable) {
 			return fail(http.StatusServiceUnavailable, "basispoints_proxy_unavailable", "No healthy BPS session proxy is available; retry later")
 		}
@@ -290,13 +293,19 @@ func (s *OpenAIGatewayService) forwardExcelBPSImages(ctx context.Context, c *gin
 			UpstreamURL: upstreamURL, Kind: "http_error",
 			Message: upstreamMessage, Detail: upstreamDetail, UpstreamResponseBody: upstreamDetail,
 		}
-		if excelBPSImagesFallbackStatus(resp.StatusCode) {
+		// Preserve BPS format compatibility fallback but never submit an
+		// explicit parameter, balance or safety rejection to another endpoint.
+		cause := openAIImagesUpstreamErrorFromHTTP(resp.StatusCode, nil, raw)
+		// An untyped BPS 400 may only mean the endpoint format is unsupported.
+		cause.ErrorType = gjson.GetBytes(raw, "error.type").String()
+		rejected := isOpenAIImagesInsufficientBalance(raw) || openAIImagesBusinessError(cause) || isOpenAIUsagePolicyError(upstreamMessage, raw)
+		if !rejected && excelBPSImagesFallbackStatus(resp.StatusCode) {
 			event.Kind = "retry"
 			appendOpsUpstreamError(c, event)
 			logger.LegacyPrintf("service.openai_excel_bps", "images rejected by BPS, using Codex: account_id=%d status=%d", account.ID, resp.StatusCode)
 			return nil, true, nil
 		}
-		if resp.StatusCode == http.StatusTooManyRequests {
+		if !rejected && resp.StatusCode == http.StatusTooManyRequests {
 			// Like text BPS: cool only the BPS route and let the handler try
 			// another account; Codex quota state is left alone.
 			event.Kind = "failover"

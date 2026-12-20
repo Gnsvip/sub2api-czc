@@ -56,7 +56,7 @@ export async function playCharacter(canvas: HTMLCanvasElement, url: string, sign
     })
     textures.forEach(texture => {
       texture.dispose()
-      texture.image?.close?.()
+      if (typeof ImageBitmap !== 'undefined' && texture.image instanceof ImageBitmap) texture.image.close()
     })
     renderer?.dispose()
     signal.removeEventListener('abort', dispose)

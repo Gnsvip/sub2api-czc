@@ -167,9 +167,9 @@
           <a class="guide" :href="docUrl" target="_blank" rel="noopener noreferrer">{{ t('home.stage.guide') }} <Icon name="arrowRight" /></a>
         </div>
         <div>
-          <details v-for="i in [1,2,3]" :key="i">
-            <summary>{{ t('home.stage.q' + i) }} <Icon name="chevronDown" /></summary>
-            <p>{{ t('home.stage.a' + i) }}</p>
+          <details v-for="entry in questions" :key="entry.question">
+            <summary>{{ entry.question }} <Icon name="chevronDown" /></summary>
+            <p>{{ entry.answer }}</p>
           </details>
         </div>
       </div>
@@ -234,6 +234,11 @@ const brands = [['anthropic', 'Claude'], ['openai', 'ChatGPT'], ['gemini', 'Gemi
 const features = [
   { key: 'connect', icon: 'terminal' }, { key: 'switch', icon: 'sparkles' }, { key: 'usage', icon: 'creditCard' }
 ] as const
+const questions = computed(() => [
+  { question: t('home.stage.q1'), answer: t('home.stage.a1') },
+  { question: t('home.stage.q2'), answer: t('home.stage.a2') },
+  { question: t('home.stage.q3'), answer: t('home.stage.a3') }
+])
 const selected = ref(0)
 const endpoint = computed(() => resolveApiEndpointFromSettings(appStore.cachedPublicSettings))
 const snippets = computed(() => {

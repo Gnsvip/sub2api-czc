@@ -18,7 +18,8 @@ vi.mock('vue-i18n', () => ({ useI18n: () => ({ locale: { value: 'zh' } }) }))
 const reload = vi.fn()
 
 const mountSwitcher = () =>
-  mount(LocaleSwitcher, { global: { stubs: { Icon: true } } })
+  // Assert the dropdown state without racing its CSS leave animation.
+  mount(LocaleSwitcher, { global: { stubs: { Icon: true, Transition: true } } })
 
 const choose = async (wrapper: ReturnType<typeof mountSwitcher>, name: string) => {
   await wrapper.get('button').trigger('click')
@@ -55,5 +56,6 @@ describe('LocaleSwitcher', () => {
 
     expect(setLocale).not.toHaveBeenCalled()
     expect(reload).not.toHaveBeenCalled()
+    expect(wrapper.findAll('button')).toHaveLength(1)
   })
 })

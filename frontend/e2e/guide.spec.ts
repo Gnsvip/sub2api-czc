@@ -59,7 +59,7 @@ function json(route: Route, body: unknown) {
   })
 }
 
-async function preparePublicGuide(page: Page) {
+async function preparePublicGuide(page: Page, backendMode = true) {
   await page.addInitScript((settings) => {
     localStorage.clear()
     localStorage.setItem('theme', 'light')
@@ -68,7 +68,7 @@ async function preparePublicGuide(page: Page) {
       writable: true,
       value: settings,
     })
-  }, publicSettings)
+  }, { ...publicSettings, backend_mode_enabled: backendMode })
 
   await page.route('**/setup/status**', (route) => json(route, {
     code: 0,
@@ -211,4 +211,40 @@ test('legacy chapter links still open the corresponding modern section', async (
   await page.goto('/guide#recharge')
   const frame = page.frameLocator('[data-test="aifxo-guide-frame"]')
   await expect(frame.locator('#start.active')).toBeVisible()
+})
+
+test('landing page uses the local guide, loads one scene at a time and respects reduced motion', async ({ page }, info) => {
+  await preparePublicGuide(page, false)
+  await page.route('**/settings/public**', route => json(route, {
+    code: 0, data: { ...publicSettings, backend_mode_enabled: false }
+  }))
+  const models: string[] = []
+  page.on('request', req => { if (req.url().includes('.glb')) models.push(req.url()) })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/home')
+  await expect(page.locator('.landing h1')).toContainText('全球顶级大模型')
+  await expect(page.locator('.landing .buttons a[href="/guide"]')).toBeVisible()
+  await expect(page.locator('a[href*="model-plaza"]')).toHaveCount(0)
+  const stage = page.locator('.showcase')
+  await stage.scrollIntoViewIfNeeded()
+  await expect(stage.locator('.figure img')).toBeVisible()
+  await stage.getByText('ChatGPT', { exact: true }).click()
+  await expect(stage.locator('.figure img')).toHaveAttribute('alt', 'ChatGPT')
+  expect(models).toHaveLength(0)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy()
+  await page.screenshot({ path: info.outputPath('home-still.png') })
+  const gpu = await page.evaluate(() => !!document.createElement('canvas').getContext('webgl2'))
+  if (!gpu) {
+    info.annotations.push({ type: 'fallback', description: 'WebGL2 unavailable, poster verified' })
+    return
+  }
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await expect(stage.locator('canvas.ready')).toHaveCount(1, { timeout: 15000 })
+  expect(models).toHaveLength(1)
+  expect(models[0]).toContain('gpt')
+  await page.screenshot({ path: info.outputPath('home-3d.png') })
+  await stage.getByText('DeepSeek', { exact: true }).click()
+  await expect(stage.locator('canvas.ready')).toHaveCount(1, { timeout: 10000 })
+  expect(models).toHaveLength(2)
+  await page.screenshot({ path: info.outputPath('home-deepseek.png') })
 })

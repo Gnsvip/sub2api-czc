@@ -658,7 +658,12 @@ export default {
 
   // Model Plaza (public group/model pricing showcase)
   modelPlaza: {
-    title: 'Model Plaza',
+    title: 'Model pricing',
+    list: 'Price list',
+    groupPrice: 'Group prices',
+    reference: 'Reference prices',
+    savings: 'Save {value}%',
+    priceHint: 'Group prices include effective rates. Peak hours may cost extra. Images are billed per image.',
     description: 'Browse available models and pricing by group',
     loading: 'Loading...',
     empty: 'No groups to display',
@@ -775,6 +780,13 @@ export default {
 
   // Redeem
   redeem: {
+    shops: 'Buy a code',
+    openShop: 'Open shop',
+    reloadShop: 'Reload shop',
+    liandong: 'Liandong',
+    yunmao: 'Yunmao',
+    wechat: 'WeChat Pay',
+    lowFee: 'Low fee',
     title: 'Redeem Code',
     description: 'Enter your redeem code to add balance or increase concurrency',
     currentBalance: 'Current Balance',

@@ -116,6 +116,9 @@ export default defineConfig(({ mode }) => {
          */
         manualChunks(id: string) {
           if (id.includes('node_modules')) {
+            // The optional character renderer should never load with the dashboard.
+            if (id.includes('/three/')) return 'home-three'
+
             // Vue 核心库
             if (
               id.includes('/vue/') ||

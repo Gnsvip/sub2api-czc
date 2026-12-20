@@ -105,6 +105,13 @@ func NewModelPlazaService(
 //
 // 可见性过滤（专属分组）不在此层做，由 handler 按登录态裁剪。
 func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error) {
+	return s.ListGroupsWithCatalog(ctx, nil, nil)
+}
+
+// ListGroupsWithCatalog limits discovery to authorized groups. A configured
+// channel remains authoritative. The fallback only enumerates public model IDs,
+// never creates a channel, and never writes to an account or group.
+func (s *ModelPlazaService) ListGroupsWithCatalog(ctx context.Context, visible func(*Group) bool, catalog func(*Group) []string) ([]PlazaGroup, error) {
 	channels, err := s.channelRepo.ListAll(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list channels: %w", err)
@@ -123,6 +130,9 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 	order := make([]int64, 0, len(groups))
 	for i := range groups {
 		g := &groups[i]
+		if visible != nil && !visible(g) {
+			continue
+		}
 		byGroup[g.ID] = &PlazaGroup{
 			ID:                        g.ID,
 			Name:                      g.Name,
@@ -152,8 +162,12 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 	}
 	// modelIdx[groupID][platform+modelName] = index into byGroup[groupID].Models
 	modelIdx := make(map[int64]map[modelKey]int, len(groups))
+	configured := make(map[int64]bool)
 	for i := range channels {
 		ch := &channels[i]
+		for _, gid := range ch.GroupIDs {
+			configured[gid] = true
+		}
 		if ch.Status != StatusActive {
 			continue
 		}
@@ -202,6 +216,31 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 	out := make([]PlazaGroup, 0, len(order))
 	for _, gid := range order {
 		pg := byGroup[gid]
+		g := groupEnt[gid]
+		if catalog != nil && !configured[gid] && g.Platform != PlatformComposite && g.ActiveAccountCount > 0 {
+			seen := make(map[string]bool)
+			for _, id := range g.EffectiveModelAllowlist().FilterForListing(catalog(g)) {
+				id = strings.TrimSpace(id)
+				if id == "" || strings.Contains(id, "*") || seen[id] {
+					continue
+				}
+				seen[id] = true
+				if !g.AllowImageGeneration && (isOpenAIImageGenerationModel(id) || isImageGenerationModel(id)) {
+					continue
+				}
+				pg.Models = append(pg.Models, PlazaModel{Name: id, Platform: g.Platform})
+			}
+		}
+		if catalog != nil && g.ModelAllowlistEnabled() {
+			allowed := g.EffectiveModelAllowlist()
+			models := pg.Models[:0]
+			for _, model := range pg.Models {
+				if allowed.Allows(model.Name) {
+					models = append(models, model)
+				}
+			}
+			pg.Models = models
+		}
 		if len(pg.Models) == 0 {
 			continue
 		}
@@ -211,9 +250,11 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 			}
 			return pg.Models[i].Platform < pg.Models[j].Platform
 		})
-		g := groupEnt[gid]
 		for j := range pg.Models {
 			s.fillDisplayPricing(ctx, &pg.Models[j], g)
+			if pg.Models[j].Pricing != nil && pg.Models[j].Pricing.BillingMode == BillingModeImage && !configured[gid] {
+				continue
+			}
 			pg.Models[j].OfficialPricing = s.lookupOfficialPricing(ctx, pg.Models[j].Name, officialMemo)
 		}
 		out = append(out, *pg)
@@ -239,6 +280,17 @@ func (s *ModelPlazaService) fillDisplayPricing(ctx context.Context, m *PlazaMode
 		if groupPricing.BillingMode == BillingModeImage || groupPricing.BillingMode == BillingModePerRequest {
 			return
 		}
+	}
+	if m.Pricing == nil && s.billingService != nil && (isOpenAIImageGenerationModel(m.Name) || isImageGenerationModel(m.Name)) {
+		// Use the same fallback as the debit path, including unconfigured sizes.
+		conf := &ImagePriceConfig{Price1K: g.ImagePrice1K, Price2K: g.ImagePrice2K, Price4K: g.ImagePrice4K}
+		p := &ChannelModelPricing{BillingMode: BillingModeImage}
+		for i, size := range []string{"1K", "2K", "4K"} {
+			price := s.billingService.getImageUnitPrice(m.Name, size, conf)
+			p.Intervals = append(p.Intervals, PricingInterval{TierLabel: size, SortOrder: i, PerRequestPrice: &price})
+		}
+		m.Pricing = p
+		return
 	}
 	if s.billingService != nil && s.resolver != nil {
 		sched, err := s.billingService.ResolveContextPricingSchedule(ctx, s.resolver, ContextPricingScheduleInput{

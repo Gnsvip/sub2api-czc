@@ -1,0 +1,132 @@
+import {
+  AnimationMixer, Box3, DirectionalLight, HemisphereLight, Mesh, MeshStandardMaterial,
+  OrthographicCamera, Scene, SkinnedMesh, Texture, TextureLoader, WebGLRenderer
+} from 'three'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+
+// Keep the player isolated from the dashboard and render only the selected character.
+export async function playCharacter(canvas: HTMLCanvasElement, url: string, signal: AbortSignal) {
+  const response = await fetch(url, { signal, priority: 'low' })
+  if (!response.ok) throw new Error('Character unavailable')
+  const bytes = await response.arrayBuffer()
+  signal.throwIfAborted()
+  const loader = new GLTFLoader()
+  // Embedded textures use img-src blob: under the site's CSP, without requiring connect-src blob:.
+  loader.register(parser => {
+    parser.textureLoader = new TextureLoader(parser.options.manager)
+    return { name: 'AIFXO_embedded_textures' }
+  })
+  const { scene: figure, animations } = await loader.parseAsync(bytes, new URL('.', url).href)
+  const scene = new Scene()
+  const mixer = new AnimationMixer(figure)
+  const head = figure.getObjectByName('Head')
+  let face: Texture | null = null
+  const textures = new Set<Texture>()
+  figure.traverse(node => {
+    if (!(node instanceof Mesh)) return
+    for (const material of [node.material].flat()) {
+      for (const value of Object.values(material)) {
+        if (value instanceof Texture) textures.add(value)
+      }
+      if (material instanceof MeshStandardMaterial && material.name === 'porcelain') face = material.map
+    }
+  })
+  let renderer: WebGLRenderer | undefined
+  let observer: ResizeObserver | undefined
+  let frame = 0
+  let last = 0
+  let elapsed = 0
+  let x = 0
+  let y = 0
+  let angle = 0
+  let target = 0
+  let disposed = false
+  function dispose() {
+    if (disposed) return
+    disposed = true
+    cancelAnimationFrame(frame)
+    observer?.disconnect()
+    mixer.stopAllAction()
+    mixer.uncacheRoot(figure)
+    figure.traverse(node => {
+      if (node instanceof SkinnedMesh) node.skeleton.dispose()
+      if (!(node instanceof Mesh)) return
+      node.geometry.dispose()
+      for (const material of [node.material].flat()) material.dispose()
+    })
+    textures.forEach(texture => {
+      texture.dispose()
+      if (typeof ImageBitmap !== 'undefined' && texture.image instanceof ImageBitmap) texture.image.close()
+    })
+    renderer?.dispose()
+    signal.removeEventListener('abort', dispose)
+  }
+  if (signal.aborted) { dispose(); return }
+  signal.addEventListener('abort', dispose, { once: true })
+  try {
+    renderer = new WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'low-power' })
+    const camera = new OrthographicCamera(-4, 4, 4, -4, 0.1, 60)
+    const key = new DirectionalLight(0xfff4eb, 2.1)
+    key.position.set(-4, 6, 5)
+    const rim = new DirectionalLight(0xc4fffa, 2.2)
+    rim.position.set(4, 4, -5)
+    scene.add(figure, key, rim, new HemisphereLight(0xfffaff, 0xffefff, 1.95))
+    const clip = animations[0]
+    mixer.clipAction(clip).play()
+    mixer.setTime(0)
+    const bounds = new Box3().setFromObject(figure, true)
+    const size = bounds.max.y - bounds.min.y
+    const relativeHeight = url.includes('deepseek') ? 0.74 : 0.82
+    const tilt = head?.rotation.z ?? 0
+    const resize = () => {
+      const w = canvas.clientWidth
+      const h = canvas.clientHeight
+      if (!w || !h || !renderer) return
+      const height = Math.max(size / relativeHeight, (bounds.max.x - bounds.min.x) * h / w * 1.12)
+      camera.top = height * 0.9
+      camera.bottom = -height * 0.1
+      camera.right = height * w / (2 * h)
+      camera.left = -camera.right
+      camera.position.set(0, bounds.min.y, 12)
+      camera.updateProjectionMatrix()
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5, 970 / w))
+      renderer.setSize(w, h, false)
+    }
+    resize()
+    observer = new ResizeObserver(resize)
+    observer.observe(canvas)
+    const animate = (now: number) => {
+      if (disposed || !renderer) return
+      frame = requestAnimationFrame(animate)
+      if (last && now - last < 32) return
+      const dt = last ? Math.min(0.08, (now - last) / 1000) : 0
+      last = now
+      elapsed += dt
+      const time = elapsed % clip.duration
+      mixer.setTime(time)
+      angle += (target - angle) * (1 - Math.exp(-dt * 7))
+      figure.rotation.y = angle
+      if (head) head.rotation.set(y * 0.055, x * 0.12, tilt)
+      if (face) {
+        const wink = Math.abs(time - 1.54) - 0.12
+        const d = Math.min(wink, Math.abs(time - 3.75) - 0.12, Math.abs(time - 6.4) - 0.18)
+        const pose = Math.min(3, Math.max(0, 3 - Math.floor(d / 0.04)))
+        face.offset.set((pose % 2) / 2, (Math.floor(pose / 2) + (pose && d === wink ? 2 : 0)) / 4)
+      }
+      renderer.render(scene, camera)
+    }
+    animate(performance.now())
+    return {
+      setVisible(visible: boolean) {
+        cancelAnimationFrame(frame)
+        last = 0
+        if (visible && !disposed) frame = requestAnimationFrame(animate)
+      },
+      look(u: number, v: number) { x = u; y = v },
+      turn() { target += Math.PI * 2 }
+    }
+  } catch (error) {
+    dispose()
+    throw error
+  }
+}

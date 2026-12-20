@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"log/slog"
 	"math"
 
@@ -19,9 +20,38 @@ import (
 //   - 登录：非专属分组 + user_allowed_groups 授权或持有有效订阅的专属分组；
 //     若该用户开启了公开分组限制，则公开分组同样需要落在授权集合内。
 type ModelPlazaHandler struct {
+	gateway        *service.GatewayService
 	plazaService   *service.ModelPlazaService
 	apiKeyService  *service.APIKeyService
 	settingService *service.SettingService
+}
+
+// ProvideModelPlazaHandler wires read-only model discovery into the price list.
+func ProvideModelPlazaHandler(plaza *service.ModelPlazaService, keys *service.APIKeyService, settings *service.SettingService, gateway *service.GatewayService) *ModelPlazaHandler {
+	h := NewModelPlazaHandler(plaza, keys, settings)
+	h.gateway = gateway
+	return h
+}
+
+// Use the local catalog only. Never request a live upstream manifest on behalf of a visitor.
+func (h *ModelPlazaHandler) catalog(ctx context.Context, g *service.Group) []string {
+	if h.gateway == nil {
+		return nil
+	}
+	source := h.gateway.GetAvailableModels(ctx, &g.ID, g.Platform)
+	if source == nil {
+		if _, ok := h.gateway.GetSchedulablePlatforms(ctx, &g.ID)[g.Platform]; !ok || service.IsMultiProtocolAPIKeyProvider(g.Platform) {
+			return nil
+		}
+		source = defaultModelIDsForPlatform(g.Platform)
+	}
+	if g.Platform == service.PlatformAnthropic {
+		if g.ModelAllowlistEnabled() {
+			source = modelListingSource(g.Platform, source, defaultModelIDsForPlatform(g.Platform))
+		}
+		source = h.gateway.ExpandAnthropicLongContextModels(ctx, g, source)
+	}
+	return service.FilterUserAccessibleModels(nil, source)
 }
 
 // NewModelPlazaHandler 创建模型广场 handler。
@@ -128,12 +158,7 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		return
 	}
 
-	groups, err := h.plazaService.ListGroups(c.Request.Context())
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
+	var err error
 	// allowedGroups == nil 表示匿名；登录用户恒为非 nil（可能为空集合）。
 	var allowedGroups map[int64]struct{}
 	var restrictPublicGroups bool
@@ -153,7 +178,14 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		}
 	}
 
-	visible := filterPlazaVisibleGroups(groups, allowedGroups, restrictPublicGroups)
+	visible, err := h.plazaService.ListGroupsWithCatalog(c.Request.Context(), func(g *service.Group) bool {
+		return plazaGroupVisible(g.ID, g.IsExclusive, allowedGroups, restrictPublicGroups)
+	}, func(g *service.Group) []string { return h.catalog(c.Request.Context(), g) })
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
 
 	// 广场可匿名访问，分组文案随请求语言变化，提示中间缓存按语言区分。
 	// 追加而非覆盖：CORS 中间件已为具体来源写入 Vary: Origin。
@@ -163,6 +195,14 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		Description: rt.Description,
 		Groups:      out,
 	})
+}
+
+func plazaGroupVisible(id int64, exclusive bool, allowed map[int64]struct{}, restricted bool) bool {
+	if !exclusive && (!restricted || allowed == nil) {
+		return true
+	}
+	_, ok := allowed[id]
+	return ok
 }
 
 // filterPlazaVisibleGroups 按登录态裁剪分组可见性。
@@ -176,13 +216,8 @@ func filterPlazaVisibleGroups(
 ) []service.PlazaGroup {
 	visible := make([]service.PlazaGroup, 0, len(groups))
 	for _, g := range groups {
-		if g.IsExclusive || (restrictPublicGroups && allowedGroups != nil) {
-			if allowedGroups == nil {
-				continue
-			}
-			if _, ok := allowedGroups[g.ID]; !ok {
-				continue
-			}
+		if !plazaGroupVisible(g.ID, g.IsExclusive, allowedGroups, restrictPublicGroups) {
+			continue
 		}
 		visible = append(visible, g)
 	}

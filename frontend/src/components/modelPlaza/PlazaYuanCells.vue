@@ -89,7 +89,7 @@ const columns = computed(() => {
   const ref = model.official_pricing
   const iv = activeTier.value
   function lines(fields: Field[]): Line[] {
-    if (tiers.length && !iv) return [{}]
+    if (tiers.length && !iv) return [{ label: '' }]
     // Only put a crossed-out reference under an equivalent context tier.
     const sameTier = iv && referenceTiers.length
       ? referenceTiers.find(other => other.min_tokens === iv.min_tokens && other.max_tokens === iv.max_tokens)

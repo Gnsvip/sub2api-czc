@@ -128,7 +128,7 @@ export default {
       addProbe: 'Add group',
       removeProbe: 'Remove',
       probeInvalid: 'Enter a single valid model ID, opt in to media if needed and choose a threshold from 2 to 5.',
-      probeCost: 'Up to {count} upstream calls per idle group per day. Probes consume upstream quota and are excluded from user bills, usage and cache rates.'
+      probeCost: 'Up to {count} upstream calls per idle group per day. Probes consume upstream quota and are excluded from user bills, usage and cache rates.',
       errorsTitle: 'Error categories and ignores',
       errorsHint:
         'Checked “ignore” categories are excluded from error rate and health score, but still appear greyed in the error breakdown. Unmatched errors roll into “Other”.',
@@ -160,7 +160,7 @@ export default {
       descriptionV1:
         'System mode is V1 active probes: manage probe monitors and run checks now; V2 aggregation does not run.',
       descriptionV2:
-        'V2 uses user requests first. You can enable idle probes for selected groups. V1 jobs stay off.'
+        'V2 uses user requests first. You can enable idle probes for selected groups. V1 jobs stay off.',
       tabAria: 'Monitor management',
       tabV2: 'V2 data monitor config',
       tabV1Active: 'V1 active probes',

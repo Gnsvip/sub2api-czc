@@ -7,10 +7,14 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/textproto"
+	"net/url"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1140,7 +1144,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuth429CarriesSameAccountRetryWindow
 	require.WithinDuration(t, startedAt.Add(openAIOAuth429RetryWindow), failoverErr.SameAccountRetryDeadline, time.Second)
 }
 
-func TestOpenAIImagesOAuthBodyReadTransportErrorFailover(t *testing.T) {
+func TestOpenAIImagesOAuthBodyReadTransportErrorDoesNotReplay(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
@@ -1161,20 +1165,17 @@ func TestOpenAIImagesOAuthBodyReadTransportErrorFailover(t *testing.T) {
 	err := svc.handleOpenAIImagesOAuthResponseError(context.Background(), c, account, "gpt-image-2", "https://api.openai.com/v1/responses", resp, OpenAIImagesJSONKeepaliveAdjustedWrittenSize(c), readErr)
 
 	var failoverErr *UpstreamFailoverError
-	require.ErrorAs(t, err, &failoverErr)
-	require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
-	require.JSONEq(t, `{"error":{"type":"upstream_error","code":"upstream_http2_stream_error","message":"Upstream HTTP/2 stream failed"}}`, string(failoverErr.ResponseBody))
-	require.Equal(t, "req_h2_read_failure", failoverErr.ResponseHeaders.Get("x-request-id"))
-	require.Equal(t, "preserved", failoverErr.ResponseHeaders.Get("x-upstream"))
-	resp.Header.Set("X-Upstream", "mutated")
-	require.Equal(t, "preserved", failoverErr.ResponseHeaders.Get("x-upstream"))
+	require.False(t, errors.As(err, &failoverErr))
+	require.ErrorIs(t, err, readErr)
+	require.False(t, c.Writer.Written())
 
 	rawEvents, ok := c.Get(OpsUpstreamErrorsKey)
 	require.True(t, ok)
 	events, ok := rawEvents.([]*OpsUpstreamErrorEvent)
 	require.True(t, ok)
 	require.Len(t, events, 1)
-	require.Equal(t, "failover", events[0].Kind)
+	require.Equal(t, "request_error", events[0].Kind)
+	require.Equal(t, "images_response_interrupted", events[0].Reason)
 	require.Equal(t, "req_h2_read_failure", events[0].UpstreamRequestID)
 	require.Equal(t, "Upstream HTTP/2 stream failed", events[0].Message)
 }
@@ -2273,4 +2274,61 @@ func TestOpenAIGatewayServiceForwardImages_OAuthStreamingDrainsAfterClientDiscon
 	require.Equal(t, 5, result.Usage.InputTokens)
 	require.Equal(t, 9, result.Usage.OutputTokens)
 	require.Equal(t, 4, result.Usage.ImageOutputTokens)
+}
+
+type imageRedirectDialFailure struct{ HTTPUpstream }
+
+func (imageRedirectDialFailure) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+	httptrace.ContextClientTrace(req.Context()).WroteRequest(httptrace.WroteRequestInfo{})
+	return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+}
+
+func TestOpenAIImagesPreSendFailure(t *testing.T) {
+	dns := &net.DNSError{Name: "image.invalid", Err: "no such host", IsNotFound: true}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want GatewayFailureReason
+	}{
+		{"dns", &url.Error{Op: "Post", Err: &net.OpError{Op: "dial", Net: "tcp", Err: dns}}, "images_dns"},
+		{"dns validation", fmt.Errorf("resolve: %w", dns), "images_dns"},
+		{"connection refused", &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}, "images_connect_refused"},
+		{"dial timeout", &net.OpError{Op: "dial", Err: context.DeadlineExceeded}, "images_dial_timeout"},
+		{"canceled", &net.OpError{Op: "dial", Err: context.Canceled}, ""},
+		{"generic timeout", context.DeadlineExceeded, ""},
+		{"read timeout", &net.OpError{Op: "read", Err: context.DeadlineExceeded}, ""},
+		{"connection reset", syscall.ECONNRESET, ""},
+		{"ambiguous", io.ErrUnexpectedEOF, ""},
+		{"untrusted string", errors.New("dial tcp: lookup image.invalid: no such host"), ""},
+		{"plugin submitted", &PluginTransportError{RequestSent: true, Message: "connection refused"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) { require.Equal(t, tc.want, openAIImagesPreSendFailure(tc.err)) })
+	}
+	for _, tc := range []string{"oauth", "canceled", "already written", "redirect after write"} {
+		t.Run(tc, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+			svc := &OpenAIGatewayService{httpUpstream: &httpUpstreamRecorder{err: dns}}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			switch tc {
+			case "canceled":
+				cancel()
+			case "already written":
+				_, _ = c.Writer.Write([]byte("data: image"))
+			case "redirect after write":
+				svc.httpUpstream = imageRedirectDialFailure{}
+			}
+			account := &Account{ID: 42, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"access_token": "test"}}
+			parsed := &OpenAIImagesRequest{Model: "gpt-image-1", Prompt: "draw", Endpoint: openAIImagesGenerationsEndpoint, N: 1}
+			_, err := svc.ForwardImages(ctx, c, account, nil, parsed, "")
+			require.Error(t, err)
+			var failover *UpstreamFailoverError
+			require.Equal(t, tc == "oauth", errors.As(err, &failover))
+			if failover != nil {
+				require.Equal(t, GatewayFailureReason("images_dns"), failover.Reason)
+				require.False(t, failover.RetryableOnSameAccount)
+			}
+		})
+	}
 }

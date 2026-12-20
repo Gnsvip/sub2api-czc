@@ -663,11 +663,16 @@ export default {
 
   // Model Plaza (public group/model pricing showcase)
   modelPlaza: {
-    title: '模型广场',
+    title: '模型价格',
+    list: '价格列表',
+    groupPrice: '分组价格',
+    reference: '官方参考价',
+    savings: '省 {value}%',
+    priceHint: '分组价格已计入适用倍率。高峰时段按分组说明另计，图片按张计费。',
     description: '按分组浏览可用模型与价格',
     loading: '加载中...',
     empty: '暂无可展示的分组',
-    loadFailed: '加载模型广场失败',
+    loadFailed: '加载模型价格失败',
     noSearchResult: '没有匹配的模型',
     anonymousHint: '登录后可查看你的专属分组与专属倍率',
     filters: {
@@ -779,6 +784,13 @@ export default {
 
   // Redeem
   redeem: {
+    shops: '购买兑换码',
+    openShop: '新窗口打开',
+    reloadShop: '重新加载商店',
+    liandong: '链动',
+    yunmao: '云猫',
+    wechat: '支持微信',
+    lowFee: '低手续费',
     title: '兑换码',
     description: '输入兑换码以充值余额或增加并发数',
     currentBalance: '当前余额',

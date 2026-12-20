@@ -188,6 +188,7 @@
 </template>
 
 <script setup lang="ts">
+import { redeemShop } from '@/utils/redeemShops'
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { usePelicanStore } from '@/stores/pelican'
@@ -675,6 +676,7 @@ const ChevronDownIcon = {
 // yet. Admin-only flags (not in public settings) stay inline below.
 const flagChannelMonitor = makeSidebarFlag(FeatureFlags.channelMonitor)
 const flagPayment = makeSidebarFlag(FeatureFlags.payment)
+const flagModelPricing = makeSidebarFlag(FeatureFlags.modelPlaza)
 const flagAvailableChannels = makeSidebarFlag(FeatureFlags.availableChannels)
 const flagSubscription = makeSidebarFlag(FeatureFlags.subscription)
 
@@ -710,6 +712,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
     { path: '/keys', label: t('nav.apiKeys'), icon: KeyIcon },
     { path: '/pelican-test', label: t('nav.pelicanTest'), icon: GlobeIcon, featureFlag: () => pelican.visible },
     { path: '/usage', label: t('nav.usage'), icon: ChartIcon, hideInSimpleMode: true },
+    { path: '/model-plaza?embedded=1', label: t('nav.modelPlaza'), icon: PriceTagIcon, featureFlag: flagModelPricing },
     { path: '/available-channels', label: t('nav.availableChannels'), icon: ChannelIcon, hideInSimpleMode: true, featureFlag: flagAvailableChannels },
     { path: '/monitor', label: t('nav.channelStatus'), icon: SignalIcon, featureFlag: flagChannelMonitor },
     { path: '/subscriptions', label: t('nav.mySubscriptions'), icon: CreditCardIcon, hideInSimpleMode: true, featureFlag: flagSubscription },
@@ -747,7 +750,7 @@ const personalNavItems = computed((): NavItem[] => finalizeNav(buildSelfNavItems
 const customMenuItemsForUser = computed(() => {
   const items = appStore.cachedPublicSettings?.custom_menu_items ?? []
   return items
-    .filter((item) => item.visibility === 'user')
+    .filter((item) => item.visibility === 'user' && (authStore.isSimpleMode || !redeemShop(item)))
     .sort((a, b) => a.sort_order - b.sort_order)
 })
 
@@ -876,7 +879,8 @@ function handleMenuItemClick(itemPath: string) {
 }
 
 function isActive(path: string): boolean {
-  return route.path === path || route.path.startsWith(path + '/')
+  const pathname = path.split('?')[0]
+  return route.path === pathname || route.path.startsWith(pathname + '/')
 }
 
 function isGroupActive(item: NavItem): boolean {

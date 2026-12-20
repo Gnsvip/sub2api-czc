@@ -40,13 +40,15 @@
           v-for="g in groups"
           :key="`group-${g.id}`"
           type="button"
-          class="rounded-lg px-3 py-1.5 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-40 disabled:grayscale"
-          :class="groupId === g.id ? 'chip-tinted-active' : 'chip-tinted'"
-          :style="{ '--chip-accent': platformAccentColor(g.platform) }"
+          class="inline-flex max-w-full flex-wrap items-center gap-2 rounded-xl border px-3 py-2.5 text-sm font-medium transition disabled:opacity-40"
+          :class="groupId === g.id ? 'border-primary-500 bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300' : 'border-gray-200 text-gray-700 hover:border-primary-400 dark:border-dark-600 dark:text-dark-200'"
+          :aria-pressed="groupId === g.id"
           :disabled="!groupEnabled(g)"
           @click="$emit('update:groupId', g.id)"
         >
-          {{ g.name }}
+          <span class="break-all">{{ g.name }}</span>
+          <span class="rounded-md bg-primary-100 px-1.5 py-0.5 text-xs tabular-nums text-primary-800 dark:bg-primary-900 dark:text-primary-200">{{ g.rate }}×</span>
+          <Icon v-if="groupId === g.id" name="check" size="xs" />
         </button>
       </div>
     </div>

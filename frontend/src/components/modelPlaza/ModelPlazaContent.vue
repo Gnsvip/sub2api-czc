@@ -34,23 +34,35 @@
     </div>
     <template v-else>
       <!-- 筛选区:平台 → 分组 → 倍率 -->
-      <PlazaFilterBar
-        :platforms="platforms"
-        :groups="groupOptions"
-        :rates="rates"
-        :platform="selectedPlatform"
-        :group-id="selectedGroupId"
-        :rate="selectedRate"
-        :search="searchQuery"
-        @update:platform="selectedPlatform = $event"
-        @update:group-id="selectedGroupId = $event"
-        @update:rate="selectedRate = $event"
-        @update:search="searchQuery = $event"
-      />
+      <div class="rounded-2xl border border-gray-100 bg-white p-4 shadow-card dark:border-dark-700 dark:bg-dark-800">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <h2 class="text-lg font-semibold text-gray-900 dark:text-white">{{ t('modelPlaza.list') }}</h2>
+          <div class="flex rounded-xl bg-gray-100 p-1 dark:bg-dark-900">
+            <button v-for="view in ['groupPrice', 'reference']" :key="view" type="button"
+              class="rounded-lg px-3 py-2 text-sm font-medium"
+              :class="mode === view ? 'bg-white text-primary-700 shadow-sm dark:bg-dark-700 dark:text-primary-300' : 'text-gray-600 dark:text-dark-300'"
+              :aria-pressed="mode === view" @click="mode = view">{{ t('modelPlaza.' + view) }}</button>
+          </div>
+        </div>
+        <p v-if="mode === 'groupPrice'" class="mb-4 text-sm text-gray-600 dark:text-dark-300">{{ t('modelPlaza.priceHint') }}</p>
+        <PlazaFilterBar
+          :platforms="platforms"
+          :groups="groupOptions"
+          :rates="rates"
+          :platform="selectedPlatform"
+          :group-id="selectedGroupId"
+          :rate="selectedRate"
+          :search="searchQuery"
+          @update:platform="selectedPlatform = $event"
+          @update:group-id="selectedGroupId = $event"
+          @update:rate="selectedRate = $event"
+          @update:search="searchQuery = $event"
+        />
+      </div>
 
       <!-- 分组分节的模型清单(默认按生效倍率升序) -->
       <div v-if="filteredGroups.length > 0" class="space-y-5">
-        <PlazaGroupSection v-for="g in filteredGroups" :key="g.id" :group="g" />
+        <PlazaGroupSection v-for="g in filteredGroups" :key="g.id" :group="g" :official-only="mode === 'reference'" />
       </div>
       <div
         v-else
@@ -85,6 +97,7 @@ const { t } = useI18n()
 const authStore = useAuthStore()
 const isAuthenticated = computed(() => authStore.isAuthenticated)
 
+const mode = ref('groupPrice')
 const selectedPlatform = ref<string>('all')
 const selectedGroupId = ref<number | 'all'>('all')
 const selectedRate = ref<number | 'all'>('all')

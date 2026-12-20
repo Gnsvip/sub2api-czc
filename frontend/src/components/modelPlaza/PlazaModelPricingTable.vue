@@ -1,7 +1,7 @@
 <template>
   <div class="plaza-pricing-table overflow-x-auto" :style="accentStyle">
-    <table class="w-full min-w-[1000px] table-auto border-collapse text-sm tabular-nums">
-      <colgroup>
+    <table class="w-full table-auto border-collapse text-sm tabular-nums" :class="officialOnly ? 'min-w-[560px]' : 'min-w-[920px]'">
+      <colgroup v-if="!officialOnly">
         <col class="w-[25%]" />
         <col class="w-[11%]" />
         <col class="w-[9%]" />
@@ -21,7 +21,7 @@
           >
             {{ t('modelPlaza.table.model') }}
           </th>
-          <th colspan="3" class="pz-bg pt-2 text-center">
+          <th v-if="!officialOnly" colspan="3" class="pz-bg pt-2 text-center">
             <div class="pz-title border-b pb-2 font-semibold">
               {{ t('modelPlaza.table.paidPrice') }}
               <span class="pz-unit ml-1 normal-case font-normal">{{ t('modelPlaza.table.unitPerMillion') }}</span>
@@ -36,7 +36,7 @@
               <span class="ml-1 normal-case font-normal text-gray-400 dark:text-dark-500">{{ t('modelPlaza.table.unitPerMillion') }}</span>
             </div>
           </th>
-          <th
+          <th v-if="!officialOnly"
             rowspan="2"
             class="border-l border-gray-100 py-2.5 pl-3 pr-5 text-right align-middle dark:border-dark-700/60"
           >
@@ -46,9 +46,9 @@
         <tr
           class="border-b border-gray-200 text-left text-[11px] font-medium uppercase leading-4 tracking-wide text-gray-400 dark:border-dark-700 dark:text-dark-500"
         >
-          <th class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.input') }}</th>
-          <th class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.output') }}</th>
-          <th class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.cache') }}</th>
+          <th v-if="!officialOnly" class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.input') }}</th>
+          <th v-if="!officialOnly" class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.output') }}</th>
+          <th v-if="!officialOnly" class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.cache') }}</th>
           <th class="border-l border-gray-100 px-3 py-2 font-medium dark:border-dark-700/60">
             {{ t('modelPlaza.table.input') }}
           </th>
@@ -122,6 +122,7 @@
             </div>
           </td>
 
+          <template v-if="!officialOnly">
           <!-- token 计费:输入 / 输出 / 缓存(写/读),有阶梯时每档一行;档位标签只放输入列,其余列按行对齐 -->
           <template v-if="billingMode(m) === BILLING_MODE_TOKEN">
             <td class="pz-cell px-3 py-2.5 align-middle font-mono font-semibold text-gray-900 dark:text-gray-50">
@@ -225,6 +226,7 @@
             </td>
           </template>
 
+          </template>
           <!-- 官方价格(参考价,不乘倍率;官方有阶梯时每档一行) -->
           <td
             class="border-l border-gray-100 px-3 py-2.5 align-middle font-mono text-xs text-gray-500 dark:border-dark-700/60 dark:text-dark-400"
@@ -302,7 +304,7 @@
           </td>
 
           <!-- 折扣倍率(分时时段行展示 生效倍率×时段倍率;生图独立倍率行展示独立倍率;专属倍率划线展示原倍率) -->
-          <td
+          <td v-if="!officialOnly"
             class="border-l border-gray-100 py-2.5 pl-3 pr-5 text-right align-middle font-mono text-xs dark:border-dark-700/60"
           >
             <span
@@ -321,6 +323,9 @@
               <span class="font-bold text-primary-600 dark:text-primary-400">{{ modelRate(m) }}x</span>
             </template>
             <span v-else class="font-bold text-gray-700 dark:text-gray-300">{{ modelRate(m) }}x</span>
+            <div v-if="!period && savings(m)" class="mt-1 whitespace-nowrap font-sans font-medium text-primary-700 dark:text-primary-300">
+              {{ t('modelPlaza.savings', { value: savings(m) }) }}
+            </div>
           </td>
         </tr>
       </tbody>
@@ -357,6 +362,7 @@ function reasoningEffortMultipliers(model: PlazaModel): [string, number][] {
 
 const props = defineProps<{
   models: PlazaModel[]
+  officialOnly?: boolean
   /** 分组平台;实付分区底色随平台着色,未知平台回退品牌青。 */
   platform?: string
   /** 分组默认倍率。 */
@@ -412,6 +418,25 @@ function modelRate(m: PlazaModel): number {
   return m.rate_multiplier ?? effectiveRate.value
 }
 
+// Only quote one saving when all comparable components carry the same discount.
+function savings(m: PlazaModel): number | undefined {
+  const p = m.pricing
+  const ref = m.official_pricing
+  if (!p || !ref || billingMode(m) !== BILLING_MODE_TOKEN || props.peakWindow || timePeriods(m).length ||
+    p.intervals?.length || ref.intervals?.length || reasoningEffortMultipliers(m).length) return
+  const ratios: number[] = []
+  for (const key of ['input_price', 'output_price', 'cache_read_price', 'cache_write_price', 'cache_write_1h_price', 'cache_write_12h_price'] as const) {
+    const price = p[key]
+    const base = ref[key]
+    if (price == null && base == null) continue
+    if (price == null || base == null || base <= 0 || price < 0) return
+    ratios.push(price * modelRate(m) / base)
+  }
+  if (!ratios.length || ratios.some(x => Math.abs(x - ratios[0]) > 1e-7)) return
+  const percent = Math.floor((1 - ratios[0]) * 100 + 1e-8)
+  return percent > 0 ? percent : undefined
+}
+
 function rowHasCustomRate(m: PlazaModel): boolean {
   return modelRate(m) !== props.rateMultiplier
 }
@@ -439,6 +464,7 @@ interface PlazaRow {
 const rows = computed<PlazaRow[]>(() =>
   sortedModels.value.flatMap((m) => {
     const base: PlazaRow = { model: m, period: null, key: `${m.platform}:${m.name}` }
+    if (props.officialOnly) return [base]
     const periodRows = timePeriods(m).map<PlazaRow>((p, idx) => ({
       model: m,
       period: p,

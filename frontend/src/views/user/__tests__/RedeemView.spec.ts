@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { redeemShops } from '@/utils/redeemShops'
 import RedeemView from '../RedeemView.vue'
 
 const { redeem, getHistory, refreshUser, fetchActiveSubscriptions, showError, showWarning, showSuccess } = vi.hoisted(() => ({
@@ -23,12 +24,17 @@ vi.mock('@/stores/subscriptions', () => ({
   useSubscriptionStore: () => ({ fetchActiveSubscriptions }),
 }))
 vi.mock('@/stores/app', () => ({
-  useAppStore: () => ({ showError, showWarning, showSuccess }),
+  useAppStore: () => ({ showError, showWarning, showSuccess, cachedPublicSettings: { custom_menu_items: menus } }),
 }))
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
   return { ...actual, useI18n: () => ({ t: (key: string) => key }) }
 })
+
+const menus = [
+  { id: 'cloud', url: 'https://catfk.com/shop/test', label: 'Cloud', visibility: 'user' as const, sort_order: 1, icon_svg: '' },
+  { id: 'link', url: 'https://wzyp.cn/shop/test', label: 'Link', visibility: 'user' as const, sort_order: 2, icon_svg: '' }
+]
 
 async function submitCode() {
   const wrapper = mount(RedeemView, {
@@ -49,6 +55,24 @@ describe('RedeemView refresh after redemption', () => {
     refreshUser.mockResolvedValue({ balance: 30, concurrency: 2 })
     fetchActiveSubscriptions.mockResolvedValue([])
     vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  it('switches between the configured shops without leaking credentials or resetting the form', async () => {
+    expect(redeemShops([
+      { ...menus[0], visibility: 'admin' }, { ...menus[0], url: 'https://catfk.com.example.com/shop/test' },
+      { ...menus[1], url: 'http://wzyp.cn/shop/test' }
+    ])).toEqual([])
+    const wrapper = mount(RedeemView, {
+      global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, Icon: true } },
+    })
+    await flushPromises()
+    expect(wrapper.findAll('iframe')).toHaveLength(1)
+    expect(wrapper.get('iframe').attributes('src')).toBe(menus[1].url)
+    await wrapper.get('#code').setValue('draft')
+    await wrapper.get('[title="Cloud"]').trigger('click')
+    expect(wrapper.get('iframe').attributes('src')).toBe(menus[0].url)
+    expect((wrapper.get('#code').element as HTMLInputElement).value).toBe('draft')
+    wrapper.unmount()
   })
 
   afterEach(() => {

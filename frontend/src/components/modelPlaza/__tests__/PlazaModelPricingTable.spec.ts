@@ -826,3 +826,16 @@ describe('PlazaModelPricingTable 分时计价', () => {
     expect(wrapper.find('[title*="modelPlaza.table.timePricingRowHint"]').exists()).toBe(false)
   })
 })
+
+it('shows savings only for comparable base prices and separates reference prices', async () => {
+  const model = tokenModel()
+  delete model.official_pricing!.cache_write_1h_price
+  const wrapper = mountTable([model], 0.6)
+  expect(wrapper.text()).toContain('modelPlaza.savings')
+  await wrapper.setProps({ officialOnly: true })
+  expect(wrapper.text()).toContain('modelPlaza.table.officialPrice')
+  expect(wrapper.text()).not.toContain('modelPlaza.table.paidPrice')
+  expect(wrapper.text()).not.toContain('modelPlaza.savings')
+  await wrapper.setProps({ officialOnly: false, models: [tokenModel({ official_pricing: null })] })
+  expect(wrapper.text()).not.toContain('modelPlaza.savings')
+})

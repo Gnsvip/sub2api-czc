@@ -11,8 +11,10 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"strings"
 	"testing"
 
@@ -450,4 +452,41 @@ func newExcelBPSImagesTestService(upstream HTTPUpstream) *OpenAIGatewayService {
 	s := newOpenAIImagesTestService(upstream)
 	s.settingService = bpsEnabledTestSettings()
 	return s
+}
+
+func TestExcelBPSImagesDialEvidence(t *testing.T) {
+	for _, tc := range []string{"dns", "submitted", "policy", "balance", "invalid"} {
+		t.Run(tc, func(t *testing.T) {
+			calls := 0
+			upstream := &codexModelsHTTPUpstreamStub{do: func(r *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+				calls++
+				require.Equal(t, basispoints.ImagesGenerationsURL, r.URL.String())
+				if tc == "dns" || tc == "submitted" {
+					trace := httptrace.ContextClientTrace(r.Context())
+					trace.GetConn("image.invalid:443")
+					if tc == "submitted" {
+						trace.WroteHeaders()
+					}
+					return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", IsNotFound: true}}
+				}
+				status := http.StatusBadRequest
+				if tc == "balance" {
+					status = http.StatusTooManyRequests
+				}
+				code := map[string]string{"policy": "content_policy_violation", "balance": "insufficient_balance", "invalid": "invalid_value"}[tc]
+				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(fmt.Sprintf("{\"error\":{\"code\":%q}}", code)))}, nil
+			}}
+			svc := newExcelBPSImagesTestService(upstream)
+			body := []byte("{\"model\":\"gpt-image-2\",\"prompt\":\"draw\"}")
+			c, _ := newOpenAIImagesTestContext(t, body)
+			parsed, err := svc.ParseOpenAIImagesRequest(c, body)
+			require.NoError(t, err)
+			_, err = svc.ForwardImages(context.Background(), c, excelBPSImagesAccount(), body, parsed, "")
+			require.Error(t, err)
+			var failover *UpstreamFailoverError
+			require.Equal(t, tc == "dns", errors.As(err, &failover))
+			require.Equal(t, 1, calls)
+			require.Equal(t, tc != "dns", c.Writer.Written())
+		})
+	}
 }

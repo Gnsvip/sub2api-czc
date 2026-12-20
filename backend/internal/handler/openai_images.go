@@ -161,6 +161,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	failedAccountIDs := make(map[int64]struct{})
 	sameAccountRetryCount := make(map[int64]int)
 	var lastFailoverErr *service.UpstreamFailoverError
+	var failedAccountID int64
 	stopJSONKeepalive := func() {}
 	jsonKeepaliveStarted := false
 	defer func() { stopJSONKeepalive() }()
@@ -210,6 +211,10 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 			return
 		}
 		if selection == nil || selection.Account == nil {
+			if lastFailoverErr != nil {
+				h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
+				return
+			}
 			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, clientRequestModel, routingModel, service.PlatformOpenAI)
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimited(c)
@@ -250,6 +255,13 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 			return
 		}
 		account = selection.Account
+		if failedAccountID != 0 {
+			reqLog.Info("openai.images.upstream_failover_selected",
+				zap.Int64("failed_account_id", failedAccountID),
+				zap.Int64("account_id", account.ID),
+				zap.Int("switch_count", switchCount))
+			failedAccountID = 0
+		}
 
 		service.SetOpsLatencyMs(c, service.OpsRoutingLatencyMsKey, time.Since(routingStart).Milliseconds())
 		if !parsed.Stream && !jsonKeepaliveStarted {
@@ -308,8 +320,15 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 				}
 				var failoverErr *service.UpstreamFailoverError
 				if errors.As(err, &failoverErr) {
+					if !failoverErr.ShouldRetryNextAccount() {
+						reqLog.Info("openai.images.upstream_failover_stopped",
+							zap.Int64("account_id", account.ID),
+							zap.String("reason", string(failoverErr.Reason)))
+						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+						return
+					}
 					h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, requestModel, false, result), false, nil, err)
-					if service.OpenAIImagesJSONKeepaliveAdjustedWrittenSize(c) != writerSizeBeforeForward {
+					if writerSizeBeforeForward >= 0 || service.OpenAIImagesJSONKeepaliveAdjustedWrittenSize(c) != writerSizeBeforeForward {
 						reqLog.Warn("openai.images.upstream_failover_skipped_after_flush",
 							zap.Int64("account_id", account.ID),
 							zap.Int("upstream_status", failoverErr.StatusCode),
@@ -346,10 +365,11 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 							continue
 						}
 					}
-					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
 					lastFailoverErr = failoverErr
 					if switchCount >= maxAccountSwitches {
+						reqLog.Warn("openai.images.upstream_failover_exhausted",
+							zap.Int64("account_id", account.ID), zap.Int("switch_count", switchCount))
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
@@ -358,7 +378,10 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
+					failedAccountID = account.ID
+					h.gatewayService.RecordOpenAIAccountSwitch()
 					switchFields := appendUpstreamRetryAfterField([]zap.Field{
+						zap.String("reason", string(failoverErr.Reason)),
 						zap.Int64("account_id", account.ID),
 						zap.Int("upstream_status", failoverErr.StatusCode),
 						zap.Int("switch_count", switchCount),
@@ -440,6 +463,12 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 			}
 		})
 
+		if switchCount > 0 {
+			reqLog.Info("openai.images.upstream_failover_completed",
+				zap.Int64("account_id", account.ID),
+				zap.Int("switch_count", switchCount),
+				zap.Bool("partial", err != nil))
+		}
 		reqLog.Debug("openai.images.request_completed",
 			zap.Int64("account_id", account.ID),
 			zap.Int("switch_count", switchCount),

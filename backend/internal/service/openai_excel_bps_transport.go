@@ -213,7 +213,12 @@ func (s *OpenAIGatewayService) doExcelBPSRequestTo(ctx context.Context, c *gin.C
 			return resp, lease, proxy, nil
 		}
 		// Even an unusual response+error result makes replay unsafe.
-		retry := managed && attempt == 1 && resp == nil && evidence.unsent() && ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
+		unsent := resp == nil && evidence.unsent() && ctx.Err() == nil && !errors.Is(err, context.Canceled)
+		var imageFailure GatewayFailureReason
+		if unsent && (upstreamURL == basispoints.ImagesGenerationsURL || upstreamURL == basispoints.ImagesEditsURL) {
+			imageFailure = openAIImagesPreSendFailure(err)
+		}
+		retry := imageFailure == "" && managed && attempt == 1 && unsent && !errors.Is(err, context.DeadlineExceeded)
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
 		}
@@ -224,6 +229,10 @@ func (s *OpenAIGatewayService) doExcelBPSRequestTo(ctx context.Context, c *gin.C
 			lease.Release()
 		}
 		recordExcelBPSTransportFailureAt(ctx, c, account, upstreamURL, scope, proxy, err, "transport", attempt, retry, evidence)
+		if imageFailure != "" {
+			// Lease health belongs to the BPS route, not the account's Codex credentials.
+			return nil, nil, proxy, newOpenAIImagesDialFailover(imageFailure)
+		}
 		if !retry {
 			return nil, nil, proxy, err
 		}

@@ -95,7 +95,7 @@ export async function playCharacter(canvas: HTMLCanvasElement, url: string, sign
     resize()
     observer = new ResizeObserver(resize)
     observer.observe(canvas)
-    function animate(now: number) {
+    const animate = (now: number) => {
       if (disposed || !renderer) return
       frame = requestAnimationFrame(animate)
       if (last && now - last < 32) return

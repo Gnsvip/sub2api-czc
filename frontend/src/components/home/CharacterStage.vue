@@ -198,7 +198,7 @@ async function rotate(item: typeof cast[number]) {
       opacity: Math.min(1, 1.22 * z)
     }
   })
-  const options: KeyframeAnimationOptions = { duration: 680, easing: 'cubic-bezier(.4,0,.2,1)', fill: 'both' }
+  const options = { duration: 680, easing: 'cubic-bezier(.4,0,.2,1)', fill: 'both' } as const
   transitions = [
     actor.value.animate(arc(-direction), options),
     incoming.value.animate(arc(direction).reverse(), options),

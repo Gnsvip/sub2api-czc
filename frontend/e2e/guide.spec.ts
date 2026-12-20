@@ -358,7 +358,12 @@ test('landing page uses the local guide, loads one scene at a time and respects 
   await expect(stage).toHaveAttribute('data-character', 'gpt')
   await expect(love).toHaveCount(0)
   const requests = models.length
-  await figure.click({ clickCount: 3, delay: 30 })
+  // Pointer triples are covered above. Send the keyboard-equivalent activations
+  // in one browser task so software WebGL cannot stall between input commands
+  // past the 450 ms boost threshold.
+  await figure.evaluate((button: HTMLButtonElement) => {
+    for (let i = 0; i < 3; i++) button.click()
+  })
   await expect(love).toContainText('+3')
   await expect(speech).toContainText('翅膀张开')
   await page.screenshot({ path: info.outputPath('home-switched.png') })

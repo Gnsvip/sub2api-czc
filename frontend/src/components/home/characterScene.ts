@@ -3,13 +3,16 @@ import {
   OrthographicCamera, Scene, SkinnedMesh, Texture, TextureLoader, WebGLRenderer
 } from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import type { CharacterMotion } from './characterMotion'
+import type { CharacterId } from './characterLines'
 
 // Keep the player isolated from the dashboard and render only the selected character.
 export interface CharacterSurface {
   renderer?: WebGLRenderer
 }
 
-export async function playCharacter(canvas: HTMLCanvasElement, url: string, signal: AbortSignal, surface: CharacterSurface) {
+export async function playCharacter(canvas: HTMLCanvasElement, url: string, signal: AbortSignal,
+  surface: CharacterSurface, id: CharacterId, spin: CharacterMotion) {
   const response = await fetch(url, { signal, priority: 'low' })
   if (!response.ok) throw new Error('Character unavailable')
   const bytes = await response.arrayBuffer()
@@ -24,6 +27,16 @@ export async function playCharacter(canvas: HTMLCanvasElement, url: string, sign
   const scene = new Scene()
   const mixer = new AnimationMixer(figure)
   const head = figure.getObjectByName('Head')
+  const gestures = {
+    deepseek: ['WristR', 'Fluke'], gpt: ['WingL', 'WingR'],
+    claude: ['Torso'], gemini: ['EarL', 'EarR', 'Tail0']
+  }
+  // Save and restore each joint after drawing so the accent never accumulates
+  // or replaces a pose from the model's own animation clip.
+  const joints = gestures[id].map(name => {
+    const node = figure.getObjectByName(name)
+    return node && { node, original: node.quaternion.clone() }
+  })
   let face: Texture | null = null
   const textures = new Set<Texture>()
   figure.traverse(node => {
@@ -41,8 +54,7 @@ export async function playCharacter(canvas: HTMLCanvasElement, url: string, sign
   let elapsed = 0
   let x = 0
   let y = 0
-  let angle = 0
-  let target = 0
+  let reaction = -1
   let disposed = false
   function dispose() {
     if (disposed) return
@@ -80,7 +92,7 @@ export async function playCharacter(canvas: HTMLCanvasElement, url: string, sign
     mixer.setTime(0)
     const bounds = new Box3().setFromObject(figure, true)
     const size = bounds.max.y - bounds.min.y
-    const relativeHeight = url.includes('deepseek') ? 0.74 : 0.82
+    const relativeHeight = id === 'deepseek' ? 0.74 : 0.82
     const tilt = head?.rotation.z ?? 0
     const resize = () => {
       const w = canvas.clientWidth
@@ -108,9 +120,21 @@ export async function playCharacter(canvas: HTMLCanvasElement, url: string, sign
       elapsed += dt
       const time = elapsed % clip.duration
       mixer.setTime(time)
-      angle += (target - angle) * (1 - Math.exp(-dt * 7))
-      figure.rotation.y = angle
-      if (head) head.rotation.set(y * 0.055, x * 0.12, tilt)
+      figure.rotation.y = spin.advance(dt)
+      const progress = Math.min(1, (elapsed - reaction) / 0.72)
+      const pulse = progress < 1 ? Math.sin(progress * Math.PI) : 0
+      if (head) head.rotation.set(y * 0.055 + (id === 'claude' ? 0.12 * pulse : 0),
+        x * 0.12, tilt + (id === 'deepseek' ? 0.15 : -0.05) * pulse)
+      if (pulse) joints.forEach((joint, i) => {
+        if (!joint) return
+        const { node, original } = joint
+        original.copy(node.quaternion)
+        const side = i === 0 ? 1 : -1
+        const wiggle = pulse * Math.sin(progress * Math.PI * 5)
+        if (id === 'claude') node.rotateX(0.07 * pulse)
+        else if (id === 'gpt') node.rotateY(side * 0.24 * pulse)
+        else node.rotateZ(side * 0.19 * wiggle)
+      })
       if (face) {
         const wink = Math.abs(time - 1.54) - 0.12
         const d = Math.min(wink, Math.abs(time - 3.75) - 0.12, Math.abs(time - 6.4) - 0.18)
@@ -118,6 +142,9 @@ export async function playCharacter(canvas: HTMLCanvasElement, url: string, sign
         face.offset.set((pose % 2) / 2, (Math.floor(pose / 2) + (pose && d === wink ? 2 : 0)) / 4)
       }
       renderer.render(scene, camera)
+      if (pulse) joints.forEach(joint => {
+        if (joint) joint.node.quaternion.copy(joint.original)
+      })
     }
     animate(performance.now())
     if (!renderer.info.render.calls || renderer.getContext().isContextLost()) {
@@ -130,7 +157,7 @@ export async function playCharacter(canvas: HTMLCanvasElement, url: string, sign
         if (visible && !disposed) frame = requestAnimationFrame(animate)
       },
       look(u: number, v: number) { x = u; y = v },
-      turn() { target += Math.PI * 2 }
+      react() { reaction = elapsed }
     }
   } catch (error) {
     dispose()

@@ -2,6 +2,9 @@ const i18nT = (key: string, params?: Record<string, unknown>) => {
   const map: Record<string, string> = {
     'channelMonitorV2.matrix.title': '色块矩阵',
     'channelMonitorV2.matrix.description': '趋势色块视图',
+    'channelMonitorV2.matrix.probeDescription': '每 {minutes} 分钟调用一次模型',
+    'channelMonitorV2.matrix.probeResult': '{time} 空闲探测 · {state}',
+    'channelMonitorV2.matrix.sparseLegend': '样本较少',
     'channelMonitorV2.bucket.minutes': '{count}分钟',
     'channelMonitorV2.matrix.wheelZoomX': '滚轮缩放横向',
     'channelMonitorV2.matrix.resetZoom': '重置缩放',
@@ -82,6 +85,42 @@ function metrics(requestCount: number): MonitorMetric {
 }
 
 describe('RelayPulseMatrix', () => {
+  it('shows probe status without fabricating user metrics or coloring cache and TTFT cells', async () => {
+    const start = '2026-08-01T00:00:00Z'
+    const end = '2026-08-02T00:00:00Z'
+    const probe = { source: 'probe', state: 'healthy', duration_ms: 950, checked_at: start } as const
+    const sparse = { source: 'sparse', state: 'warning' } as const
+    const wrapper = mount(RelayPulseMatrix, {
+      props: {
+        rows: [probe, sparse].map((availability, index) => ({
+          platform: 'openai', group_id: index + 1, metrics: metrics(0), health, availability,
+          buckets: [{ bucket_start: start, metrics: metrics(0), health, availability }],
+        })),
+        coverage: {
+          requested_start: start, requested_end: end, coverage_start: start, data_through: end,
+          computed_at: end, aggregation_lag_seconds: 0, coverage_complete: true, bucket_seconds: 1800,
+        },
+        healthMode: 'overall', showThroughput: false, probeIntervalMinutes: 5,
+      },
+    })
+    expect(wrapper.text()).toContain('每 5 分钟调用一次模型')
+    const cells = wrapper.findAll('.pulse-cell')
+    expect(cells).toHaveLength(96)
+    expect(cells[0].classes()).toEqual(expect.arrayContaining(['health-healthy', 'probe-cell']))
+    expect(cells[0].attributes('title')).toContain('空闲探测')
+    expect(cells[0].attributes('title')).not.toMatch(/评分|成功率|缓存率|首 Token/)
+    expect(wrapper.findAll('.summary-value').slice(0, 3).map(el => el.text())).toEqual(['—', '—', '—'])
+    expect(cells[1].classes()).toContain('health-unknown')
+    expect(cells[48].classes()).toContain('health-warning')
+    expect(cells[48].attributes('title')).toContain('样本较少')
+    expect(cells[48].attributes('title')).not.toContain('评分')
+    for (const mode of ['cache', 'ttft'] as const) {
+      await wrapper.setProps({ healthMode: mode })
+      expect(cells[0].classes()).toContain('health-unknown')
+      expect(cells[0].classes()).not.toContain('probe-cell')
+    }
+  })
+
   it('shows privacy-safe hover tooltips and multi-band colors without click modal', async () => {
     const wrapper = mount(RelayPulseMatrix, {
       props: {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -21,23 +22,26 @@ func NewChannelMonitorV2Repository(db *sql.DB) service.ChannelMonitorV2Repositor
 
 func (r *channelMonitorV2Repository) GetConfig(ctx context.Context) (*service.ChannelMonitorV2Config, error) {
 	var cfg service.ChannelMonitorV2Config
-	var platforms, thresholds []byte
+	var platforms, thresholds, probes []byte
 	err := r.db.QueryRowContext(ctx, `
 		SELECT version, enabled, refresh_interval_seconds, platforms, group_ids,
 		       COALESCE(ignored_error_categories, '{}'),
 		       COALESCE(health_thresholds, '{}'::jsonb),
-		       updated_at, updated_by
+		       updated_at, updated_by, idle_probes
 		FROM channel_monitor_v2_config WHERE id = 1`).Scan(
 		&cfg.Version, &cfg.Enabled, &cfg.RefreshIntervalSeconds, &platforms,
 		pq.Array(&cfg.GroupIDs), pq.Array(&cfg.IgnoredErrorCategories),
 		&thresholds,
-		&cfg.UpdatedAt, &cfg.UpdatedBy,
+		&cfg.UpdatedAt, &cfg.UpdatedBy, &probes,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("get channel monitor v2 config: %w", err)
 	}
 	if err := json.Unmarshal(platforms, &cfg.Platforms); err != nil {
 		return nil, fmt.Errorf("decode channel monitor v2 platforms: %w", err)
+	}
+	if err := json.Unmarshal(probes, &cfg.IdleProbes); err != nil {
+		return nil, fmt.Errorf("decode idle probe settings: %w", err)
 	}
 	if cfg.IgnoredErrorCategories == nil {
 		cfg.IgnoredErrorCategories = []string{}
@@ -63,24 +67,32 @@ func (r *channelMonitorV2Repository) UpdateConfig(ctx context.Context, cfg servi
 	if err != nil {
 		return nil, err
 	}
+	var probes any
+	if cfg.IdleProbes != nil {
+		probes, err = json.Marshal(cfg.IdleProbes)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var updated service.ChannelMonitorV2Config
-	var raw, rawThresholds []byte
+	var raw, rawThresholds, rawProbes []byte
 	err = r.db.QueryRowContext(ctx, `
 		UPDATE channel_monitor_v2_config
 		SET version = version + 1, enabled = $1, refresh_interval_seconds = $2,
 		    platforms = $3, group_ids = $4, ignored_error_categories = $5,
-		    health_thresholds = $6, updated_by = $7, updated_at = NOW()
+		    health_thresholds = $6, updated_by = $7, updated_at = NOW(),
+		    idle_probes = COALESCE($9::jsonb, idle_probes)
 		WHERE id = 1 AND version = $8
 		RETURNING version, enabled, refresh_interval_seconds, platforms, group_ids,
 		          COALESCE(ignored_error_categories, '{}'),
 		          COALESCE(health_thresholds, '{}'::jsonb),
-		          updated_at, updated_by`,
+		          updated_at, updated_by, idle_probes`,
 		cfg.Enabled, cfg.RefreshIntervalSeconds, platforms, pq.Array(cfg.GroupIDs),
-		pq.Array(cfg.IgnoredErrorCategories), thresholds, cfg.UpdatedBy, expectedVersion,
+		pq.Array(cfg.IgnoredErrorCategories), thresholds, cfg.UpdatedBy, expectedVersion, probes,
 	).Scan(&updated.Version, &updated.Enabled, &updated.RefreshIntervalSeconds, &raw,
 		pq.Array(&updated.GroupIDs), pq.Array(&updated.IgnoredErrorCategories),
 		&rawThresholds,
-		&updated.UpdatedAt, &updated.UpdatedBy)
+		&updated.UpdatedAt, &updated.UpdatedBy, &rawProbes)
 	if err == sql.ErrNoRows {
 		return nil, service.ErrChannelMonitorV2ConfigConflict
 	}
@@ -88,6 +100,9 @@ func (r *channelMonitorV2Repository) UpdateConfig(ctx context.Context, cfg servi
 		return nil, fmt.Errorf("update channel monitor v2 config: %w", err)
 	}
 	if err := json.Unmarshal(raw, &updated.Platforms); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(rawProbes, &updated.IdleProbes); err != nil {
 		return nil, err
 	}
 	if updated.IgnoredErrorCategories == nil {
@@ -390,6 +405,7 @@ type channelMonitorV2MatrixKey struct {
 }
 
 type channelMonitorV2MatrixAccumulator struct {
+	probes             map[string]*service.ChannelMonitorV2Availability
 	groupName          string
 	rateMultiplier     *float64
 	peakRateEnabled    bool
@@ -486,7 +502,20 @@ func (r *channelMonitorV2Repository) GetMatrix(ctx context.Context, filter servi
 		}
 	}
 
+	if err := r.loadIdleObservations(ctx, filter, cfg, groupBy, groupInfo, accs); err != nil {
+		slog.Warn("idle probes unavailable for channel matrix", "error", err)
+	}
 	result := &service.ChannelMonitorV2Matrix{GroupBy: groupBy, Coverage: *coverage, Items: make([]service.ChannelMonitorV2MatrixRow, 0, len(accs))}
+	if p := cfg.IdleProbes; p != nil && p.Enabled && groupBy == service.ChannelMonitorV2GroupByPlatformGroup {
+		for _, t := range p.Targets {
+			info, ok := groupInfo[t.GroupID]
+			if ok && accs[channelMonitorV2MatrixKey{platform: info.platform, groupID: t.GroupID}] != nil &&
+				channelMonitorV2ModelSelected(filter, cfg, info.platform, t.Model) {
+				result.ProbeIntervalMinutes = p.IntervalMinutes
+				break
+			}
+		}
+	}
 	minutes := channelMonitorV2CoveredMinutes(filter, *coverage)
 	ignoredByDimBucket, ignoredByDim, err := r.loadIgnoredErrorCountsByMatrixKey(ctx, effectiveFilter, cfg, groupBy)
 	if err != nil {
@@ -527,6 +556,7 @@ func (r *channelMonitorV2Repository) GetMatrix(ctx context.Context, filter servi
 				}
 			}
 		}
+		row.Availability = service.ChannelMonitorV2TrafficAvailability(metrics, row.Health)
 		bucketKeys := make([]string, 0, len(acc.buckets))
 		for bucket := range acc.buckets {
 			bucketKeys = append(bucketKeys, bucket)
@@ -539,7 +569,12 @@ func (r *channelMonitorV2Repository) GetMatrix(ctx context.Context, filter servi
 			}
 			bucketMetrics := acc.buckets[bucketKey].metric(filter.Bucket.Minutes(), admin)
 			applyIgnoredErrors(&bucketMetrics, ignoredByDimBucket[key][bucketKey])
-			row.Buckets = append(row.Buckets, service.ChannelMonitorV2TrendPoint{BucketStart: bucketStart, Metrics: bucketMetrics, Health: service.ChannelMonitorV2HealthForWithThresholds(bucketMetrics, cfg.HealthThresholds)})
+			health := service.ChannelMonitorV2HealthForWithThresholds(bucketMetrics, cfg.HealthThresholds)
+			availability := channelMonitorV2BucketAvailability(bucketMetrics, health, acc.probes[bucketKey])
+			row.Buckets = append(row.Buckets, service.ChannelMonitorV2TrendPoint{BucketStart: bucketStart, Metrics: bucketMetrics, Health: health, Availability: availability})
+			if metrics.RequestCount == 0 {
+				row.Availability = availability
+			}
 		}
 		result.Items = append(result.Items, row)
 	}

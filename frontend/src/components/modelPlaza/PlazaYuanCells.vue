@@ -13,7 +13,7 @@
       </div>
     </td>
   </template>
-  <td v-else colspan="4" class="amount media" :data-label="perUnit">
+  <td v-else :colspan="showCacheWrite ? 4 : 3" class="amount media" :data-label="perUnit">
     <div v-if="!officialOnly && media.length" class="flex flex-wrap gap-x-6 gap-y-2">
       <span v-for="(item, i) in media" :key="i">
         <span v-if="item.label" class="caption">{{ item.label }}</span>
@@ -42,6 +42,8 @@ const props = defineProps<{
   rate: number
   paidTiers: UserPricingInterval[]
   referenceTiers: UserPricingInterval[]
+  showCacheWrite: boolean
+  contextStart?: number
   tierLabel: (tier: UserPricingInterval) => string
   tierHint: string
   perUnit: string
@@ -52,8 +54,14 @@ const { t } = useI18n()
 const referenceScale = officialCny * 1_000_000
 const scale = computed(() => props.officialOnly ? referenceScale : groupCny * props.rate * 1_000_000)
 const token = computed(() => !props.model.pricing || props.model.pricing.billing_mode === BILLING_MODE_TOKEN)
+const activeTier = computed(() => {
+  const tiers = props.officialOnly ? props.referenceTiers : props.paidTiers
+  const start = props.contextStart ?? 0
+  return tiers.find(iv => iv.min_tokens <= start && (iv.max_tokens == null || iv.max_tokens > start))
+})
 const saved = computed(() => {
   if (props.peak || props.officialOnly || !token.value) return
+  if (props.paidTiers.length && !activeTier.value) return
   const ratio = priceRatio(props.model, props.rate)
   if (ratio == null || ratio >= 1) return
   const pct = Math.min(ratio > 0 ? 99 : 100, Math.round((1 - ratio) * 100))
@@ -79,31 +87,30 @@ const columns = computed(() => {
   const tiers = officialOnly ? referenceTiers : paidTiers
   const base = officialOnly ? model.official_pricing : model.pricing
   const ref = model.official_pricing
-  const levels = tiers.length ? tiers : [null]
+  const iv = activeTier.value
   function lines(fields: Field[]): Line[] {
-    return levels.flatMap<Line>(iv => {
-      // Only put a crossed-out reference under an equivalent context tier.
-      const sameTier = iv && referenceTiers.length
-        ? referenceTiers.find(other => other.min_tokens === iv.min_tokens && other.max_tokens === iv.max_tokens)
-        : referenceTiers.length ? undefined : ref
-      const level = iv ? props.tierLabel(iv) : ''
-      const result: Line[] = []
-      for (const field of fields) {
-        const value = iv ? iv[field] : base?.[field]
-        const official = officialOnly || model.long_context_basis === 'marginal' ? undefined : sameTier?.[field]
-        if (value == null && official == null) continue
-        const duration = field === 'cache_write_1h_price' ? '1h'
-          : field === 'cache_write_12h_price' ? '12h'
-            : field === 'cache_write_price' && fields.length > 1 ? '5m' : ''
-        result.push({ label: [level, duration].filter(Boolean).join(' · '), value, official })
-      }
-      return result.length ? result : [{ label: level }]
-    })
+    if (tiers.length && !iv) return [{ label: '' }]
+    // Only put a crossed-out reference under an equivalent context tier.
+    const sameTier = iv && referenceTiers.length
+      ? referenceTiers.find(other => other.min_tokens === iv.min_tokens && other.max_tokens === iv.max_tokens)
+      : referenceTiers.length ? undefined : ref
+    const level = iv && props.contextStart == null ? iv.tier_label || '' : ''
+    const result: Line[] = []
+    for (const field of fields) {
+      const value = iv ? iv[field] : base?.[field]
+      const official = officialOnly || model.long_context_basis === 'marginal' ? undefined : sameTier?.[field]
+      if (value == null && official == null) continue
+      const duration = field === 'cache_write_1h_price' ? '1h'
+        : field === 'cache_write_12h_price' ? '12h'
+          : field === 'cache_write_price' && fields.length > 1 ? '5m' : ''
+      result.push({ label: [level, duration].filter(Boolean).join(' · '), value, official })
+    }
+    return result.length ? result : [{ label: level }]
   }
   return [
     { label: t('modelPlaza.inputPrice'), lines: lines(['input_price']) },
     { label: t('modelPlaza.outputPrice'), lines: lines(['output_price']) },
-    { label: t('modelPlaza.cacheCreate'), lines: lines(['cache_write_price', 'cache_write_1h_price', 'cache_write_12h_price']) },
+    ...(props.showCacheWrite ? [{ label: t('modelPlaza.cacheCreate'), lines: lines(['cache_write_price', 'cache_write_1h_price', 'cache_write_12h_price']) }] : []),
     { label: t('modelPlaza.cacheRead'), lines: lines(['cache_read_price']) }
   ]
 })

@@ -248,7 +248,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, watch } from 'vue'
+import { getLocale } from '@/i18n'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
@@ -289,17 +290,20 @@ function subscriptionPeakRateLabel(subscription: UserSubscription): string {
   return formatPeakRateWindow(subscription.group, serverTimezoneLabel(appStore.cachedPublicSettings?.server_utc_offset))
 }
 
-async function loadSubscriptions() {
+watch(getLocale, async (_, __, onCleanup) => {
+  let stale = false
+  onCleanup(() => { stale = true })
   try {
-    loading.value = true
-    subscriptions.value = await subscriptionsAPI.getMySubscriptions()
+    const rows = await subscriptionsAPI.getMySubscriptions()
+    if (!stale) subscriptions.value = rows
   } catch (error) {
+    if (stale) return
     console.error('Failed to load subscriptions:', error)
     appStore.showError(t('userSubscriptions.failedToLoad'))
   } finally {
-    loading.value = false
+    if (!stale) loading.value = false
   }
-}
+}, { immediate: true })
 
 function getProgressWidth(used: number | undefined, limit: number | null | undefined): string {
   if (!limit || limit === 0) return '0%'
@@ -385,8 +389,4 @@ function formatResetTime(windowStart: string | null, windowHours: number): strin
 
   return parts ? formatDurationParts(parts) : t('userSubscriptions.windowNotActive')
 }
-
-onMounted(() => {
-  loadSubscriptions()
-})
 </script>

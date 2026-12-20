@@ -59,6 +59,13 @@ function json(route: Route, body: unknown) {
   })
 }
 
+async function changeLanguage(page: Page, lang: 'en' | 'zh') {
+  const header = page.locator('header')
+  await header.getByTitle(lang === 'en' ? '中文' : 'English', { exact: true }).click()
+  await header.getByRole('button', { name: lang === 'en' ? /English/ : /中文/ }).click()
+  await expect(page.locator('html')).toHaveAttribute('lang', lang)
+}
+
 async function preparePublicGuide(page: Page, backendMode = true, pricing = false) {
   await page.addInitScript((settings) => {
     localStorage.clear()
@@ -138,9 +145,26 @@ test('public guide workflow under production CSP', async ({ context, page }, tes
   await expect(frame.locator('#streaming')).toContainText('response.completed')
   await expect(frame.locator('#streaming')).toContainText('[DONE]')
 
+  // The default flow ends with a usage check. File instructions are opt-in.
+  await page.evaluate(() => { window.location.hash = '#codex' })
+  await expect(frame.locator('#codex.active')).toBeVisible()
+  await expect(frame.locator('#codex > h2')).toHaveText([
+    '1. 安装客户端', '2. 用 CC Switch 一键配置', '3. 重启 Codex 并验证'
+  ])
+  await expect(frame.locator('#codex')).toContainText('Codex CLI (HTTP)')
+  await expect(frame.locator('#codex-manual > summary')).toBeVisible()
+  await expect(frame.locator('#codex-config')).not.toBeVisible()
+  await expect(frame.locator('#toc a[href="#codex-config"]')).toHaveCount(0)
+  await frame.locator('#codex-manual > summary').click()
+  await expect(frame.locator('#codex-config')).toBeVisible()
+  await expect(frame.locator('#toc a[href="#codex-config"]')).toHaveCount(1)
+  await frame.locator('#codex-manual > summary').click()
+  await expect(frame.locator('#codex-auth-file')).not.toBeVisible()
+
   // Deep links from the parent page reveal hidden panels and preserve file guidance.
   await page.evaluate(() => { window.location.hash = '#codex-auth-file' })
   await expect(frame.locator('#codex.active')).toBeVisible()
+  await expect(frame.locator('#codex-auth-file')).toBeVisible()
   await expect(frame.locator('#legacy-mode')).toBeVisible()
   await expect(frame.locator('#desktop-install')).toBeVisible()
   const auth = frame.locator('[data-code="codex-auth"]')
@@ -165,6 +189,10 @@ test('public guide workflow under production CSP', async ({ context, page }, tes
 
   await page.evaluate(() => { window.location.hash = '#tools' })
   await expect(frame.locator('#tools.active')).toBeVisible()
+  await expect(frame.locator('#tools-switch-panel')).toBeVisible()
+  await expect(frame.locator('#tools-aifxo-panel')).not.toBeVisible()
+  await frame.getByRole('tab', { name: 'AIFXO 配置工具', exact: true }).click()
+  await expect(frame.locator('#tools-aifxo-panel')).toBeVisible()
   await expect(frame.locator('.download-row a')).toHaveAttribute('href',
     'https://github.com/Gnsvip/sub2api-czc/releases/download/czc-v2026.11.15.4/AIFXO-Config-1.2.0-Windows-x64.zip')
   await frame.getByRole('tab', { name: 'CC Switch', exact: true }).click()
@@ -232,6 +260,21 @@ test('landing page uses the local guide, loads one scene at a time and respects 
   await expect(page.locator('.features')).toContainText('多账号自动切换')
   const lamp = page.locator('.copy .eyebrow')
   await expect(lamp).toBeVisible()
+  await expect(lamp).toHaveText('欢迎使用 aifxo.com API')
+  await expect(page.locator('.landing header')).not.toContainText('aifxo.com')
+  await expect(page.locator('#quick .address code')).toHaveText('https://api.aifxo.com')
+  await expect(page.locator('.benefits li')).toHaveText(['¥1 = $1 计价', '按量计费', '余额永不过期', '多账号自动切换'])
+  const faq = page.locator('#help details')
+  await expect(faq).toHaveCount(7)
+  await expect(page.locator('#help summary')).toHaveText([
+    '价格是怎么计算的？', '使用会影响我自己的账号吗？', '和直接使用官方有什么区别？', '余额会过期吗？',
+    '在哪里创建 API 密钥？', '接入地址需要加 /v1 吗？', '为什么有些模型无法使用？'
+  ])
+  await page.screenshot({ path: info.outputPath('home-welcome.png'), animations: 'disabled' })
+  await faq.first().locator('summary').click()
+  await expect(faq.first().locator('p')).toBeVisible()
+  await expect(faq.first()).toContainText('0.25')
+  await faq.first().locator('summary').click()
   expect(await lamp.evaluate(el => getComputedStyle(el, '::before').animationName)).toBe('none')
   const stage = page.locator('.showcase')
   await stage.scrollIntoViewIfNeeded()
@@ -245,7 +288,16 @@ test('landing page uses the local guide, loads one scene at a time and respects 
       const shadow = document.querySelector('.foot-shadow')!.getBoundingClientRect()
       return Math.abs(img.bottom - img.height * inset - (shadow.y + shadow.height / 2))
     }, pad)).toBeLessThan(1.5)
-    if (name === 'Claude') await page.screenshot({ path: info.outputPath('home-claude-poster.png') })
+    if (name === 'Claude') {
+      await page.screenshot({ path: info.outputPath('home-claude-poster.png') })
+      const canvas = await stage.locator('canvas').elementHandle()
+      await changeLanguage(page, 'en')
+      await expect(page.locator('.landing h1')).toContainText('leading AI models')
+      await expect(stage).toHaveAttribute('data-character', 'claude')
+      await changeLanguage(page, 'zh')
+      await expect(stage).toHaveAttribute('data-character', 'claude')
+      expect(await canvas!.evaluate(el => el.isConnected)).toBe(true)
+    }
   }
   expect(models).toHaveLength(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy()
@@ -315,4 +367,125 @@ test('price cards show one group in CNY and stay off the homepage', async ({ pag
   await expect(table).toContainText('¥28')
   await expect(table).not.toContainText('¥4.4')
   await expect(table.locator('.savings')).toHaveCount(0)
+})
+
+test('dashboard prices and redemption keep tiered rows and long histories compact', async ({ page }, info) => {
+  const settings = {
+    ...publicSettings, backend_mode_enabled: false, model_plaza_enabled: true, payment_enabled: true,
+    custom_menu_items: [
+      { id: 'link', label: '链动', url: 'https://wzyp.cn/shop/test', visibility: 'user', sort_order: 1 },
+      { id: 'cloud', label: '云猫', url: 'https://catfk.com/shop/test', visibility: 'user', sort_order: 2 }
+    ]
+  }
+  const user = { id: 71, username: 'preview', email: 'preview@example.test', role: 'user', balance: 120, concurrency: 20, status: 'active' }
+  await page.addInitScript(({ settings, user }) => {
+    localStorage.setItem('auth_token', 'browser-test-token')
+    localStorage.setItem('auth_user', JSON.stringify(user))
+    localStorage.setItem('user_guide_71_user_v4_interactive', 'true')
+    localStorage.setItem('sub2api_locale', 'zh')
+    localStorage.setItem('theme', 'light')
+    Object.defineProperty(window, '__APP_CONFIG__', { value: settings, writable: true, configurable: true })
+  }, { settings, user })
+  const tier = { min_tokens: 0, max_tokens: 272000, input_price: 15e-6, output_price: 75e-6, cache_write_price: 18.75e-6, cache_write_1h_price: 37.5e-6, cache_read_price: 1.5e-6 }
+  const prices = { ...tier, intervals: [tier, { ...tier, min_tokens: 272000, max_tokens: null, input_price: 30e-6, output_price: 112.5e-6, cache_read_price: 3e-6 }] }
+  const groups = ['GPT-Pro', 'GPT-Pro Fast', 'Gemini 全系列', '生图专用'].map((name, i) => ({
+    id: i + 1, name, description: '示例分组', platform: 'openai', rate_multiplier: 0.25,
+    models: (i < 2 ? ['gpt-6-astra', 'gpt-6.2-astra', 'gpt-6.3-astra'] : [i === 2 ? 'gemini-3-pro' : 'gpt-image-2'])
+      .map(name => ({ name, platform: 'openai', pricing: { ...prices, billing_mode: 'token' }, official_pricing: prices }))
+  }))
+  const items = Array.from({ length: 20 }, (_, id) => ({
+    id: id + 1, type: 'balance', value: 10, code: 'SAMPLE-0' + id, used_at: '2026-12-20T03:00:00Z'
+  }))
+  let dailyRequests = 0
+  let redemptionPosts = 0
+  await page.route('**/*', route => {
+    const { hostname, pathname } = new URL(route.request().url())
+    if (hostname === 'wzyp.cn' || hostname === 'catfk.com') {
+      return route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<h3>AIFXO · 测试商店</h3><p>商品列表</p>' })
+    }
+    if (hostname !== '127.0.0.1' && hostname !== 'localhost') return route.abort()
+    if (pathname.endsWith('/setup/status')) return json(route, { code: 0, data: { needs_setup: false } })
+    if (!pathname.startsWith('/api/v1/')) return route.continue()
+    if (pathname === '/api/v1/usage/stats' && new URL(route.request().url()).searchParams.get('period') === 'today') {
+      dailyRequests++
+      return json(route, { code: 0, data: { total_cost: 20, total_actual_cost: 3.456 } })
+    }
+    if (pathname.startsWith('/api/v1/redeem') && route.request().method() === 'POST') redemptionPosts++
+    const english = route.request().headers()['accept-language'] === 'en'
+    const data: Record<string, unknown> = {
+      'auth/me': { ...user, run_mode: 'standard' }, 'settings/public': settings,
+      'model-plaza': { description: '', groups: english
+        ? groups.map(group => group.id === 3 ? { ...group, name: 'Gemini family' } : group)
+        : groups },
+      'redeem/history': { items, total: 64 },
+      'announcements': [], 'subscriptions/active': []
+    }
+    return json(route, { code: 0, data: data[pathname.slice('/api/v1/'.length)] ?? {} })
+  })
+  const desktop = page.viewportSize()!.width >= 1280
+  await page.goto('/model-plaza?embedded=1')
+  await page.getByRole('button', { name: 'ChatGPT', exact: true }).click()
+  await expect(page.locator('.price-group')).toHaveCount(2)
+  const row = page.locator('.yuan-table tbody tr').first()
+  await expect(row.locator('td')).toHaveCount(5)
+  await expect(row.locator('strong').first()).toHaveText('¥3.75')
+  if (desktop) await expect.poll(() => row.evaluate(el => el.clientHeight)).toBeLessThan(100)
+  await page.screenshot({ path: info.outputPath('prices-chatgpt.png'), animations: 'disabled' })
+  await page.getByRole('button', { name: '>272K', exact: true }).click()
+  await expect(row.locator('strong').first()).toHaveText('¥7.5')
+  await page.getByRole('button', { name: 'Gemini', exact: true }).click()
+  await expect(page.locator('.price-group')).toHaveText(/Gemini 全系列/)
+  const summary = page.locator('[data-test="sidebar-usage"]')
+  const mobile = page.viewportSize()!.width < 1024
+  if (mobile) {
+    await expect(summary).toHaveCount(0)
+    await page.getByRole('button', { name: '切换菜单' }).click()
+  }
+  await expect(summary.locator('dd')).toHaveText(['$120.00', '$3.46'])
+  await expect(summary.getByRole('link', { name: '充值' })).toHaveAttribute('href', '/purchase')
+  await expect(summary.getByRole('link', { name: '用量' })).toHaveAttribute('href', '/usage')
+  await page.screenshot({ path: info.outputPath('sidebar-usage.png'), animations: 'disabled' })
+  if (mobile) {
+    await page.locator('.fixed.inset-0.z-30').click({ position: { x: 310, y: 170 } })
+  } else {
+    await page.getByRole('button', { name: '收起', exact: true }).click()
+    await expect(summary).toHaveCount(0)
+    await page.locator('.sidebar button[title="展开"]').click()
+    await expect(summary.locator('dd')).toHaveText(['$120.00', '$3.46'])
+  }
+  await changeLanguage(page, 'en')
+  await expect(page.locator('.price-group')).toContainText('Gemini family')
+  if (!mobile) await expect(summary).toContainText('Used today')
+  await changeLanguage(page, 'zh')
+  await expect(page.locator('.price-group')).toContainText('Gemini 全系列')
+  expect(dailyRequests).toBe(1)
+
+  await page.goto('/redeem')
+  const area = page.locator('.redeem-with-shop')
+  await expect(area.locator('.activity-scroll')).toContainText('SAMPLE-0')
+  const about = area.locator('summary')
+  const positionOK = () => area.evaluate(root => {
+    const rect = (selector: string) => root.querySelector(selector)!.getBoundingClientRect()
+    const shop = rect('.redeem-shop')
+    const activity = rect('.activity-scroll').top
+    const help = rect('details')
+    const box = root.querySelector('.activity-scroll')!
+    const history = box.parentElement!.getBoundingClientRect()
+    if (window.innerWidth < 1280) return shop.y >= help.bottom && history.y >= shop.bottom
+    return history.right <= shop.x && Math.abs(history.bottom - shop.bottom) < 2 &&
+      history.y >= help.bottom && history.y - help.bottom <= 20 && activity < shop.bottom &&
+      box.scrollHeight > box.clientHeight && rect('iframe').height > 450
+  })
+  await expect.poll(positionOK).toBe(true)
+  await page.screenshot({ path: info.outputPath('redeem-layout.png'), animations: 'disabled' })
+  await about.click()
+  await expect(area.locator('details')).toHaveAttribute('open', '')
+  await area.locator('#code').fill('UNSENT-CODE')
+  await changeLanguage(page, 'en')
+  await expect(area.locator('#code')).toHaveValue('UNSENT-CODE')
+  await expect(area.locator('details')).toHaveAttribute('open', '')
+  await changeLanguage(page, 'zh')
+  expect(redemptionPosts).toBe(0)
+  await expect.poll(positionOK).toBe(true)
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })

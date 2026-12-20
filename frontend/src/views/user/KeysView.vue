@@ -50,7 +50,7 @@
       <template #actions>
         <div class="flex justify-end gap-3">
           <button
-            @click="loadApiKeys"
+            @click="loadApiKeys()"
             :disabled="loading"
             class="btn btn-secondary"
             :title="t('common.refresh')"
@@ -1220,6 +1220,8 @@
 	import { useClipboard } from '@/composables/useClipboard'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { resolveApiEndpointFromSettings } from '@/utils/apiEndpoint'
+import { getLocale } from '@/i18n'
+import { useLocalizedGroups } from '@/composables/useLocalizedGroups'
 
 const { t } = useI18n()
 import { keysAPI, authAPI, usageAPI, userGroupsAPI } from '@/api'
@@ -1238,7 +1240,7 @@ import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
 	import EndpointPopover from '@/components/keys/EndpointPopover.vue'
 	import GroupBadge from '@/components/common/GroupBadge.vue'
 	import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
-	import type { ApiKey, Group, PublicSettings, SubscriptionType, GroupPlatform, UpdateApiKeyRequest } from '@/types'
+	import type { ApiKey, PublicSettings, SubscriptionType, GroupPlatform, UpdateApiKeyRequest } from '@/types'
 import type { Column } from '@/components/common/types'
 import type { BatchApiKeyUsageStats } from '@/api/usage'
 import { formatDateTime } from '@/utils/format'
@@ -1387,7 +1389,7 @@ const handleBulkUpdated = (succeededIds: number[]) => {
   loadApiKeys()
 }
 
-const groups = ref<Group[]>([])
+const groups = useLocalizedGroups()
 const loading = ref(false)
 const submitting = ref(false)
 const now = ref(new Date())
@@ -1631,14 +1633,16 @@ const isAbortError = (error: unknown) => {
   return name === 'AbortError' || code === 'ERR_CANCELED'
 }
 
-const loadApiKeys = async () => {
+const loadApiKeys = async (localizing = false) => {
   abortController?.abort()
   const controller = new AbortController()
   abortController = controller
   const { signal } = controller
-  loading.value = true
-  usageStats.value = {}
-  usageLoading.value = false
+  if (!localizing) {
+    loading.value = true
+    usageStats.value = {}
+    usageLoading.value = false
+  }
   try {
     // Build filters
     const filters: {
@@ -1658,11 +1662,15 @@ const loadApiKeys = async () => {
       signal
     })
     if (signal.aborted) return
+    const reuseUsage = localizing && !loading.value && !usageLoading.value &&
+      apiKeys.value.length === response.items.length &&
+      apiKeys.value.every((key, index) => key.id === response.items[index].id)
     apiKeys.value = response.items
     handleSelectionChange(selectedIds.value)
     pagination.value.total = response.total
     pagination.value.pages = response.pages
 
+    if (reuseUsage) return
     // 用量统计要聚合 30 天的 usage_logs，可能比列表慢很多：不阻塞表格渲染，单独加载
     usageLoading.value = response.items.length > 0
     if (response.items.length > 0) {
@@ -1672,6 +1680,7 @@ const loadApiKeys = async () => {
     if (isAbortError(error)) {
       return
     }
+    if (abortController === controller) usageLoading.value = false
     appStore.showError(t('keys.failedToLoad'))
   } finally {
     if (abortController === controller) {
@@ -1696,13 +1705,7 @@ const loadUsageStats = async (keyIds: number[], signal: AbortSignal) => {
   }
 }
 
-const loadGroups = async () => {
-  try {
-    groups.value = await userGroupsAPI.getAvailable()
-  } catch (error) {
-    console.error('Failed to load groups:', error)
-  }
-}
+watch(getLocale, () => { void loadApiKeys(true) })
 
 const loadUserGroupRates = async () => {
   try {
@@ -2137,7 +2140,6 @@ function formatResetTime(resetAt: string | null): string {
 onMounted(() => {
   loadSavedColumns()
   loadApiKeys()
-  loadGroups()
   loadUserGroupRates()
   loadPublicSettings()
   document.addEventListener('click', closeGroupSelector)
@@ -2145,6 +2147,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  abortController?.abort()
   document.removeEventListener('click', closeGroupSelector)
   if (resetTimer) clearInterval(resetTimer)
 })

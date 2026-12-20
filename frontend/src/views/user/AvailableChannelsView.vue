@@ -21,7 +21,7 @@
 
           <div class="flex w-full flex-shrink-0 flex-wrap items-center justify-end gap-3 lg:w-auto">
             <button
-              @click="loadChannels"
+              @click="loadChannels()"
               :disabled="loading"
               class="btn btn-secondary"
               :title="t('common.refresh', 'Refresh')"
@@ -49,7 +49,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { getLocale } from '@/i18n'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
@@ -102,26 +103,30 @@ const filteredChannels = computed(() => {
     .filter((ch): ch is UserAvailableChannel => ch !== null)
 })
 
-async function loadChannels() {
-  loading.value = true
+let channelRequest = 0
+let ratesRequest: Promise<Record<number, number>> | undefined
+async function loadChannels(localizing = false) {
+  const request = ++channelRequest
+  // A language switch can share the existing rate query, including one still in flight.
+  if (!localizing || !ratesRequest) {
+    loading.value = true
+    ratesRequest = userGroupsAPI.getUserGroupRates().catch((err: unknown) => {
+      console.error('Failed to load user group rates:', err)
+      return {} as Record<number, number>
+    })
+  }
   try {
-    // 渠道列表和用户专属倍率并发拉取。专属倍率失败不阻塞渠道展示——
-    // 失败时只是无法渲染专属倍率角标，降级为仅显示默认倍率。
-    const [list, rates] = await Promise.all([
-      userChannelsAPI.getAvailable(),
-      userGroupsAPI.getUserGroupRates().catch((err: unknown) => {
-        console.error('Failed to load user group rates:', err)
-        return {} as Record<number, number>
-      }),
-    ])
+    const [list, rates] = await Promise.all([userChannelsAPI.getAvailable(), ratesRequest])
+    if (request !== channelRequest) return
     channels.value = list
     userGroupRates.value = rates
   } catch (err: unknown) {
-    appStore.showError(extractApiErrorMessage(err, t('common.error')))
+    if (request === channelRequest) appStore.showError(extractApiErrorMessage(err, t('common.error')))
   } finally {
-    loading.value = false
+    if (request === channelRequest) loading.value = false
   }
 }
 
+watch(getLocale, () => { void loadChannels(true) })
 onMounted(loadChannels)
 </script>

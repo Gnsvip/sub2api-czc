@@ -100,7 +100,7 @@
       </header>
       <main class="wrap split">
         <div class="copy">
-          <div class="eyebrow">AI API GATEWAY</div>
+          <div class="eyebrow">{{ t('home.stage.welcome', { site: siteDomain || siteName }) }}</div>
           <h1>{{ t('home.stage.title') }} <span>{{ t('home.stage.subtitle') }}</span></h1>
           <p>{{ t('home.stage.lead') }}</p>
           <div class="buttons">
@@ -109,6 +109,11 @@
             </router-link>
             <a :href="docUrl" target="_blank" rel="noopener noreferrer"><Icon name="book" />{{ t('home.docs') }}</a>
           </div>
+          <ul class="benefits">
+            <li v-for="key in benefits" :key="key">
+              <Icon name="checkCircle" size="sm" />{{ t('home.stage.' + key) }}
+            </li>
+          </ul>
         </div>
         <CharacterStage />
       </main>
@@ -152,16 +157,14 @@
       </div>
     </section>
     <section id="help">
-      <div class="wrap split">
-        <div><h2>{{ t('home.stage.help') }}</h2>
-          <a class="guide" :href="docUrl" target="_blank" rel="noopener noreferrer">{{ t('home.stage.guide') }} <Icon name="arrowRight" /></a>
-        </div>
-        <div>
-          <details v-for="entry in questions" :key="entry.question">
-            <summary>{{ entry.question }} <Icon name="chevronDown" /></summary>
-            <p>{{ entry.answer }}</p>
-          </details>
-        </div>
+      <div class="wrap faq">
+        <div class="faq-label" aria-hidden="true">FAQ</div>
+        <h2>{{ t('home.stage.faqTitle') }}</h2>
+        <details v-for="[question, answer] in questions" :key="question">
+          <summary>{{ t('home.stage.' + question) }} <Icon name="chevronDown" size="sm" /></summary>
+          <p>{{ t('home.stage.' + answer) }}</p>
+        </details>
+        <a class="guide" :href="docUrl" target="_blank" rel="noopener noreferrer">{{ t('home.stage.guide') }} <Icon name="arrowRight" /></a>
       </div>
     </section>
     <footer class="wrap">
@@ -191,6 +194,7 @@ const appStore = useAppStore()
 
 // Site settings - directly from appStore (already initialized from injected config)
 const siteName = computed(() => appStore.cachedPublicSettings?.site_name || appStore.siteName || 'Sub2API')
+const siteDomain = computed(() => siteName.value.trim().toLowerCase() === 'aifxo' ? 'aifxo.com' : '')
 const siteLogo = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.site_logo || appStore.siteLogo || '', { allowRelative: true, allowDataUrl: true }))
 const siteSubtitle = computed(() => appStore.cachedPublicSettings?.site_subtitle || 'AI API Gateway Platform')
 const docUrl = computed(() => resolveDocumentationUrl(appStore.cachedPublicSettings?.doc_url ?? appStore.docUrl))
@@ -213,15 +217,18 @@ const isAdmin = computed(() => authStore.isAdmin)
 const dashboardPath = computed(() => isAdmin.value ? '/admin/dashboard' : '/dashboard')
 const destination = computed(() => isAuthenticated.value ? dashboardPath.value : '/login')
 const brands = [['anthropic', 'Claude'], ['openai', 'ChatGPT'], ['gemini', 'Gemini'], ['grok', 'Grok']]
+const benefits = ['creditRate', 'payAsYouGo', 'noExpiry', 'failover'] as const
 const features = [
   { key: 'connect', icon: 'terminal' }, { key: 'switch', icon: 'sparkles' },
   { key: 'failover', icon: 'refresh' }, { key: 'usage', icon: 'creditCard' }
 ] as const
-const questions = computed(() => [
-  { question: t('home.stage.q1'), answer: t('home.stage.a1') },
-  { question: t('home.stage.q2'), answer: t('home.stage.a2') },
-  { question: t('home.stage.q3'), answer: t('home.stage.a3') }
-])
+const questions = [
+  ['pricingQuestion', 'pricingAnswer'],
+  ['personalQuestion', 'personalAnswer'],
+  ['providerQuestion', 'providerAnswer'],
+  ['balanceQuestion', 'balanceAnswer'],
+  ['q1', 'a1'], ['q2', 'a2'], ['q3', 'a3']
+] as const
 const selected = ref(0)
 const endpoint = computed(() => resolveApiEndpointFromSettings(appStore.cachedPublicSettings))
 const snippets = computed(() => {
@@ -304,7 +311,8 @@ onMounted(() => {
 .copy,.brands {position:relative;z-index:1;}
 .eyebrow {display:flex;align-items:center;gap:10px;color:var(--accent);font:600 12px/1.35 ui-monospace,Consolas,monospace;letter-spacing:1.5px;}
 .eyebrow::before {content:"";width:23px;height:2px;background:currentColor;}
-.copy .eyebrow::before {width:8px;height:8px;border-radius:50%;background:#13bd79;box-shadow:0 0 0 4px #13bd7920;}
+.copy .eyebrow {display:inline-flex;max-width:100%;padding:7px 14px;border:1px solid color-mix(in srgb,var(--accent) 23%,var(--edge));border-radius:999px;background:color-mix(in srgb,var(--paper) 66%,transparent);font-family:inherit;font-size:13px;font-weight:500;line-height:1.4;letter-spacing:.015em;overflow-wrap:anywhere;}
+.copy .eyebrow::before {width:7px;height:7px;flex:none;border-radius:50%;background:#13bd79;box-shadow:0 0 0 4px #13bd7920;}
 @media(prefers-reduced-motion:no-preference) {
   .copy .eyebrow::before {animation:gateway-pulse 1.9s ease-in-out infinite;}
 }
@@ -316,13 +324,16 @@ onMounted(() => {
 .landing h1 {font-size:clamp(35px,5.45vw,70px);font-weight:800;letter-spacing:-.04em;line-height:1.21;margin:18px 0;}
 .landing h1 span {color:var(--accent);display:block;}
 .landing p {color:var(--quiet);font-size:clamp(14px,1.5vw,17px);line-height:1.85;max-width:26em;text-wrap:pretty;}
-.buttons {margin-top:27px;flex-wrap:wrap;}
+.copy p {max-width:32em;font-size:clamp(14px,1.32vw,16px);}
+.buttons {margin-top:22px;flex-wrap:wrap;}
 .buttons a {display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:46px;padding:0 clamp(12px,1.9vw,24px);border-radius:11px;border:1px solid var(--edge);background:var(--paper);font-size:14px;font-weight:600;}
 .buttons .start,.buttons .start:hover {background:var(--accent);border-color:var(--accent);color:var(--on);box-shadow:0 5px 17px var(--shadow);}
 .buttons a:hover {border-color:var(--accent);filter:brightness(1.05);}
-.brands {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:1px solid var(--edge);padding:29px 0 35px;}
-.brands li {display:flex;justify-content:center;align-items:center;gap:8px;font-size:16px;font-weight:550;}
-.brands li+li {border-left:1px solid var(--edge);}
+.benefits {display:flex;flex-wrap:wrap;gap:9px clamp(10px,1.25vw,20px);margin:20px 0 0;color:var(--quiet);font-size:clamp(12px,1.05vw,13px);}
+.benefits li {display:inline-flex;align-items:center;gap:5px;white-space:nowrap;}
+.benefits :deep(svg) {color:var(--accent);flex:none;}
+.brands {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;padding:0 0 35px;}
+.brands li {display:flex;justify-content:center;align-items:center;gap:8px;font-size:15px;font-weight:550;min-height:52px;border:1px solid var(--edge);border-radius:14px;background:var(--paper);box-shadow:0 2px 4px color-mix(in srgb,var(--shadow) 35%,transparent);}
 .brands li:first-child :deep(svg) {color:#dd7854;}
 .brands li:nth-child(3) :deep(svg) {color:#558cf0;}
 .landing section {padding:clamp(52px,7vw,105px) 0;border-top:1px solid var(--edge);}
@@ -339,12 +350,28 @@ onMounted(() => {
 .features article :deep(svg),.guide {color:var(--accent);}
 .features h3 {font-size:18px;font-weight:600;margin:16px 0 8px;}
 .features p,.landing details p,.guide {font-size:14px;}
-.landing details {border-bottom:1px solid var(--edge);}
-.landing summary {font-weight:550;cursor:pointer;min-height:57px;list-style:none;}
+.faq {max-width:800px;}
+.faq-label,.faq h2 {text-align:center;}
+.faq-label {color:var(--accent);font-size:12px;letter-spacing:.2em;font-weight:600;}
+.faq h2 {margin-bottom:34px;}
+.faq .guide {justify-content:center;margin-top:24px;gap:6px;}
+.landing details {border:1px solid var(--edge);border-radius:15px;padding:0 20px;background:var(--paper);}
+.landing details + details {margin-top:12px;}
+.landing summary {font-size:15px;font-weight:550;cursor:pointer;min-height:56px;list-style:none;}
+.landing summary :deep(svg) {color:var(--accent);flex:none;}
+@media(prefers-reduced-motion:no-preference) {
+  .landing summary :deep(svg) {transition:transform .18s ease;}
+}
 .landing summary::-webkit-details-marker {display:none;}
 .landing details[open] :deep(svg) {transform:rotate(180deg);}
-.landing details p {max-width:none;padding-bottom:18px;}
+.landing details p {max-width:none;padding:0 0 18px;}
 .landing footer {flex-wrap:wrap;padding:26px 0;font-size:12px;color:var(--quiet);}
+@media(max-width:1320px){
+  .benefits:lang(en) {display:grid;grid-template-columns:repeat(2,max-content);font-size:12px;}
+}
+@media(max-width:1000px){
+  .benefits {display:grid;grid-template-columns:repeat(2,max-content);font-size:12px;}
+}
 @media(max-width:950px){
   .wrap {width:92%;}
   .landing header {flex-wrap:wrap;}
@@ -362,12 +389,13 @@ onMounted(() => {
   .landing nav {font-size:12px;gap:12px;}
   .landing h1 {font-size:clamp(31px,8.5vw,44px);margin:0 0 12px;}
   .copy {text-align:center;}
-  .copy .eyebrow {justify-content:center;font-size:10px;margin-bottom:10px;}
+  .copy .eyebrow {justify-content:center;font-size:12px;margin-bottom:12px;}
   .copy p {margin:auto;font-size:13px;}
   .buttons {justify-content:center;margin-top:16px;gap:10px;}
   .buttons a {font-size:13px;}
   .landing main {padding:28px 0 15px;gap:14px;}
-  .brands {padding:19px 0;row-gap:18px;}
+  .benefits {margin-top:16px;justify-content:center;gap:8px 22px;}
+  .brands {padding:12px 0 22px;gap:10px;}
   .brands li {font-size:13px;}
   .features {gap:12px;}
   .codebar {gap:10px;font-size:12px;padding-inline:10px;}
@@ -376,6 +404,11 @@ onMounted(() => {
 @media(max-width:460px){
   .features {grid-template-columns:minmax(0,1fr);}
   .brands {grid-template-columns:repeat(2,minmax(0,1fr));}
-  .brands li:nth-child(3) {border:0;}
+  .landing details {padding:0 15px;}
+  .landing summary {font-size:14px;}
+  .landing .faq h2 {margin-bottom:22px;}
+}
+@media(max-width:360px){
+  .benefits {column-gap:12px;}
 }
 </style>

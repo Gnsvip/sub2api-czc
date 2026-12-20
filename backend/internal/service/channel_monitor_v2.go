@@ -42,6 +42,7 @@ type ChannelMonitorV2Config struct {
 	RefreshIntervalSeconds int                              `json:"refresh_interval_seconds"`
 	Platforms              []ChannelMonitorV2PlatformConfig `json:"platforms"`
 	GroupIDs               []int64                          `json:"group_ids"`
+	IdleProbes             *ChannelMonitorV2ProbeConfig     `json:"idle_probes,omitempty"`
 	HealthThresholds       ChannelMonitorV2HealthThresholds `json:"health_thresholds"`
 	// IgnoredErrorCategories are excluded from error_rate / health scoring.
 	// They still appear in the error breakdown with ignored=true (greyed in UI).
@@ -203,9 +204,10 @@ type ChannelMonitorV2AggregationWatermark struct {
 }
 
 type ChannelMonitorV2TrendPoint struct {
-	BucketStart time.Time              `json:"bucket_start"`
-	Metrics     ChannelMonitorV2Metric `json:"metrics"`
-	Health      ChannelMonitorV2Health `json:"health"`
+	Availability *ChannelMonitorV2Availability `json:"availability,omitempty"`
+	BucketStart  time.Time                     `json:"bucket_start"`
+	Metrics      ChannelMonitorV2Metric        `json:"metrics"`
+	Health       ChannelMonitorV2Health        `json:"health"`
 }
 
 type ChannelMonitorV2Snapshot struct {
@@ -249,24 +251,26 @@ type ChannelMonitorV2ModelRow struct {
 }
 
 type ChannelMonitorV2MatrixRow struct {
-	Platform           string                       `json:"platform"`
-	GroupID            *int64                       `json:"group_id,omitempty"`
-	GroupName          string                       `json:"group_name,omitempty"`
-	RateMultiplier     *float64                     `json:"rate_multiplier,omitempty"`
-	PeakRateEnabled    bool                         `json:"peak_rate_enabled,omitempty"`
-	PeakStart          string                       `json:"peak_start,omitempty"`
-	PeakEnd            string                       `json:"peak_end,omitempty"`
-	PeakRateMultiplier float64                      `json:"peak_rate_multiplier,omitempty"`
-	Model              string                       `json:"model,omitempty"`
-	Metrics            ChannelMonitorV2Metric       `json:"metrics"`
-	Health             ChannelMonitorV2Health       `json:"health"`
-	Buckets            []ChannelMonitorV2TrendPoint `json:"buckets"`
+	Availability       *ChannelMonitorV2Availability `json:"availability,omitempty"`
+	Platform           string                        `json:"platform"`
+	GroupID            *int64                        `json:"group_id,omitempty"`
+	GroupName          string                        `json:"group_name,omitempty"`
+	RateMultiplier     *float64                      `json:"rate_multiplier,omitempty"`
+	PeakRateEnabled    bool                          `json:"peak_rate_enabled,omitempty"`
+	PeakStart          string                        `json:"peak_start,omitempty"`
+	PeakEnd            string                        `json:"peak_end,omitempty"`
+	PeakRateMultiplier float64                       `json:"peak_rate_multiplier,omitempty"`
+	Model              string                        `json:"model,omitempty"`
+	Metrics            ChannelMonitorV2Metric        `json:"metrics"`
+	Health             ChannelMonitorV2Health        `json:"health"`
+	Buckets            []ChannelMonitorV2TrendPoint  `json:"buckets"`
 }
 
 type ChannelMonitorV2Matrix struct {
-	GroupBy  ChannelMonitorV2GroupBy     `json:"group_by"`
-	Coverage ChannelMonitorV2Coverage    `json:"coverage"`
-	Items    []ChannelMonitorV2MatrixRow `json:"items"`
+	ProbeIntervalMinutes int                         `json:"probe_interval_minutes,omitempty"`
+	GroupBy              ChannelMonitorV2GroupBy     `json:"group_by"`
+	Coverage             ChannelMonitorV2Coverage    `json:"coverage"`
+	Items                []ChannelMonitorV2MatrixRow `json:"items"`
 }
 
 type ChannelMonitorV2ErrorRow struct {
@@ -306,6 +310,7 @@ type ChannelMonitorV2List[T any] struct {
 }
 
 type ChannelMonitorV2Repository interface {
+	ChannelMonitorV2ProbeStore
 	GetConfig(ctx context.Context) (*ChannelMonitorV2Config, error)
 	UpdateConfig(ctx context.Context, config ChannelMonitorV2Config, expectedVersion int) (*ChannelMonitorV2Config, error)
 	GetDimensions(ctx context.Context, filter ChannelMonitorV2Filter, config ChannelMonitorV2Config) (*ChannelMonitorV2Dimensions, error)
@@ -454,10 +459,10 @@ func (s *ChannelMonitorV2Service) ParseFilter(rangeValue string, platforms, mode
 	now := s.now().UTC()
 	var window, bucket time.Duration
 	switch strings.TrimSpace(rangeValue) {
-	case "", "90m":
-		rangeValue, window, bucket = "90m", 90*time.Minute, 5*time.Minute
-	case "24h":
-		window, bucket = 24*time.Hour, time.Hour
+	case "90m":
+		window, bucket = 90*time.Minute, 5*time.Minute
+	case "", "24h":
+		rangeValue, window, bucket = "24h", 24*time.Hour, 30*time.Minute
 	case "7d":
 		window, bucket = 7*24*time.Hour, 12*time.Hour
 	case "30d":
@@ -633,6 +638,7 @@ func redactChannelMonitorV2PublicConfig(cfg *ChannelMonitorV2Config) {
 		return
 	}
 	cfg.GroupIDs = nil
+	cfg.IdleProbes = nil
 	cfg.IgnoredErrorCategories = nil
 	cfg.UpdatedBy = nil
 	for i := range cfg.Platforms {
@@ -785,7 +791,7 @@ func normalizeChannelMonitorV2Config(cfg *ChannelMonitorV2Config) error {
 		p.Models = normalizeStringSet(p.Models)
 	}
 	sort.Slice(cfg.Platforms, func(i, j int) bool { return cfg.Platforms[i].Platform < cfg.Platforms[j].Platform })
-	return nil
+	return normalizeIdleProbes(cfg)
 }
 
 // DefaultChannelMonitorV2IgnoredErrorCategories are factory defaults for

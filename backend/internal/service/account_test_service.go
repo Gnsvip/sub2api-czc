@@ -1636,6 +1636,9 @@ func (s *AccountTestService) testGrokImageGeneration(c *gin.Context, ctx context
 	var doErr error
 	for attempt := 0; attempt < 2; attempt++ {
 		if attempt > 0 {
+			if _, monitor := c.Get(monitorIdleTest); monitor {
+				break
+			}
 			s.sendEvent(c, TestEvent{Type: "status", Text: "Retrying Grok image request after transport error..."})
 			req, err = http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(payloadBytes))
 			if err != nil {
@@ -3128,6 +3131,9 @@ func (s *AccountTestService) processClaudeStream(c *gin.Context, body io.Reader)
 		line, err := reader.ReadString('\n')
 		if err != nil {
 			if err == io.EOF {
+				if c.Request != nil && isIdleModelProbe(c.Request.Context()) {
+					return s.sendErrorAndEnd(c, "Claude probe ended before message_stop")
+				}
 				s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
 				return nil
 			}
@@ -3594,6 +3600,17 @@ func (s *AccountTestService) testOpenAIImageOAuth(c *gin.Context, ctx context.Co
 }
 
 func (s *AccountTestService) sendEvent(c *gin.Context, event TestEvent) {
+	if value, ok := c.Get(monitorIdleTest); ok {
+		if result, ok := value.(*idleMediaResult); ok {
+			switch event.Type {
+			case "image", "video":
+				result.media = event.ImageURL != "" || event.VideoURL != ""
+			case "test_complete":
+				result.complete = event.Success
+			}
+			return
+		}
+	}
 	if event.Type == "test_complete" {
 		if suppress, ok := c.Get(accountTestSuppressCompletionContextKey); ok {
 			if suppressCompletion, _ := suppress.(bool); suppressCompletion {
@@ -3611,7 +3628,10 @@ func (s *AccountTestService) sendEvent(c *gin.Context, event TestEvent) {
 
 // sendErrorAndEnd sends an error event and ends the stream
 func (s *AccountTestService) sendErrorAndEnd(c *gin.Context, errorMsg string) error {
-	logAccountTestError(c, errorMsg)
+	_, media := c.Get(monitorIdleTest)
+	if !media && (c.Request == nil || !isIdleModelProbe(c.Request.Context())) {
+		logAccountTestError(c, errorMsg)
+	}
 	s.sendEvent(c, TestEvent{Type: "error", Error: errorMsg})
 	return fmt.Errorf("%s", errorMsg)
 }

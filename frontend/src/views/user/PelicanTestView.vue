@@ -3,7 +3,7 @@
     <div v-if="pelican.visible" class="space-y-6">
       <div>
         <h1 class="text-2xl font-semibold text-gray-900 dark:text-gray-100 lg:hidden">{{ t('nav.pelicanTest') }}</h1>
-        <p class="mt-2 max-w-3xl text-sm leading-relaxed text-gray-500 dark:text-gray-400 lg:mt-0">{{ t('pelicanTest.subtitle') }}</p>
+        <p class="mt-2 max-w-3xl whitespace-pre-line text-sm leading-relaxed text-gray-500 dark:text-gray-400 lg:mt-0">{{ t('pelicanTest.subtitle') }}</p>
       </div>
 
       <div v-if="loading" class="flex justify-center py-16"><LoadingSpinner /></div>

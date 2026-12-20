@@ -10,6 +10,7 @@ import (
 )
 
 type channelMonitorV2RepoStub struct {
+	ChannelMonitorV2ProbeStore
 	config serviceChannelMonitorV2ConfigAlias
 	users  *ChannelMonitorV2List[ChannelMonitorV2UserRow]
 	matrix *ChannelMonitorV2Matrix
@@ -121,10 +122,14 @@ func TestChannelMonitorV2ParseFilterDefaultsAndBuckets(t *testing.T) {
 
 	filter, err := svc.ParseFilter("", []string{"openai", "openai", ""}, []string{"gpt-5"}, []int64{2, 1, 2, 0})
 	require.NoError(t, err)
-	require.Equal(t, "90m", filter.Range)
-	require.Equal(t, 5*time.Minute, filter.Bucket)
+	require.Equal(t, "24h", filter.Range)
+	require.Equal(t, 30*time.Minute, filter.Bucket)
+	require.Equal(t, 48, int(filter.End.Sub(filter.Start)/filter.Bucket))
 	require.Equal(t, []string{"openai"}, filter.Platforms)
 	require.Equal(t, []int64{1, 2}, filter.GroupIDs)
+	filter, err = svc.ParseFilter("90m", nil, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, 5*time.Minute, filter.Bucket)
 	require.Equal(t, 90*time.Minute, filter.End.Sub(filter.Start))
 
 	filter, err = svc.ParseFilter("30d", nil, nil, nil)
@@ -132,6 +137,109 @@ func TestChannelMonitorV2ParseFilterDefaultsAndBuckets(t *testing.T) {
 	require.Equal(t, 24*time.Hour, filter.Bucket)
 	_, err = svc.ParseFilter("15d", nil, nil, nil)
 	require.ErrorIs(t, err, ErrChannelMonitorV2InvalidRange)
+}
+
+func TestChannelMonitorV2AvailabilityDoesNotChangeScores(t *testing.T) {
+	require.Nil(t, ChannelMonitorV2TrafficAvailability(ChannelMonitorV2Metric{}, ChannelMonitorV2Health{}))
+	slow := int64(11000)
+	for _, tc := range []struct {
+		metric        ChannelMonitorV2Metric
+		source, state string
+	}{
+		{ChannelMonitorV2Metric{RequestCount: 48, SuccessRequests: 48}, "sparse", "healthy"},
+		{ChannelMonitorV2Metric{RequestCount: 1, SuccessRequests: 1, TTFT: ChannelMonitorV2Latency{P50Ms: &slow}}, "sparse", "warning"},
+		{ChannelMonitorV2Metric{RequestCount: 3, SuccessRequests: 2, ErrorRate: 1.0 / 3}, "sparse", "warning"},
+		{ChannelMonitorV2Metric{RequestCount: 2, ErrorRate: 1}, "sparse", "critical"},
+		{ChannelMonitorV2Metric{RequestCount: 2, ErrorRequests: 2}, "ignored", "unknown"},
+	} {
+		h := ChannelMonitorV2HealthFor(tc.metric)
+		a := ChannelMonitorV2TrafficAvailability(tc.metric, h)
+		require.Equal(t, &ChannelMonitorV2Availability{Source: tc.source, State: tc.state}, a)
+		require.Nil(t, h.Score)
+	}
+	m := ChannelMonitorV2Metric{RequestCount: 100, SuccessRequests: 100}
+	h := ChannelMonitorV2HealthFor(m)
+	require.NotNil(t, h.Score)
+	require.Equal(t, &ChannelMonitorV2Availability{Source: "traffic", State: h.Overall}, ChannelMonitorV2TrafficAvailability(m, h))
+}
+
+func TestChannelMonitorV2IdleProbeSettings(t *testing.T) {
+	p := &ChannelMonitorV2ProbeConfig{Enabled: true}
+	cfg := &ChannelMonitorV2Config{IdleProbes: p}
+	require.NoError(t, normalizeIdleProbes(cfg))
+	require.Equal(t, 5, p.IntervalMinutes)
+	require.Equal(t, 2, p.FailureThreshold)
+	require.Empty(t, p.Targets)
+	p.Targets = []ChannelMonitorV2ProbeTarget{{GroupID: 7, Model: "gpt-image-2"}}
+	require.ErrorIs(t, normalizeIdleProbes(cfg), ErrChannelMonitorV2InvalidConfig)
+	p.Targets[0].AllowMedia = true
+	require.NoError(t, normalizeIdleProbes(cfg))
+	p.IntervalMinutes = 1
+	require.ErrorIs(t, normalizeIdleProbes(cfg), ErrChannelMonitorV2InvalidConfig)
+	p.IntervalMinutes, p.FailureThreshold = 10, 1
+	require.ErrorIs(t, normalizeIdleProbes(cfg), ErrChannelMonitorV2InvalidConfig)
+	p.FailureThreshold = 2
+	p.Targets = append(p.Targets, ChannelMonitorV2ProbeTarget{GroupID: 7, Model: "other"})
+	require.ErrorIs(t, normalizeIdleProbes(cfg), ErrChannelMonitorV2InvalidConfig)
+}
+
+type idleProbeStoreStub struct {
+	claims    []int64
+	allow     bool
+	completed int
+}
+
+func (s *idleProbeStoreStub) ClaimIdleProbe(_ context.Context, target ChannelMonitorV2ProbeTarget, _ int, _ []string, _ time.Time, _ time.Duration) (string, error) {
+	s.claims = append(s.claims, target.GroupID)
+	if !s.allow {
+		return "", nil
+	}
+	s.allow = false
+	return PlatformOpenAI, nil
+}
+
+func (s *idleProbeStoreStub) FinishIdleProbe(_ context.Context, _ int64, _ time.Time, _, _ time.Duration, ok bool, _ int, _ int64) error {
+	if ok {
+		s.completed++
+	}
+	return nil
+}
+
+func TestChannelMonitorV2ProbesRequireRuntimeScopeIdleAndReservation(t *testing.T) {
+	store := &idleProbeStoreStub{}
+	p := &ChannelMonitorV2ProbeConfig{Enabled: true}
+	repo := &channelMonitorV2RepoStub{ChannelMonitorV2ProbeStore: store, config: ChannelMonitorV2Config{
+		Enabled: true, IdleProbes: p, GroupIDs: []int64{7}, Platforms: []ChannelMonitorV2PlatformConfig{{Platform: PlatformOpenAI, Enabled: true}},
+	}}
+	rt := &channelMonitorV2RuntimeStub{rt: ChannelMonitorRuntime{Enabled: true, Mode: ChannelMonitorModeV2}}
+	worker := NewChannelMonitorV2Aggregator(repo, nil, rt)
+	var calls int
+	worker.probe = func(ctx context.Context, target ChannelMonitorV2ProbeTarget, platform string) (bool, bool) {
+		calls++
+		_, bounded := ctx.Deadline()
+		return bounded && target.GroupID == 7 && platform == PlatformOpenAI, true
+	}
+	now := time.Now().UTC()
+	tick := func() { worker.probeTick(context.Background(), now) }
+	tick() // empty target list
+	p.Targets = []ChannelMonitorV2ProbeTarget{{GroupID: 7, Model: "gpt-5.4"}, {GroupID: 8, Model: "gpt-5.4"}}
+	rt.rt.Mode = ChannelMonitorModeV1
+	tick()
+	rt.rt.Mode = ChannelMonitorModeV2
+	p.Enabled = false
+	tick()
+	p.Enabled, repo.config.Enabled = true, false
+	tick()
+	require.Empty(t, store.claims)
+	repo.config.Enabled = true
+	tick() // active traffic
+	require.Zero(t, calls)
+	store.allow = true
+	tick()
+	tick() // reservation already held
+	require.Equal(t, []int64{7, 7, 7}, store.claims)
+	require.Equal(t, 1, calls)
+	require.Equal(t, 1, store.completed)
 }
 
 func TestParseChannelMonitorV2GroupBy(t *testing.T) {
@@ -514,6 +622,7 @@ func TestSnapshotRedactsPublicConfigPolicyFields(t *testing.T) {
 		config: ChannelMonitorV2Config{Enabled: true},
 		snap: &ChannelMonitorV2Snapshot{
 			Config: ChannelMonitorV2Config{
+				IdleProbes:             &ChannelMonitorV2ProbeConfig{Enabled: true, Targets: []ChannelMonitorV2ProbeTarget{{GroupID: 1, Model: "private-model"}}},
 				Version:                3,
 				Enabled:                true,
 				RefreshIntervalSeconds: 300,
@@ -534,6 +643,7 @@ func TestSnapshotRedactsPublicConfigPolicyFields(t *testing.T) {
 	snap, err := svc.Snapshot(context.Background(), ChannelMonitorV2Filter{}, false)
 	require.NoError(t, err)
 	require.Empty(t, snap.Config.GroupIDs)
+	require.Nil(t, snap.Config.IdleProbes)
 	require.Empty(t, snap.Config.IgnoredErrorCategories)
 	require.Nil(t, snap.Config.UpdatedBy)
 	require.Empty(t, snap.Config.Platforms[0].Models)

@@ -2,7 +2,7 @@
   <div ref="stage" class="showcase" :data-character="current.id">
     <div class="scene" aria-live="polite">
       <div class="podium"></div>
-      <div class="shadow"></div>
+      <div class="foot-shadow"></div>
       <button type="button" class="figure" :aria-label="t('home.stage.turn', { name: current.name })"
         :disabled="!ready" @click="player?.turn()" @pointermove="look" @pointerleave="player?.look(0, 0)">
         <img v-if="!ready" :src="current.poster" :alt="current.name" draggable="false" fetchpriority="high" />
@@ -113,7 +113,7 @@ onUnmounted(() => {
 .podium::after { content:"";position:absolute;inset:-14% 0 14%;border-radius:50%;background:radial-gradient(ellipse,#b5d7d5,#e6fff7 55%,white 90%);box-shadow:inset 0 -1px 0 #ffffffcf; }
 .dark .podium { background:linear-gradient(90deg,#173536,#315b5a 20%,#224641 62%,#133331); }
 .dark .podium::after { background:radial-gradient(ellipse,#234345,#265551 55%,#487970 90%);box-shadow:inset 0 -1px 0 #96f4d2a1; }
-.shadow {position:absolute;bottom:8%;height:4%;left:31%;width:38%;background:radial-gradient(ellipse,#08252999,transparent 70%);}
+.foot-shadow {position:absolute;pointer-events:none;bottom:8%;height:4%;left:31%;width:38%;background:radial-gradient(ellipse,#08252999,transparent 70%);}
 .figure,.figure img,.figure canvas {position:absolute;display:block;inset:0;width:100%;height:100%;}
 .figure:disabled {cursor:default;}
 .figure img {height:82%;top:auto;bottom:10%;object-fit:contain;filter:drop-shadow(0 5px 5px var(--shadow));}

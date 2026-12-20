@@ -582,3 +582,34 @@ func TestListGroups_TimePricingPassthrough(t *testing.T) {
 	// 展示单价为标准时段价
 	require.InDelta(t, 0.28e-6, *m.Pricing.InputPrice, 1e-15)
 }
+
+func TestModelPriceCatalogWithoutChannel(t *testing.T) {
+	groups := []Group{
+		{ID: 1, Platform: PlatformOpenAI, ActiveAccountCount: 1, AllowImageGeneration: true, ImagePrice1K: testPtrFloat64(0.055), ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{"gpt-image-2", "gpt-4o"}}},
+		{ID: 2, Platform: PlatformOpenAI, ActiveAccountCount: 1, IsExclusive: true},
+		{ID: 3, Platform: PlatformOpenAI},
+		{ID: 4, Platform: PlatformOpenAI, ActiveAccountCount: 1},
+	}
+	svc := newPlazaServiceWithBilling([]Channel{plazaPricedChannel(1, "fixed", []int64{4}, PlatformOpenAI, "fixed-model")}, groups, map[int64]string{1: PlatformOpenAI, 4: PlatformOpenAI}, nil)
+	rows, err := svc.ListGroupsWithCatalog(context.Background(), func(g *Group) bool { return !g.IsExclusive }, func(g *Group) []string {
+		require.Equal(t, int64(1), g.ID)
+		return []string{"gpt-image-2", "private", "gpt-4o", "gpt-4o"}
+	})
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	byID := map[int64]PlazaGroup{}
+	for _, g := range rows {
+		byID[g.ID] = g
+	}
+	require.Len(t, byID[4].Models, 1)
+	require.Equal(t, "fixed-model", byID[4].Models[0].Name)
+	models := plazaModelsByName(byID[1].Models)
+	require.Len(t, models, 2)
+	require.Contains(t, models, "gpt-4o")
+	image := models["gpt-image-2"]
+	require.NotNil(t, image.Pricing)
+	require.Equal(t, BillingModeImage, image.Pricing.BillingMode)
+	require.Len(t, image.Pricing.Intervals, 3)
+	require.Equal(t, 0.055, *image.Pricing.Intervals[0].PerRequestPrice)
+	require.Nil(t, image.OfficialPricing)
+}

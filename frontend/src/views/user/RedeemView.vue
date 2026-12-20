@@ -1,201 +1,194 @@
 <template>
   <AppLayout>
-    <div class="mx-auto max-w-2xl space-y-6">
-      <!-- Current Balance Card -->
-      <div class="card overflow-hidden">
-        <div class="bg-gradient-to-br from-primary-500 to-primary-600 px-6 py-8 text-center">
-          <div
-            class="mb-4 inline-flex h-16 w-16 items-center justify-center rounded-2xl bg-white/20 backdrop-blur-sm"
-          >
-            <Icon name="creditCard" size="xl" class="text-white" />
-          </div>
-          <p class="text-sm font-medium text-primary-100">{{ t('redeem.currentBalance') }}</p>
-          <p class="mt-2 text-4xl font-bold text-white">
-            ${{ user?.balance?.toFixed(2) || '0.00' }}
-          </p>
-          <p class="mt-2 text-sm text-primary-100">
-            {{ t('redeem.concurrency') }}: {{ user?.concurrency || 0 }} {{ t('redeem.requests') }}
-          </p>
-        </div>
-      </div>
-
-      <!-- Redeem Form -->
-      <div class="card">
-        <div class="p-6">
-          <form @submit.prevent="handleRedeem" class="space-y-5">
+    <div class="mx-auto space-y-5" :class="shops.length ? 'max-w-[1520px]' : 'max-w-2xl'">
+      <div class="grid items-start gap-5" :class="{ 'xl:grid-cols-[minmax(350px,38%)_minmax(0,1fr)]': shops.length }">
+        <div class="min-w-0 space-y-4">
+          <div class="card flex items-center justify-between gap-3 bg-gradient-to-br from-primary-50 to-white p-5 dark:from-primary-900/30 dark:to-dark-800">
             <div>
-              <label for="code" class="input-label">
-                {{ t('redeem.redeemCodeLabel') }}
-              </label>
-              <div class="relative mt-1">
-                <div class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-4">
-                  <Icon name="gift" size="md" class="text-gray-400 dark:text-dark-500" />
-                </div>
-                <input
-                  id="code"
-                  v-model="redeemCode"
-                  type="text"
-                  required
-                  :placeholder="t('redeem.redeemCodePlaceholder')"
-                  :disabled="submitting"
-                  class="input py-3 pl-12 text-lg"
-                />
-              </div>
-              <p class="input-hint">
-                {{ t('redeem.redeemCodeHint') }}
-              </p>
+              <p class="text-sm text-gray-500 dark:text-dark-300">{{ t('redeem.currentBalance') }}</p>
+              <p class="mt-1 text-3xl font-semibold text-primary-700 dark:text-primary-300">${{ user?.balance?.toFixed(2) || '0.00' }}</p>
             </div>
+            <div class="text-right text-sm">
+              <p class="text-gray-500 dark:text-dark-300">{{ t('redeem.concurrency') }}</p>
+              <p class="mt-1 font-medium">{{ user?.concurrency || 0 }} {{ t('redeem.requests') }}</p>
+            </div>
+          </div>
 
-            <button
-              type="submit"
-              :disabled="!redeemCode || submitting"
-              class="btn btn-primary w-full py-3"
+          <!-- Redeem Form -->
+          <div class="card">
+            <div class="p-6">
+              <form @submit.prevent="handleRedeem" class="space-y-5">
+                <div>
+                  <label for="code" class="input-label">
+                    {{ t('redeem.redeemCodeLabel') }}
+                  </label>
+                  <div class="relative mt-1">
+                    <div class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-4">
+                      <Icon name="gift" size="md" class="text-gray-400 dark:text-dark-500" />
+                    </div>
+                    <input
+                      id="code"
+                      v-model="redeemCode"
+                      type="text"
+                      required
+                      :placeholder="t('redeem.redeemCodePlaceholder')"
+                      :disabled="submitting"
+                      class="input py-3 pl-12 text-lg"
+                    />
+                  </div>
+                  <p class="input-hint">
+                    {{ t('redeem.redeemCodeHint') }}
+                  </p>
+                </div>
+
+                <button
+                  type="submit"
+                  :disabled="!redeemCode || submitting"
+                  class="btn btn-primary w-full py-3"
+                >
+                  <svg
+                    v-if="submitting"
+                    class="-ml-1 mr-2 h-5 w-5 animate-spin"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                  >
+                    <circle
+                      class="opacity-25"
+                      cx="12"
+                      cy="12"
+                      r="10"
+                      stroke="currentColor"
+                      stroke-width="4"
+                    ></circle>
+                    <path
+                      class="opacity-75"
+                      fill="currentColor"
+                      d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+                    ></path>
+                  </svg>
+                  <Icon v-else name="checkCircle" size="md" class="mr-2" />
+                  {{ submitting ? t('redeem.redeeming') : t('redeem.redeemButton') }}
+                </button>
+              </form>
+            </div>
+          </div>
+
+          <!-- Success Message -->
+          <transition name="fade">
+            <div
+              v-if="redeemResult"
+              class="card border-emerald-200 bg-emerald-50 dark:border-emerald-800/50 dark:bg-emerald-900/20"
             >
-              <svg
-                v-if="submitting"
-                class="-ml-1 mr-2 h-5 w-5 animate-spin"
-                fill="none"
-                viewBox="0 0 24 24"
-              >
-                <circle
-                  class="opacity-25"
-                  cx="12"
-                  cy="12"
-                  r="10"
-                  stroke="currentColor"
-                  stroke-width="4"
-                ></circle>
-                <path
-                  class="opacity-75"
-                  fill="currentColor"
-                  d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                ></path>
-              </svg>
-              <Icon v-else name="checkCircle" size="md" class="mr-2" />
-              {{ submitting ? t('redeem.redeeming') : t('redeem.redeemButton') }}
-            </button>
-          </form>
-        </div>
-      </div>
-
-      <!-- Success Message -->
-      <transition name="fade">
-        <div
-          v-if="redeemResult"
-          class="card border-emerald-200 bg-emerald-50 dark:border-emerald-800/50 dark:bg-emerald-900/20"
-        >
-          <div class="p-6">
-            <div class="flex items-start gap-4">
-              <div
-                class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl bg-emerald-100 dark:bg-emerald-900/30"
-              >
-                <Icon name="checkCircle" size="md" class="text-emerald-600 dark:text-emerald-400" />
+              <div class="p-6">
+                <div class="flex items-start gap-4">
+                  <div
+                    class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl bg-emerald-100 dark:bg-emerald-900/30"
+                  >
+                    <Icon name="checkCircle" size="md" class="text-emerald-600 dark:text-emerald-400" />
+                  </div>
+                  <div class="flex-1">
+                    <h3 class="text-sm font-semibold text-emerald-800 dark:text-emerald-300">
+                      {{ t('redeem.redeemSuccess') }}
+                    </h3>
+                    <div class="mt-2 text-sm text-emerald-700 dark:text-emerald-400">
+                      <p>{{ redeemResult.message }}</p>
+                      <div class="mt-3 space-y-1">
+                        <p v-if="redeemResult.type === 'balance'" class="font-medium">
+                          {{ t('redeem.added') }}: ${{ redeemResult.value.toFixed(2) }}
+                        </p>
+                        <p v-else-if="redeemResult.type === 'concurrency'" class="font-medium">
+                          {{ t('redeem.added') }}: {{ redeemResult.value }}
+                          {{ t('redeem.concurrentRequests') }}
+                        </p>
+                        <p v-else-if="redeemResult.type === 'subscription'" class="font-medium">
+                          {{ t('redeem.subscriptionAssigned') }}
+                          <span v-if="redeemResult.group_name"> - {{ redeemResult.group_name }}</span>
+                          <span v-if="redeemResult.validity_days">
+                            ({{
+                              t('redeem.subscriptionDays', { days: redeemResult.validity_days })
+                            }})</span
+                          >
+                        </p>
+                        <p v-if="redeemResult.new_balance !== undefined">
+                          {{ t('redeem.newBalance') }}:
+                          <span class="font-semibold">${{ redeemResult.new_balance.toFixed(2) }}</span>
+                        </p>
+                        <p v-if="redeemResult.new_concurrency !== undefined">
+                          {{ t('redeem.newConcurrency') }}:
+                          <span class="font-semibold"
+                            >{{ redeemResult.new_concurrency }} {{ t('redeem.requests') }}</span
+                          >
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div class="flex-1">
-                <h3 class="text-sm font-semibold text-emerald-800 dark:text-emerald-300">
-                  {{ t('redeem.redeemSuccess') }}
-                </h3>
-                <div class="mt-2 text-sm text-emerald-700 dark:text-emerald-400">
-                  <p>{{ redeemResult.message }}</p>
-                  <div class="mt-3 space-y-1">
-                    <p v-if="redeemResult.type === 'balance'" class="font-medium">
-                      {{ t('redeem.added') }}: ${{ redeemResult.value.toFixed(2) }}
-                    </p>
-                    <p v-else-if="redeemResult.type === 'concurrency'" class="font-medium">
-                      {{ t('redeem.added') }}: {{ redeemResult.value }}
-                      {{ t('redeem.concurrentRequests') }}
-                    </p>
-                    <p v-else-if="redeemResult.type === 'subscription'" class="font-medium">
-                      {{ t('redeem.subscriptionAssigned') }}
-                      <span v-if="redeemResult.group_name"> - {{ redeemResult.group_name }}</span>
-                      <span v-if="redeemResult.validity_days">
-                        ({{
-                          t('redeem.subscriptionDays', { days: redeemResult.validity_days })
-                        }})</span
-                      >
-                    </p>
-                    <p v-if="redeemResult.new_balance !== undefined">
-                      {{ t('redeem.newBalance') }}:
-                      <span class="font-semibold">${{ redeemResult.new_balance.toFixed(2) }}</span>
-                    </p>
-                    <p v-if="redeemResult.new_concurrency !== undefined">
-                      {{ t('redeem.newConcurrency') }}:
-                      <span class="font-semibold"
-                        >{{ redeemResult.new_concurrency }} {{ t('redeem.requests') }}</span
-                      >
+            </div>
+          </transition>
+
+          <!-- Error Message -->
+          <transition name="fade">
+            <div
+              v-if="errorMessage"
+              class="card border-red-200 bg-red-50 dark:border-red-800/50 dark:bg-red-900/20"
+            >
+              <div class="p-6">
+                <div class="flex items-start gap-4">
+                  <div
+                    class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl bg-red-100 dark:bg-red-900/30"
+                  >
+                    <Icon
+                      name="exclamationCircle"
+                      size="md"
+                      class="text-red-600 dark:text-red-400"
+                    />
+                  </div>
+                  <div class="flex-1">
+                    <h3 class="text-sm font-semibold text-red-800 dark:text-red-300">
+                      {{ t('redeem.redeemFailed') }}
+                    </h3>
+                    <p class="mt-2 text-sm text-red-700 dark:text-red-400">
+                      {{ errorMessage }}
                     </p>
                   </div>
                 </div>
               </div>
             </div>
-          </div>
-        </div>
-      </transition>
+          </transition>
 
-      <!-- Error Message -->
-      <transition name="fade">
-        <div
-          v-if="errorMessage"
-          class="card border-red-200 bg-red-50 dark:border-red-800/50 dark:bg-red-900/20"
-        >
-          <div class="p-6">
-            <div class="flex items-start gap-4">
-              <div
-                class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl bg-red-100 dark:bg-red-900/30"
-              >
-                <Icon
-                  name="exclamationCircle"
-                  size="md"
-                  class="text-red-600 dark:text-red-400"
-                />
-              </div>
-              <div class="flex-1">
-                <h3 class="text-sm font-semibold text-red-800 dark:text-red-300">
-                  {{ t('redeem.redeemFailed') }}
-                </h3>
-                <p class="mt-2 text-sm text-red-700 dark:text-red-400">
-                  {{ errorMessage }}
-                </p>
-              </div>
+          <details class="card p-5 text-sm text-gray-600 dark:text-dark-300">
+            <summary class="cursor-pointer font-medium">{{ t('redeem.aboutCodes') }}</summary>
+            <ul class="mt-3 list-inside list-disc space-y-2">
+              <li>{{ t('redeem.codeRule1') }}</li>
+              <li>{{ t('redeem.codeRule2') }}</li>
+              <li>{{ t('redeem.codeRule3') }} {{ contactInfo }}</li>
+              <li>{{ t('redeem.codeRule4') }}</li>
+            </ul>
+          </details>
+        </div>
+        <section v-if="activeShop" class="card min-w-0 overflow-hidden" :aria-label="t('redeem.shops')">
+          <div class="flex flex-wrap items-center justify-between gap-1 border-b px-3 dark:border-dark-700">
+            <div class="flex flex-wrap gap-3" role="group" :aria-label="t('redeem.shops')">
+              <button v-for="shop in shops" :key="shop.id" type="button" :aria-pressed="shop.id === activeShop.id"
+                :title="shop.label" class="flex h-12 items-center gap-2 border-b-2 px-1 text-sm font-medium"
+                :class="shop.id === activeShop.id ? 'border-primary-500 text-primary-600 dark:text-primary-300' : 'border-transparent text-gray-500 dark:text-dark-300'"
+                @click="selectedShop = shop.id">
+                {{ t('redeem.' + shop.kind) }}
+                <span class="hidden rounded bg-gray-100 px-1.5 py-0.5 text-xs font-normal dark:bg-dark-700 sm:inline">
+                  {{ t(shop.kind === 'liandong' ? 'redeem.wechat' : 'redeem.lowFee') }}
+                </span>
+              </button>
+            </div>
+            <div class="ml-auto flex items-center">
+              <button type="button" class="btn-ghost btn-icon" :title="t('redeem.reloadShop')" :aria-label="t('redeem.reloadShop')" @click="reload++"><Icon name="refresh" /></button>
+              <a v-if="!activeShop.hide_open_button" :href="activeShop.url" target="_blank" rel="noopener noreferrer"
+                :title="t('redeem.openShop')" :aria-label="t('redeem.openShop')" class="btn-ghost btn-icon"><Icon name="externalLink" /></a>
             </div>
           </div>
-        </div>
-      </transition>
-
-      <!-- Information Card -->
-      <div
-        class="card border-primary-200 bg-primary-50 dark:border-primary-800/50 dark:bg-primary-900/20"
-      >
-        <div class="p-6">
-          <div class="flex items-start gap-4">
-            <div
-              class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl bg-primary-100 dark:bg-primary-900/30"
-            >
-              <Icon name="infoCircle" size="md" class="text-primary-600 dark:text-primary-400" />
-            </div>
-            <div class="flex-1">
-              <h3 class="text-sm font-semibold text-primary-800 dark:text-primary-300">
-                {{ t('redeem.aboutCodes') }}
-              </h3>
-              <ul
-                class="mt-2 list-inside list-disc space-y-1 text-sm text-primary-700 dark:text-primary-400"
-              >
-                <li>{{ t('redeem.codeRule1') }}</li>
-                <li>{{ t('redeem.codeRule2') }}</li>
-                <li>
-                  {{ t('redeem.codeRule3') }}
-                  <span
-                    v-if="contactInfo"
-                    class="ml-1.5 inline-flex items-center rounded-md bg-primary-200/50 px-2 py-0.5 text-xs font-medium text-primary-800 dark:bg-primary-800/40 dark:text-primary-200"
-                  >
-                    {{ contactInfo }}
-                  </span>
-                </li>
-                <li>{{ t('redeem.codeRule4') }}</li>
-              </ul>
-            </div>
-          </div>
-        </div>
+          <iframe :key="activeShop.id + ':' + reload" :src="activeShop.url" :title="activeShop.label"
+            referrerpolicy="no-referrer" class="block h-[clamp(480px,70vh,840px)] w-full border-0 bg-white" />
+        </section>
       </div>
 
       <!-- Recent Activity -->
@@ -372,6 +365,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { useSubscriptionStore } from '@/stores/subscriptions'
 import { redeemAPI, authAPI, type RedeemHistoryItem } from '@/api'
+import { redeemShops } from '@/utils/redeemShops'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { formatDateTime } from '@/utils/format'
@@ -382,6 +376,10 @@ const authStore = useAuthStore()
 const appStore = useAppStore()
 const subscriptionStore = useSubscriptionStore()
 
+const selectedShop = ref('')
+const reload = ref(0)
+const shops = computed(() => redeemShops(appStore.cachedPublicSettings?.custom_menu_items ?? []))
+const activeShop = computed(() => shops.value.find(item => item.id === selectedShop.value) ?? shops.value[0])
 const user = computed(() => authStore.user)
 
 const redeemCode = ref('')

@@ -262,7 +262,7 @@ var ProviderSet = wire.NewSet(
 	NewPaymentHandler,
 	NewPaymentWebhookHandler,
 	NewAvailableChannelHandler,
-	NewModelPlazaHandler,
+	ProvideModelPlazaHandler,
 	NewAsyncImageHandler,
 
 	// Admin handlers

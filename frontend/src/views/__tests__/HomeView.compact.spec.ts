@@ -127,12 +127,12 @@ describe('Home character interactions', () => {
   })
 
   it('shows keyboard feedback and milestones, then clears the streak', async () => {
-    vi.useFakeTimers()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
     const wrapper = mount(CharacterStage)
     try {
       const button = wrapper.get('.figure')
       for (let i = 1; i <= 100; i++) {
-        await button.trigger('click', { detail: 0 })
+        await button.trigger('click')
         if (i === 20) {
           expect(wrapper.get('.speech').text()).toBe(scripts.deepseek.twenty[0])
           expect(wrapper.find('.love .extra').exists()).toBe(true)
@@ -144,7 +144,7 @@ describe('Home character interactions', () => {
       expect(wrapper.get('.speech').text()).toBe(scripts.deepseek.hundred[0])
       await vi.advanceTimersByTimeAsync(1500)
       expect(wrapper.find('.love').exists()).toBe(false)
-      await button.trigger('click', { detail: 0 })
+      await button.trigger('click')
       expect(wrapper.get('.love').text()).toContain('+1')
     } finally {
       wrapper.unmount()

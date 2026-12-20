@@ -2332,3 +2332,39 @@ func TestOpenAIImagesPreSendFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenAIImagesReplayGuard(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		stream bool
+		frames string
+	}{
+		{"image then error", true, `data: {"type":"response.output_item.done","item":{"id":"ig_1","type":"image_generation_call","result":"ZmluYWw=","output_format":"png"}}` + "\n\n" + `data: {"type":"error","error":{"type":"server_error","message":"temporarily unavailable"}}`},
+		{"billed incomplete", false, `data: {"type":"response.incomplete","response":{"tool_usage":{"image_gen":{"output_tokens":40}},"incomplete_details":{"reason":"max_output_tokens"}}}`},
+		{"empty body", false, ""},
+		{"text before disconnect", false, `data: {"type":"response.output_text.delta","delta":"Working"}`},
+		{"no usage evidence", false, `data: {"type":"response.completed","response":{"output":[]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(fmt.Sprintf(`{"model":"gpt-image-1","prompt":"draw","stream":%t}`, tc.stream))
+			c, _ := newOpenAIImagesTestContext(t, body)
+			svc := newOpenAIImagesTestService(&httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(tc.frames + "\n\n")),
+			}})
+			parsed, err := svc.ParseOpenAIImagesRequest(c, body)
+			require.NoError(t, err)
+			account := &Account{ID: 42, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"access_token": "test"}}
+			_, err = svc.ForwardImages(context.Background(), c, account, body, parsed, "")
+			require.Error(t, err)
+			var failover *UpstreamFailoverError
+			require.False(t, errors.As(err, &failover))
+			if tc.stream {
+				require.True(t, c.Writer.Written())
+			}
+		})
+	}
+	require.True(t, openAIImagesTerminalHTTPError(429, []byte(`{"error":{"message":"Insufficient credit balance"}}`)))
+	require.True(t, openAIImagesTerminalHTTPError(403, []byte(`{"error":{"message":"Invalid parameter: size"}}`)))
+}

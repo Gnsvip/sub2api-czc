@@ -822,6 +822,7 @@ func (s *OpenAIGatewayService) doOpenAIImagesUpstream(ctx context.Context, c *gi
 	mark := func() { connected.Store(true) }
 	trace := &httptrace.ClientTrace{
 		GotConn:              func(httptrace.GotConnInfo) { mark() },
+		WroteHeaderField:     func(string, []string) { mark() },
 		WroteHeaders:         mark,
 		WroteRequest:         func(httptrace.WroteRequestInfo) { mark() },
 		GotFirstResponseByte: mark,
@@ -854,9 +855,16 @@ func (s *OpenAIGatewayService) doOpenAIImagesUpstream(ctx context.Context, c *gi
 	if !account.IsPoolMode() {
 		s.tempUnscheduleOpenAITransportError(ctx, account, safeErr, openAITransportReachabilityCooldown)
 	}
-	return nil, &UpstreamFailoverError{
-		StatusCode: http.StatusBadGateway, ResponseBody: openAITransportFailoverBody,
-		Scope: GatewayFailureScopeAccount, Reason: reason, NextAccountAction: NextAccountRetry,
+	return nil, newOpenAIImagesDialFailover(reason)
+}
+
+func newOpenAIImagesDialFailover(reason GatewayFailureReason) *UpstreamFailoverError {
+	return &UpstreamFailoverError{
+		StatusCode:        http.StatusBadGateway,
+		ResponseBody:      openAITransportFailoverBody,
+		Scope:             GatewayFailureScopeAccount,
+		Reason:            reason,
+		NextAccountAction: NextAccountRetry,
 	}
 }
 

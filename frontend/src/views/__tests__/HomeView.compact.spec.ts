@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, RouterLinkStub } from '@vue/test-utils'
 
 import HomeView from '../HomeView.vue'
+import CharacterStage from '@/components/home/CharacterStage.vue'
+import { CharacterCombo, CharacterMotion, fullTurn } from '@/components/home/characterMotion'
+import { dialogue, scripts } from '@/components/home/characterLines'
 
 const { appStore, authStore } = vi.hoisted(() => ({
   appStore: {
@@ -33,7 +36,7 @@ vi.mock('vue-i18n', async (importOriginal) => {
   const actual = await importOriginal<typeof import('vue-i18n')>()
   return {
     ...actual,
-    useI18n: () => ({ t: (key: string) => key }),
+    useI18n: () => ({ t: (key: string) => key, locale: 'zh' }),
   }
 })
 
@@ -65,6 +68,90 @@ function modelPlazaDestination(wrapper: ReturnType<typeof mountHome>) {
     .find((link) => link.props('to') === '/model-plaza')
     ?.props('to')
 }
+
+describe('Home character interactions', () => {
+  it('keeps slow hearts separate from spin boosts and resets at 1.5 seconds', () => {
+    const combo = new CharacterCombo()
+    expect(combo.tap(0)).toMatchObject({ count: 1, fast: false, speak: true })
+    expect(combo.tap(1499)).toMatchObject({ count: 2, fast: false })
+    expect(combo.tap(2999)).toMatchObject({ count: 1, fast: false })
+    expect(combo.tap(3449)).toMatchObject({ count: 2, fast: true })
+    expect(combo.tap(3500)).toMatchObject({ count: 3, triple: true, speak: true })
+    combo.tap(3600)
+    combo.tap(3700)
+    expect(combo.tap(3800)).toMatchObject({ count: 6, dizzy: true, speak: true })
+    combo.reset()
+    expect(combo.tap(3801)).toMatchObject({ count: 1, fast: false })
+  })
+
+  it('caps rapid boosts, allows either drag direction and settles facing front', () => {
+    const spin = new CharacterMotion()
+    spin.boost()
+    const initial = spin.speed
+    spin.advance(0.1)
+    spin.boost()
+    expect(spin.speed).toBeGreaterThan(initial)
+    for (let i = 0; i < 100; i++) spin.boost()
+    expect(spin.speed).toBeCloseTo(fullTurn * 2.5)
+    for (let i = 0; i < 180; i++) spin.advance(1 / 30)
+    expect(spin.mode).toBe('idle')
+    spin.hold(0)
+    for (let i = 0; i < 60; i++) spin.advance(1 / 30)
+    expect(spin.angle).toBeCloseTo(fullTurn * 0.3)
+    spin.drag(0.5, 2100)
+    expect(spin.speed).toBeGreaterThan(0)
+    spin.drag(-0.8, 2150)
+    expect(spin.speed).toBeLessThan(0)
+    spin.release(2160)
+    expect(spin.advance(1 / 30)).toBeLessThan(fullTurn * 0.3 - 0.3)
+    for (let i = 0; i < 180; i++) spin.advance(1 / 30)
+    expect(spin).toMatchObject({ mode: 'idle', angle: 0, speed: 0 })
+  })
+
+  it('pairs localized lines and shuffles without immediate repeats', () => {
+    for (const script of Object.values(scripts)) {
+      const lines = [script.hello, ...script.taps, ...script.triples, script.dizzy, script.twenty, script.hundred]
+      for (const lang of [0, 1]) {
+        expect(new Set(lines.map(line => line[lang].trim()).filter(Boolean)).size).toBe(21)
+      }
+      const deck = dialogue(script)
+      for (const draw of [deck.tap, deck.triple]) {
+        let previous = draw()
+        for (let i = 0; i < 36; i++) {
+          const next = draw()
+          expect(next).not.toBe(previous)
+          previous = next
+        }
+      }
+    }
+  })
+
+  it('shows keyboard feedback and milestones, then clears the streak', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    const wrapper = mount(CharacterStage)
+    try {
+      const button = wrapper.get('.figure')
+      for (let i = 1; i <= 100; i++) {
+        await button.trigger('click')
+        if (i === 20) {
+          expect(wrapper.get('.speech').text()).toBe(scripts.deepseek.twenty[0])
+          expect(wrapper.find('.love .extra').exists()).toBe(true)
+        }
+        if (i === 50) expect(wrapper.get('.love').classes()).toContain('gold')
+      }
+      expect(wrapper.get('.love').text()).toContain('+100')
+      expect(wrapper.findAll('.love i')).toHaveLength(12)
+      expect(wrapper.get('.speech').text()).toBe(scripts.deepseek.hundred[0])
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(wrapper.find('.love').exists()).toBe(false)
+      await button.trigger('click')
+      expect(wrapper.get('.love').text()).toContain('+1')
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+})
 
 describe('HomeView compact mode', () => {
   beforeEach(() => {

@@ -225,7 +225,9 @@ test('landing page uses the local guide, loads one scene at a time and respects 
   await expect(page.locator('.landing h1')).toContainText('全球顶级大模型')
   await expect(page.locator('.landing .buttons a[href="/guide"]')).toBeVisible()
   await expect(page.locator('a[href*="model-plaza"]')).toHaveCount(0)
-  info.setTimeout(70000)
+  // CI uses software WebGL. Leave time for the full sequence of screenshots and
+  // trace collection, while keeping the per-model readiness deadlines below.
+  info.setTimeout(160000)
   await expect(page.locator('.features article')).toHaveCount(4)
   await expect(page.locator('.features')).toContainText('多账号自动切换')
   const lamp = page.locator('.copy .eyebrow')

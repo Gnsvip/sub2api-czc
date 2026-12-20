@@ -21,6 +21,8 @@ export default {
       connectText: 'Connect your terminal tools or use an SDK in your application.',
       switch: 'Models by group',
       switchText: 'Create separate keys for each project and choose a group for each key.',
+      failover: 'Automatic failover',
+      failoverText: 'If a connection fails, eligible requests move to another available account in the group.',
       usage: 'Usage history',
       usageText: 'Review requests, usage and cost by model and date.',
       guide: 'Read the setup guide',

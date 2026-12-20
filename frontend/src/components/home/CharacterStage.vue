@@ -5,13 +5,17 @@
       <div class="foot-shadow"></div>
       <button type="button" class="figure" :aria-label="t('home.stage.turn', { name: current.name })"
         :disabled="!ready" @click="player?.turn()" @pointermove="look" @pointerleave="player?.look(0, 0)">
-        <img v-if="!ready" :src="current.poster" :alt="current.name" draggable="false" fetchpriority="high" />
-        <canvas ref="canvas" :class="{ ready }" aria-hidden="true" @webglcontextlost="lost"></canvas>
+        <Transition name="pose">
+          <img v-if="!ready" :key="current.id" :class="current.id" :src="current.poster"
+            :alt="current.name" draggable="false" fetchpriority="high" />
+        </Transition>
+        <canvas ref="canvas" :class="{ ready }" aria-hidden="true"
+          @webglcontextlost.prevent="lost" @webglcontextrestored="preference"></canvas>
       </button>
     </div>
     <div class="choices" role="group" :aria-label="t('home.stage.choose')">
-      <button v-for="item in cast" :key="item.id" type="button" :aria-pressed="item.id === current.id"
-        @click="current = item">{{ item.name }}</button>
+      <button v-for="item in cast" :key="item.id" type="button" :aria-pressed="item.id === selected.id"
+        @click="select(item)">{{ item.name }}</button>
     </div>
   </div>
 </template>
@@ -19,7 +23,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { playCharacter } from './characterScene'
+import type { CharacterSurface, playCharacter } from './characterScene'
 
 const { t } = useI18n()
 const cast = [
@@ -31,6 +35,26 @@ const cast = [
   model: new URL(`../../assets/characters/${item.id}.glb`, import.meta.url).href
 }))
 const current = shallowRef(cast[0])
+const selected = shallowRef(current.value)
+const surface: CharacterSurface = {}
+let selection = 0
+
+async function select(item: typeof cast[number]) {
+  selected.value = item
+  const request = ++selection
+  if (current.value === item) return
+  // Keep the current frame on screen until its replacement is decoded.
+  const image = new Image()
+  image.src = item.poster
+  try {
+    await image.decode()
+  } catch {
+    if (selection === request) selected.value = current.value
+    return
+  }
+  if (selection === request) current.value = item
+}
+
 const canvas = ref<HTMLCanvasElement>()
 const stage = ref<HTMLElement>()
 const ready = ref(false)
@@ -54,7 +78,11 @@ function preference() {
   const connection = (navigator as Navigator & { connection?: {saveData?: boolean; effectiveType?: string} }).connection
   allowed.value = !motion?.matches && !connection?.saveData && !connection?.effectiveType?.includes('2g')
 }
-function lost() { allowed.value = false }
+function lost() {
+  allowed.value = false
+  surface.renderer?.dispose()
+  surface.renderer = undefined
+}
 
 watch([current, allowed], ([item, enabled], _, onCleanup) => {
   ready.value = false
@@ -68,7 +96,7 @@ watch([current, allowed], ([item, enabled], _, onCleanup) => {
       try {
         const { playCharacter } = await import('./characterScene')
         if (control.signal.aborted || !canvas.value) return
-        const next = await playCharacter(canvas.value, item.model, control.signal)
+        const next = await playCharacter(canvas.value, item.model, control.signal, surface)
         if (control.signal.aborted || !next) return
         player = next
         next.setVisible(visible.value)
@@ -96,6 +124,8 @@ onMounted(() => {
   document.addEventListener('visibilitychange', updateVisibility)
 })
 onUnmounted(() => {
+  selection++
+  surface.renderer?.dispose()
   observer?.disconnect()
   motion?.removeEventListener('change', preference)
   document.removeEventListener('visibilitychange', updateVisibility)
@@ -116,10 +146,19 @@ onUnmounted(() => {
 .foot-shadow {position:absolute;pointer-events:none;bottom:8%;height:4%;left:31%;width:38%;background:radial-gradient(ellipse,#08252999,transparent 70%);}
 .figure,.figure img,.figure canvas {position:absolute;display:block;inset:0;width:100%;height:100%;}
 .figure:disabled {cursor:default;}
-.figure img {height:82%;top:auto;bottom:10%;object-fit:contain;filter:drop-shadow(0 5px 5px var(--shadow));}
-[data-character="deepseek"] img {height:74%;left:2%;}
-.figure canvas {opacity:0;}
+/* Match the 3D camera's 90% floor line. WebP height includes transparent padding
+   on both ends, so scale the visible silhouette and compensate the bottom inset. */
+.figure img {width:auto;max-width:none;height:var(--size);top:auto;bottom:calc(10% - var(--size) * var(--pad));left:50%;transform:translateX(-50%);pointer-events:none;}
+.figure img.deepseek {--size:83.05%;--pad:.054;}
+.figure img.claude {--size:89.32%;--pad:.043;}
+.figure img.gemini {--size:90.61%;--pad:.055;}
+.figure img.gpt {--size:87.98%;--pad:.034;}
+.figure canvas {opacity:0;transition:opacity .26s ease-in-out;}
 .figure canvas.ready {opacity:1;}
+.pose-enter-active,.pose-leave-active {transition:opacity .26s ease-in-out;}
+.pose-enter-from,.pose-leave-to {opacity:0;}
+.foot-shadow {border-radius:50%;filter:blur(1px);}
+@media(prefers-reduced-motion:reduce){.figure canvas,.pose-enter-active,.pose-leave-active {transition:none;}}
 .choices {position:relative;display:grid;grid-template-columns:1.12fr 1.1fr 1fr 1fr;max-width:400px;margin:10px auto 0;}
 .choices button {min-height:44px;position:relative;color:var(--quiet);font:500 clamp(11px,1.25vw,14px)/1.3 system-ui,sans-serif;}
 .choices button:hover,.choices button[aria-pressed=true] {color:var(--accent);font-weight:650;}

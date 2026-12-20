@@ -12,7 +12,18 @@ document.querySelectorAll('[data-gallery]').forEach(host=>{const ids=host.datase
 document.getElementById('support-qr').loading='lazy';
 document.getElementById('support-qr').src=IMAGES['1'].src;
 const pages=[...document.querySelectorAll('.page')],navs=[...document.querySelectorAll('.nav-link')];let active=pages[0];
-function updateToc(page){const toc=document.getElementById('toc');toc.replaceChildren();page.querySelectorAll('h2[id],h3[id]').forEach(h=>{if(h.closest('[hidden]'))return;const a=document.createElement('a');a.href='#'+h.id;a.textContent=h.textContent;toc.append(a)})}
+function updateToc(page) {
+  const toc = document.getElementById('toc')
+  toc.replaceChildren()
+  page.querySelectorAll('h2[id],h3[id]').forEach(heading => {
+    if (heading.closest('[hidden],details:not([open])')) return
+    const link = document.createElement('a')
+    link.href = '#' + heading.id
+    link.textContent = heading.textContent
+    toc.append(link)
+  })
+}
+document.getElementById('codex-manual').addEventListener('toggle', () => updateToc(active))
 function closeMenu(){document.querySelector('.sidebar').classList.remove('open');document.querySelector('.scrim').classList.remove('show');document.querySelector('.menu').setAttribute('aria-expanded','false')}
 const legacyAnchors={'quick-start':'start','account':'start','recharge':'start','api-key':'start','first-request':'api-responses','domains':'overview','speed-script':'faq','goal-workflow':'codex','svip':'usage','error-codes':'faq','security':'faq','version':'overview'};
 function hashId(){try{const id=decodeURIComponent(location.hash.slice(1))||'overview';return legacyAnchors[id]||id}catch{return 'overview'}}

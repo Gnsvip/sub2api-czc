@@ -85,6 +85,31 @@ func applyIntelligentPayloadPrompt(ctx context.Context, payload map[string]any) 
 			payload["max_tokens"] = 8192
 		}
 	}
+	if run.testType == monitorIdleTest {
+		delete(payload, "cache_control")
+		delete(payload, "prompt_cache_key")
+		if system, ok := payload["system"].([]map[string]any); ok {
+			for _, block := range system {
+				delete(block, "cache_control")
+			}
+		}
+		if _, messages := payload["messages"]; messages {
+			if _, bounded := payload["max_tokens"]; bounded {
+				payload["max_tokens"] = 32
+			} else {
+				payload["max_completion_tokens"] = 128
+			}
+		}
+		if _, responses := payload["input"]; responses {
+			// Codex OAuth does not support max_output_tokens.
+			if _, oauth := payload["store"]; !oauth {
+				payload["max_output_tokens"] = 128
+				delete(payload, "instructions")
+			}
+			payload["store"] = false
+		}
+		return
+	}
 	applyIntelligentTestReasoning(payload, run.testType)
 }
 
@@ -141,6 +166,10 @@ func (s *AccountTestService) RunIntelligentTest(ctx context.Context, r *Intellig
 		r.Status = "account_error"
 		return errors.New("account unavailable")
 	}
+	return s.runIntelligentTestForAccount(ctx, r, account)
+}
+
+func (s *AccountTestService) runIntelligentTestForAccount(ctx context.Context, r *IntelligentTestRecord, account *Account) error {
 	r.AntiDegradation = false // Legacy history column; new runs have no protection policy.
 	if r.ConfigSnapshot == nil {
 		return errors.New("missing configuration")
@@ -170,6 +199,10 @@ func (s *AccountTestService) RunIntelligentTest(ctx context.Context, r *Intellig
 	clone.openaiGatewayService = s.openaiGatewayService
 	clone.agentIdentityWS = s.agentIdentityWS
 	clone.grokWSDialer = s.grokWSDialer
+	if r.TestType == monitorIdleTest {
+		clone.geminiTokenProvider = s.geminiTokenProvider
+		clone.antigravityGatewayService = s.antigravityGatewayService
+	}
 	prepared, err := readRepo.GetByID(ctx, r.AccountID)
 	if err != nil {
 		r.Status = "account_error"

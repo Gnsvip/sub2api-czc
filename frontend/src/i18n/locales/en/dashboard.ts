@@ -658,6 +658,11 @@ export default {
 
   // Model Plaza (public group/model pricing showcase)
   modelPlaza: {
+    zhipu: 'Zhipu',
+    images: 'Images',
+    videos: 'Video',
+    contextLength: 'Context length',
+    contextHint: '{family} model prices vary by context length',
     rules: 'Pricing rules',
     conversion: '$1 of credit = ¥{group} for display. $1 of reference price = ¥{official}.',
     formula: 'Group price = base price × effective rate',

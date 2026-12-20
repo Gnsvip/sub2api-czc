@@ -103,6 +103,11 @@
 
         <!-- Personal Section for Admin (hidden in simple mode) -->
         <div v-if="!authStore.isSimpleMode" class="sidebar-section">
+          <SidebarUsageSummary
+            v-if="showUsageSummary"
+            :can-recharge="canRecharge"
+            @navigate="handleMenuItemClick"
+          />
           <div class="sidebar-section-title" :class="{ 'sidebar-section-title-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">
             <span class="sidebar-section-title-text" :class="{ 'sidebar-section-title-text-collapsed': sidebarCollapsed }">
               {{ t('nav.myAccount') }}
@@ -129,6 +134,11 @@
       <!-- Regular User View -->
       <template v-else-if="!appStore.backendModeEnabled">
         <div class="sidebar-section">
+          <SidebarUsageSummary
+            v-if="showUsageSummary"
+            :can-recharge="canRecharge"
+            @navigate="handleMenuItemClick"
+          />
           <router-link
             v-for="item in userNavItems"
             :key="item.path"
@@ -191,6 +201,8 @@
 import { redeemShop } from '@/utils/redeemShops'
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useMediaQuery } from '@vueuse/core'
+import SidebarUsageSummary from './SidebarUsageSummary.vue'
 import { usePelicanStore } from '@/stores/pelican'
 import { useI18n } from 'vue-i18n'
 import { useAdminSettingsStore, useAppStore, useAuthStore, useOnboardingStore } from '@/stores'
@@ -676,6 +688,11 @@ const ChevronDownIcon = {
 // yet. Admin-only flags (not in public settings) stay inline below.
 const flagChannelMonitor = makeSidebarFlag(FeatureFlags.channelMonitor)
 const flagPayment = makeSidebarFlag(FeatureFlags.payment)
+const desktopSidebar = useMediaQuery('(min-width: 1024px)')
+const showUsageSummary = computed(() =>
+  !!authStore.user && !authStore.isSimpleMode && !sidebarCollapsed.value && (desktopSidebar.value || mobileOpen.value)
+)
+const canRecharge = computed(() => flagPayment() && appStore.cachedPublicSettings?.payment_balance_disabled !== true)
 const flagModelPricing = makeSidebarFlag(FeatureFlags.modelPlaza)
 const flagAvailableChannels = makeSidebarFlag(FeatureFlags.availableChannels)
 const flagSubscription = makeSidebarFlag(FeatureFlags.subscription)

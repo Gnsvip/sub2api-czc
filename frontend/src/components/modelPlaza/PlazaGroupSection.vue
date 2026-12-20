@@ -40,6 +40,7 @@
       <PlazaModelPricingTable
         v-if="group.models.length > 0"
         :models="group.models"
+        :family="family"
         :official-only="officialOnly"
         :yuan-prices="yuanPrices"
         :platform="group.platform"
@@ -70,6 +71,7 @@ import { useAppStore } from '@/stores/app'
 
 const props = defineProps<{
   group: ModelPlazaGroup
+  family?: string
   officialOnly?: boolean
   yuanPrices?: boolean
 }>()

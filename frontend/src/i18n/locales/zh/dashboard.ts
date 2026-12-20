@@ -663,6 +663,11 @@ export default {
 
   // Model Plaza (public group/model pricing showcase)
   modelPlaza: {
+    zhipu: '智谱',
+    images: '生图',
+    videos: '视频',
+    contextLength: '上下文长度',
+    contextHint: '{family} 系列模型根据上下文长度采用不同价格',
     rules: '计价规则',
     conversion: '站内 $1 额度按 ¥{group} 展示，官方 $1 按 ¥{official} 折算',
     formula: '文本分组价格 = 基础单价 × 生效倍率',

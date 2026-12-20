@@ -99,6 +99,12 @@ export interface MonitorCoverage {
 }
 
 export interface MonitorConfig {
+  idle_probes?: {
+    enabled: boolean
+    interval_minutes: number
+    failure_threshold: number
+    targets: Array<{ group_id: number; model: string; allow_media?: boolean }>
+  }
   version: number
   enabled: boolean
   refresh_interval_seconds: 60 | 300
@@ -152,13 +158,22 @@ export interface MonitorSnapshot {
   trend: Array<{ bucket_start: string; metrics: MonitorMetric; health: MonitorHealth }>
 }
 
+export interface MonitorAvailability {
+  source: 'traffic' | 'sparse' | 'ignored' | 'probe'
+  state: HealthState
+  checked_at?: string
+  duration_ms?: number
+}
+
 export interface MonitorMatrixBucket {
+  availability?: MonitorAvailability
   bucket_start: string
   metrics: MonitorMetric
   health: MonitorHealth
 }
 
 export interface MonitorMatrixRow {
+  availability?: MonitorAvailability
   platform: string
   group_id?: number
   group_name?: string
@@ -174,6 +189,7 @@ export interface MonitorMatrixRow {
 }
 
 export interface MonitorMatrixResponse {
+  probe_interval_minutes?: number
   coverage: MonitorCoverage
   group_by: MonitorMatrixGroupBy
   items: MonitorMatrixRow[]

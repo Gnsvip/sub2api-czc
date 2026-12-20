@@ -5,6 +5,7 @@ import Toast from '@/components/common/Toast.vue'
 import NavigationProgress from '@/components/common/NavigationProgress.vue'
 import AdminComplianceDialog from '@/components/admin/AdminComplianceDialog.vue'
 import { resolveRouteDocumentTitle } from '@/router/title'
+import { getLocale } from '@/i18n'
 import AnnouncementPopup from '@/components/common/AnnouncementPopup.vue'
 import { useAppStore, useAuthStore, useSubscriptionStore, useAnnouncementStore, useAdminComplianceStore, useAdminSettingsStore } from '@/stores'
 import { getSetupStatus } from '@/api/setup'
@@ -44,6 +45,7 @@ watch(
 
 watch(
   [
+    getLocale,
     () => route.fullPath,
     () => route.meta.title,
     () => route.meta.titleKey,
@@ -72,6 +74,15 @@ function onAdminComplianceRequired(event: Event) {
 
 // 订阅功能开关（opt-out）。关闭后不再预加载/轮询订阅接口；开关在登录后才到达时补启动，反向则清空。
 const subscriptionFeatureEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.subscription))
+
+// The API localizes group names via Accept-Language. Refresh that cache in place.
+watch(getLocale, () => {
+  if (authStore.isAuthenticated && subscriptionFeatureEnabled.value) {
+    subscriptionStore.fetchActiveSubscriptions(true).catch((error) => {
+      console.error('Failed to refresh localized subscriptions:', error)
+    })
+  }
+})
 
 function startSubscriptionSync() {
   subscriptionStore.fetchActiveSubscriptions().catch((error) => {

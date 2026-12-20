@@ -12,6 +12,68 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestChannelMonitorV2IdleProbeIsolation(t *testing.T) {
+	ctx := context.Background()
+	r := &channelMonitorV2Repository{db: integrationDB}
+	cfg, err := r.GetConfig(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.IdleProbes)
+	group := mustCreateGroup(t, integrationEntClient, &service.Group{Name: "idle-probe-isolation", Platform: service.PlatformOpenAI, RateMultiplier: 1})
+	t.Cleanup(func() {
+		_, _ = integrationDB.ExecContext(ctx, "DELETE FROM channel_monitor_v2_idle_probes WHERE group_id=$1", group.ID)
+		_, _ = integrationDB.ExecContext(ctx, "DELETE FROM ops_error_logs WHERE group_id=$1", group.ID)
+		_ = integrationEntClient.Group.DeleteOneID(group.ID).Exec(ctx)
+	})
+	target := service.ChannelMonitorV2ProbeTarget{GroupID: group.ID, Model: "gpt-5.4"}
+	cfg.GroupIDs = []int64{group.ID}
+	cfg.IdleProbes.Targets = []service.ChannelMonitorV2ProbeTarget{target}
+	period := 5 * time.Minute
+	var now time.Time
+	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT now()").Scan(&now))
+	slot := now.UTC().Truncate(period)
+	claim := func() string {
+		platform, err := r.ClaimIdleProbe(ctx, target, cfg.Version, []string{group.Platform}, slot, period)
+		require.NoError(t, err)
+		return platform
+	}
+	// The raw error is newer than all rollups. It must still suppress a paid call.
+	logID, err := NewOpsRepository(integrationDB).InsertErrorLog(ctx, &service.OpsInsertErrorLogInput{
+		GroupID: &group.ID, RequestID: "idle-probe-skip", ErrorPhase: "upstream", ErrorType: "upstream_error",
+		StatusCode: 503, Severity: "error", ErrorMessage: "busy", CreatedAt: now,
+	})
+	require.NoError(t, err)
+	require.Empty(t, claim())
+	_, err = integrationDB.ExecContext(ctx, "DELETE FROM ops_error_logs WHERE id=$1", logID)
+	require.NoError(t, err)
+	require.Equal(t, group.Platform, claim())
+	require.Empty(t, claim())
+	previous := slot.Add(-period)
+	_, err = integrationDB.ExecContext(ctx, `INSERT INTO channel_monitor_v2_idle_probes
+		(group_id,bucket_start,checked_at,platform,model) VALUES ($1,$2,$2,$3,$4)`, group.ID, previous, group.Platform, target.Model)
+	require.NoError(t, err)
+	for _, at := range []time.Time{previous, slot} {
+		require.NoError(t, r.FinishIdleProbe(ctx, group.ID, at, period, time.Second, false, 2, 8000))
+	}
+	filter := service.ChannelMonitorV2Filter{Start: slot.Add(-time.Hour), End: slot.Add(30 * time.Minute), Bucket: 30 * time.Minute,
+		RestrictGroups: true, AllowedGroupIDs: []int64{group.ID}}
+	matrix, err := r.GetMatrix(ctx, filter, *cfg, service.ChannelMonitorV2GroupByPlatformGroup, false)
+	require.NoError(t, err)
+	require.Len(t, matrix.Items, 1)
+	row := matrix.Items[0]
+	require.NotEmpty(t, row.Buckets)
+	require.NotNil(t, row.Availability)
+	require.Equal(t, "probe", row.Availability.Source)
+	require.Equal(t, "critical", row.Availability.State)
+	require.Nil(t, row.Health.Score)
+	require.Zero(t, row.Metrics.RequestCount)
+	require.Zero(t, row.Metrics.CacheRateDenominator)
+	require.Zero(t, row.Metrics.TTFT.SampleCount)
+	filter.AllowedGroupIDs = nil
+	matrix, err = r.GetMatrix(ctx, filter, *cfg, service.ChannelMonitorV2GroupByPlatformGroup, false)
+	require.NoError(t, err)
+	require.Empty(t, matrix.Items)
+}
+
 // 配额模式 repo 层集成测试：
 //   - Create/GetByID/Update 的 check_mode/account_id 往返
 //   - InsertHistoryBatch → ListHistory / ListLatestForMonitorIDs 的 quota JSONB 回读

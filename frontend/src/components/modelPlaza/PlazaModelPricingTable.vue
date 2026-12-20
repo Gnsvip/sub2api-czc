@@ -1,4 +1,18 @@
 <template>
+  <div v-if="yuanPrices && contextOptions.length" class="mb-3 flex flex-wrap items-center justify-between gap-3 text-sm text-gray-500 dark:text-dark-300">
+    <span>{{ t('modelPlaza.contextHint', { family: familyLabel(family || platform || '', t) }) }}</span>
+    <div class="flex flex-wrap items-center gap-2">
+      {{ t('modelPlaza.contextLength') }}
+      <div role="group" :aria-label="t('modelPlaza.contextLength')" class="flex flex-wrap gap-1 rounded-md bg-gray-100 p-1 dark:bg-dark-900">
+        <button v-for="option in contextOptions" :key="option.start" type="button"
+          class="context-option rounded px-3 py-1.5 text-xs transition-colors"
+          :class="contextStart === option.start ? 'bg-white font-semibold text-primary-700 shadow-sm dark:bg-dark-700 dark:text-primary-300' : 'hover:text-primary-600'"
+          :aria-pressed="contextStart === option.start" @click="selectedContext = option.start">
+          {{ option.label }}
+        </button>
+      </div>
+    </div>
+  </div>
   <div class="plaza-pricing-table overflow-x-auto" :style="accentStyle">
     <table class="w-full table-auto border-collapse text-sm tabular-nums" :class="yuanPrices ? 'yuan-table' : officialOnly ? 'min-w-[560px]' : 'min-w-[920px]'">
       <thead v-if="yuanPrices">
@@ -6,7 +20,7 @@
           <th>{{ t('modelPlaza.modelId') }}</th>
           <th>{{ t('modelPlaza.inputPrice') }}</th>
           <th>{{ t('modelPlaza.outputPrice') }}</th>
-          <th>{{ t('modelPlaza.cacheCreate') }}</th>
+          <th v-if="showCacheWrite">{{ t('modelPlaza.cacheCreate') }}</th>
           <th>{{ t('modelPlaza.cacheRead') }}</th>
           <th v-if="!officialOnly">{{ t('modelPlaza.saved') }}</th>
         </tr>
@@ -136,6 +150,7 @@
 
           <PlazaYuanCells v-if="yuanPrices"
             :model="m" :official-only="officialOnly" :peak="!!peakWindow"
+            :context-start="contextStart" :show-cache-write="showCacheWrite"
             :rate="billingMode(m) === BILLING_MODE_TOKEN
               ? modelRate(m) * (period?.multiplier ?? 1)
               : requestRate(m) * (period?.multiplier ?? 1)"
@@ -356,10 +371,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import PlazaYuanCells from './PlazaYuanCells.vue'
+import { familyLabel } from './plazaFamilies'
 import { useClipboard } from '@/composables/useClipboard'
 import { formatScaled, resolveIntervalPrices } from '@/utils/pricing'
 import { platformAccentColor, platformBadgeLightClass, platformLabel } from '@/utils/platformColors'
@@ -385,6 +401,7 @@ function reasoningEffortMultipliers(model: PlazaModel): [string, number][] {
 
 const props = defineProps<{
   models: PlazaModel[]
+  family?: string
   officialOnly?: boolean
   yuanPrices?: boolean
   /** 分组平台;实付分区底色随平台着色,未知平台回退品牌青。 */
@@ -410,6 +427,39 @@ const props = defineProps<{
 
 const { t } = useI18n()
 const { copyToClipboard } = useClipboard()
+
+// ChatGPT's compact price list shows cache reads. Full write rates are still
+// available in the detailed table, including separate 5m/1h/12h prices.
+const showCacheWrite = computed(() => (props.family || props.platform) !== 'openai')
+const selectedContext = ref<number>()
+
+// One selector for the whole group. Take the union of all breakpoints so a
+// model with a different threshold still uses its own applicable price.
+const contextOptions = computed(() => {
+  if (!props.yuanPrices) return []
+  const tiers = props.models.flatMap(m => {
+    if (billingMode(m) !== BILLING_MODE_TOKEN) return []
+    return (props.officialOnly ? m.official_pricing : m.pricing)?.intervals ?? []
+  })
+  const limits = new Set<number>()
+  for (const { min_tokens: min, max_tokens: max } of tiers) {
+    if (min > 0) limits.add(min)
+    if (max != null && max > 0) limits.add(max)
+  }
+  if (!limits.size) return []
+  const bounds = [0, ...[...limits].sort((a, b) => a - b)]
+  return bounds.map((start, i) => {
+    const end = bounds[i + 1]
+    const label = end == null ? '>' + formatTokenCount(start)
+      : start === 0 ? '≤' + formatTokenCount(end)
+        : formatTokenCount(start) + '–' + formatTokenCount(end)
+    return { start, label }
+  }).filter(({ start }) => tiers.some(iv => iv.min_tokens <= start && (iv.max_tokens == null || iv.max_tokens > start)))
+})
+
+const contextStart = computed(() =>
+  contextOptions.value.find(o => o.start === selectedContext.value)?.start ?? contextOptions.value[0]?.start
+)
 
 /** 实付分区只从平台拿一个主色,浅底/标题/下划线全部由 scoped CSS 用 color-mix 派生。 */
 const accentStyle = computed(() => ({ '--plaza-accent': platformAccentColor(props.platform ?? '') }))

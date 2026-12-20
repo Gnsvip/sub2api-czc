@@ -169,6 +169,8 @@ export default {
     announcements: 'Announcements',
     apiKeys: 'API Keys',
     usage: 'Usage',
+    usageShort: 'Usage',
+    todayUsed: 'Used today',
     redeem: 'Redeem',
     affiliate: 'Affiliate Rebates',
     affiliateManagement: 'Affiliate Rebates',
@@ -506,7 +508,7 @@ export default {
   },
 
   pelicanTest: {
-    subtitle: 'Every 30 minutes, Beijing time · First run 08:00, final run 24:00 · Last 24 hours',
+    subtitle: 'To keep the model performing at its best, we run an intelligence test every minute.\nWe also run the Pelican test every 30 minutes from 08:00 to midnight Beijing time and keep the results for 24 hours.',
     passed: 'Passed',
     anomalous: 'Anomalous',
     unscored: 'Unscored',

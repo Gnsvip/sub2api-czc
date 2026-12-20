@@ -228,7 +228,9 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
-import { keysAPI, usageAPI, userGroupsAPI } from '@/api'
+import { keysAPI, usageAPI } from '@/api'
+import { getLocale } from '@/i18n'
+import { useLocalizedGroups } from '@/composables/useLocalizedGroups'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
@@ -254,7 +256,6 @@ import {
 import type {
   ApiKey,
   EndpointStat,
-  Group,
   GroupStat,
   ModelStat,
   TrendDataPoint,
@@ -433,7 +434,7 @@ const billingModeOptions = computed<SelectOption[]>(() => [
 ])
 
 const apiKeys = ref<ApiKey[]>([])
-const groups = ref<Group[]>([])
+const groups = useLocalizedGroups()
 const modelOptionValues = ref<string[]>([])
 
 const apiKeyOptions = computed<SelectOption[]>(() => [
@@ -467,11 +468,11 @@ const buildUsageListParams = (page: number, pageSize: number): UsageQueryParams 
   sort_order: sortState.sort_order,
 })
 
-const loadLogs = async () => {
+const loadLogs = async (background = false) => {
   abortController?.abort()
   const controller = new AbortController()
   abortController = controller
-  loading.value = true
+  if (!background) loading.value = true
   try {
     const res = await usageAPI.query(buildUsageListParams(pagination.page, pagination.page_size), {
       signal: controller.signal,
@@ -885,12 +886,7 @@ const loadApiKeys = async () => {
 
 const loadFilterOptions = async () => {
   try {
-    const [keys, availableGroups] = await Promise.all([
-      loadApiKeys(),
-      userGroupsAPI.getAvailable(),
-    ])
-    apiKeys.value = keys
-    groups.value = availableGroups
+    apiKeys.value = await loadApiKeys()
   } catch (error) {
     console.error('Failed to load usage filter options:', error)
   }
@@ -959,6 +955,8 @@ const switchToErrors = () => {
   activeTab.value = 'errors'
   if (errorRows.value.length === 0) void loadErrors()
 }
+
+watch(getLocale, () => { void loadLogs(true) })
 
 onMounted(() => {
   loadSavedColumns()

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import PlazaGroupSection from '../PlazaGroupSection.vue'
 import PlazaModelPricingTable from '../PlazaModelPricingTable.vue'
+import { groupByFamily } from '../plazaFamilies'
 import type { ModelPlazaGroup, PlazaModel } from '@/api/modelPlaza'
 
 vi.mock('vue-i18n', async () => {
@@ -90,6 +91,21 @@ function mountSection(g: ModelPlazaGroup) {
 }
 
 const NOTE = 'modelPlaza.detail.longContextDisabledNote'
+
+it('separates model families sharing an OpenAI route without changing the source catalog', () => {
+  const shared = group({ models: [
+    ladderModel(2),
+    { ...ladderModel(2), name: 'google/gemini-3-pro' },
+    { ...ladderModel(2), name: 'gpt-image-2' }
+  ] })
+  const gemini = group({ id: 2, name: 'Gemini 全系列', models: [{ ...ladderModel(2), name: 'preview' }] })
+  const catalog = new Map(groupByFamily([shared, gemini]))
+  expect(catalog.get('openai')?.map(g => g.id)).toEqual([1])
+  expect(catalog.get('openai')?.[0].models.map(m => m.name)).toEqual(['gpt-5.6-sol'])
+  expect(catalog.get('gemini')?.flatMap(g => g.models.map(m => m.name)).sort()).toEqual(['google/gemini-3-pro', 'preview'])
+  expect(catalog.get('image')?.[0].models[0].name).toBe('gpt-image-2')
+  expect(shared.models).toHaveLength(3)
+})
 
 describe('PlazaGroupSection 长上下文说明', () => {
   it('passes video-specific rates to the pricing table', () => {

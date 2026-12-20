@@ -17,7 +17,7 @@
       <button
         type="button"
         class="btn btn-primary"
-        :disabled="saving || !dirty"
+        :disabled="saving || !dirty || invalidProbe"
         @click="save"
       >
         <Icon name="check" size="sm" />
@@ -175,6 +175,63 @@
         </div>
       </div>
 
+      <div v-if="draft.idle_probes" class="card !rounded-3xl !border-0 shadow-sm ring-1 ring-gray-900/5 dark:!bg-dark-800 dark:ring-dark-700">
+        <div class="card-header flex items-center justify-between gap-4 !py-3">
+          <div>
+            <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('channelMonitorV2.settings.probeTitle') }}</h3>
+            <p class="mt-1 text-xs text-gray-500 dark:text-dark-400">{{ t('channelMonitorV2.settings.probeHint') }}</p>
+          </div>
+          <Toggle v-model="draft.idle_probes.enabled" :aria-label="t('channelMonitorV2.settings.probeTitle')" />
+        </div>
+        <div v-if="draft.idle_probes.enabled || invalidProbe" class="space-y-3 px-5 py-4 text-sm text-gray-700 dark:text-gray-200">
+          <div class="flex flex-wrap items-center gap-4">
+            <label class="flex items-center gap-2">
+              {{ t('channelMonitorV2.settings.probeInterval') }}
+              <Select v-model="draft.idle_probes.interval_minutes" class="min-w-28" :options="probeIntervals" />
+            </label>
+            <label class="flex items-center gap-2">
+              {{ t('channelMonitorV2.settings.probeThreshold') }}
+              <input v-model.number="draft.idle_probes.failure_threshold" type="number" class="input !w-20" min="2" max="5" step="1" />
+            </label>
+          </div>
+          <div
+            v-for="(target, index) in draft.idle_probes.targets"
+            :key="target.group_id"
+            class="flex flex-wrap items-center gap-3 border-t border-gray-100 pt-3 dark:border-dark-700"
+          >
+            <div class="min-w-36 flex-1">
+              <strong>{{ groupName(target.group_id) }}</strong>
+              <span v-if="!eligibleGroup(target.group_id)" class="ml-2 text-xs text-amber-600">{{ t('channelMonitorV2.settings.probePaused') }}</span>
+            </div>
+            <input
+              v-model.trim="target.model" type="text" class="input min-w-48 flex-1" maxlength="160"
+              :placeholder="t('channelMonitorV2.settings.probeModel')" :aria-label="t('channelMonitorV2.settings.probeModel')"
+              @input="target.allow_media = false"
+            />
+            <label v-if="canProbeMedia(target.group_id)" class="flex items-center gap-2 text-xs">
+              <input v-model="target.allow_media" type="checkbox" :aria-label="t('channelMonitorV2.settings.probeMedia')" class="rounded border-gray-300 text-primary-600" />
+              {{ t('channelMonitorV2.settings.probeMedia') }}
+            </label>
+            <button type="button" class="btn btn-ghost btn-sm" @click="removeProbe(index)">
+              {{ t('channelMonitorV2.settings.removeProbe') }}
+            </button>
+          </div>
+          <div v-if="draft.idle_probes.enabled && availableProbeGroups.length && draft.idle_probes.targets.length < 32" class="flex flex-wrap items-center gap-2">
+            <Select
+              v-model="selectedProbeGroup" class="min-w-48" :options="availableProbeGroups"
+              :aria-label="t('channelMonitorV2.settings.probeGroup')" :placeholder="t('channelMonitorV2.settings.probeGroup')"
+            />
+            <button type="button" class="btn btn-secondary btn-sm" :disabled="!selectedProbeGroup" @click="addProbe">
+              {{ t('channelMonitorV2.settings.addProbe') }}
+            </button>
+          </div>
+          <p v-if="invalidProbe" role="alert" class="text-xs text-amber-600">{{ t('channelMonitorV2.settings.probeInvalid') }}</p>
+          <p class="text-xs text-gray-500 dark:text-dark-400">
+            {{ t('channelMonitorV2.settings.probeCost', { count: 1440 / draft.idle_probes.interval_minutes }) }}
+          </p>
+        </div>
+      </div>
+
       <div class="card overflow-hidden !rounded-3xl !border-0 shadow-sm ring-1 ring-gray-900/5 dark:!bg-dark-800 dark:ring-dark-700">
         <div class="card-header !py-3">
           <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('channelMonitorV2.settings.errorsTitle') }}</h3>
@@ -305,6 +362,54 @@ const draft = ref<MonitorConfig | null>(null)
 const original = ref('')
 const groups = ref<AdminGroup[]>([])
 const selectedPlatform = ref('')
+const selectedProbeGroup = ref<number | null>(null)
+const probeIntervals = [5, 10, 15, 30].map(value => ({ value, label: `${value} min` }))
+const groupMap = computed(() => new Map(groups.value.map(group => [group.id, group])))
+function groupName(id: number) {
+  const group = groupMap.value.get(id)
+  return group ? `${group.name} · #${id}` : `#${id}`
+}
+function eligibleGroup(id: number) {
+  const group = groupMap.value.get(id)
+  const cfg = draft.value
+  return group && cfg && group.status === 'active' && !group.claude_code_only && group.platform !== 'composite' &&
+    (!cfg.group_ids.length || cfg.group_ids.includes(id)) &&
+    cfg.platforms.some(p => p.enabled && p.platform === group.platform)
+}
+function canProbeMedia(id: number) {
+  const group = groupMap.value.get(id)
+  return group?.allow_image_generation && ['openai', 'grok'].includes(group.platform)
+}
+const availableProbeGroups = computed(() => groups.value
+  .filter(g => eligibleGroup(g.id) && !draft.value?.idle_probes?.targets.some(t => t.group_id === g.id))
+  .map(g => ({ value: g.id, label: groupName(g.id) })))
+function invalidProbeModel(target: NonNullable<MonitorConfig['idle_probes']>['targets'][number]) {
+  const model = target.model.toLowerCase()
+  if (!model || /[\s*?#]/.test(model) || model === '__other__' || /^(tts-|whisper)/.test(model)) return true
+  if (!/image|video|dall-e|sora|veo-|nano-banana|grok-imagine/.test(model)) return false
+  const group = groupMap.value.get(target.group_id)
+  if (!target.allow_media) return true
+  if (!eligibleGroup(target.group_id)) return false
+  if (!canProbeMedia(target.group_id)) return true
+  return group?.platform === 'openai'
+    ? !model.startsWith('gpt-image-')
+    : !/^grok-(imagine($|-edit$|-image|-video)|video)/.test(model)
+}
+const invalidProbe = computed(() => {
+  const p = draft.value?.idle_probes
+  if (!p) return false
+  return !Number.isInteger(p.failure_threshold) || p.failure_threshold < 2 || p.failure_threshold > 5 ||
+    p.targets.some(invalidProbeModel)
+})
+function removeProbe(index: number) {
+  draft.value?.idle_probes?.targets.splice(index, 1)
+}
+function addProbe() {
+  const id = selectedProbeGroup.value
+  if (!id || !availableProbeGroups.value.some(option => option.value === id)) return
+  draft.value?.idle_probes?.targets.push({ group_id: id, model: '' })
+  selectedProbeGroup.value = null
+}
 const availablePlatforms = computed(() =>
   CONCRETE_PLATFORM_OPTIONS.filter(
     (option) => !draft.value?.platforms.some((platform) => platform.platform === option.value)
@@ -432,6 +537,7 @@ function normalizeConfig(value: MonitorConfig): MonitorConfig {
   const ignored = value.ignored_error_categories
   return {
     ...value,
+    ...(value.idle_probes && { idle_probes: { ...value.idle_probes, targets: value.idle_probes.targets ?? [] } }),
     health_thresholds: { ...defaultThresholds, ...(value.health_thresholds || {}) },
     // Preserve explicit empty arrays from the server (operator cleared all).
     ignored_error_categories: [
@@ -456,7 +562,7 @@ async function load() {
 }
 
 async function save() {
-  if (!draft.value) return
+  if (!draft.value || invalidProbe.value) return
   saving.value = true
   try {
     const payload = normalizeConfig(draft.value)

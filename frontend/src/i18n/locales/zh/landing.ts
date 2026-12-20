@@ -21,6 +21,8 @@ export default {
       connectText: '按客户端选择配置，接入命令行工具或自己的程序。',
       switch: '按分组选择模型',
       switchText: '为不同项目创建独立密钥，按需选择可用模型。',
+      failover: '多账号自动切换',
+      failoverText: '上游连接失败时，可重试的请求自动切换到同组可用账号。',
       usage: '查看使用记录',
       usageText: '按模型与时间查询每次请求的用量和费用。',
       guide: '查看接入教程',

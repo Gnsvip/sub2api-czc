@@ -22,37 +22,6 @@
       </div>
     </div>
 
-    <!-- 二级:分组(按所属平台着色,当前组合下无结果的置灰) -->
-    <div class="flex items-start gap-2">
-      <span class="w-10 shrink-0 pt-2 text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-500">
-        {{ t('modelPlaza.filters.groupLabel') }}
-      </span>
-      <div class="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          class="rounded-lg px-3 py-1.5 text-sm font-medium transition"
-          :class="chipClass(groupId === 'all')"
-          @click="$emit('update:groupId', 'all')"
-        >
-          {{ t('modelPlaza.filters.all') }}
-        </button>
-        <button
-          v-for="g in groups"
-          :key="`group-${g.id}`"
-          type="button"
-          class="inline-flex max-w-full flex-wrap items-center gap-2 rounded-xl border px-3 py-2.5 text-sm font-medium transition disabled:opacity-40"
-          :class="groupId === g.id ? 'border-primary-500 bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300' : 'border-gray-200 text-gray-700 hover:border-primary-400 dark:border-dark-600 dark:text-dark-200'"
-          :aria-pressed="groupId === g.id"
-          :disabled="!groupEnabled(g)"
-          @click="$emit('update:groupId', g.id)"
-        >
-          <span class="break-all">{{ g.name }}</span>
-          <span class="rounded-md bg-primary-100 px-1.5 py-0.5 text-xs tabular-nums text-primary-800 dark:bg-primary-900 dark:text-primary-200">{{ g.rate }}×</span>
-          <Icon v-if="groupId === g.id" name="check" size="xs" />
-        </button>
-      </div>
-    </div>
-
     <!-- 三级:倍率(当前组合下不存在的置灰) -->
     <div class="flex items-start gap-2">
       <span class="w-10 shrink-0 pt-2 text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-500">
@@ -122,12 +91,11 @@ import type { GroupPlatform } from '@/types'
 const props = defineProps<{
   /** 数据中出现的平台(去重排序后)。 */
   platforms: string[]
-  /** 全量分组(含平台与生效倍率),三个维度的置灰联动由此推导。 */
+  /** 全量分组(含平台与生效倍率),两个维度的置灰联动由此推导。 */
   groups: Array<{ id: number; name: string; platform: string; rate: number }>
   /** 全量生效倍率去重升序。 */
   rates: number[]
   platform: string
-  groupId: number | 'all'
   rate: number | 'all'
   /** 模型名搜索词(纯前端过滤)。 */
   search: string
@@ -135,7 +103,6 @@ const props = defineProps<{
 
 defineEmits<{
   'update:platform': [value: string]
-  'update:groupId': [value: number | 'all']
   'update:rate': [value: number | 'all']
   'update:search': [value: string]
 }>()
@@ -143,22 +110,14 @@ defineEmits<{
 const { t } = useI18n()
 
 /**
- * 三个维度互为约束(faceted):某选项可点 ⟺ 在「其他两维」当前选择下仍有分组命中。
+ * 两个维度互为约束(faceted):某选项可点 ⟺ 在「另一维」当前选择下仍有分组命中。
  * 「全部」永远可点,作为解除本维约束的出口;可点项组合恒有结果,无需选择修正。
  */
 function platformEnabled(p: string): boolean {
   return props.groups.some(
     (g) =>
       g.platform === p &&
-      (props.groupId === 'all' || g.id === props.groupId) &&
       (props.rate === 'all' || g.rate === props.rate)
-  )
-}
-
-function groupEnabled(g: { platform: string; rate: number }): boolean {
-  return (
-    (props.platform === 'all' || g.platform === props.platform) &&
-    (props.rate === 'all' || g.rate === props.rate)
   )
 }
 
@@ -166,8 +125,7 @@ function rateEnabled(r: number): boolean {
   return props.groups.some(
     (g) =>
       g.rate === r &&
-      (props.platform === 'all' || g.platform === props.platform) &&
-      (props.groupId === 'all' || g.id === props.groupId)
+      (props.platform === 'all' || g.platform === props.platform)
   )
 }
 

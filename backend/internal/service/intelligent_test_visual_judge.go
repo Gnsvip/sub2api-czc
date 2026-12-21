@@ -25,16 +25,17 @@ type PelicanVisualDimension struct {
 }
 
 type PelicanVisualAssessment struct {
-	State       string                            `json:"state"`
-	Score       *float64                          `json:"score,omitempty"`
-	Threshold   int                               `json:"threshold"`
-	Reason      string                            `json:"reason"`
-	Rubric      string                            `json:"rubric,omitempty"`
-	JudgeModel  string                            `json:"judge_model,omitempty"`
-	SampleCount int                               `json:"sample_count,omitempty"`
-	Dimensions  map[string]PelicanVisualDimension `json:"dimensions,omitempty"`
-	FrameTimes  []float64                         `json:"frame_times,omitempty"`
-	Checklist   map[string]float64                `json:"checklist,omitempty"`
+	State          string                            `json:"state"`
+	SamplerVersion int                               `json:"sampler_version,omitempty"`
+	Score          *float64                          `json:"score,omitempty"`
+	Threshold      int                               `json:"threshold"`
+	Reason         string                            `json:"reason"`
+	Rubric         string                            `json:"rubric,omitempty"`
+	JudgeModel     string                            `json:"judge_model,omitempty"`
+	SampleCount    int                               `json:"sample_count,omitempty"`
+	Dimensions     map[string]PelicanVisualDimension `json:"dimensions,omitempty"`
+	FrameTimes     []float64                         `json:"frame_times,omitempty"`
+	Checklist      map[string]float64                `json:"checklist,omitempty"`
 }
 
 var pelicanJudgeSlots = make(chan struct{}, 2)
@@ -195,6 +196,9 @@ func (s *IntelligentTestService) scorePelican(ctx context.Context, r *Intelligen
 		judge = runAutoPelicanJudge
 	}
 	result := judge(ctx, r.Result, r.ConfigSnapshot.Prompt, pelicanPassScore(*r.ConfigSnapshot))
+	// Legacy assessments predate local SVG reference support. Mark new
+	// samples even if a corrected animation still scores below the threshold.
+	result.SamplerVersion = 2
 	r.Evaluation["visual_judgement"] = result
 	r.Score = result.Score
 	// This observation never changes execution status or invokes account
@@ -226,8 +230,8 @@ func (s *IntelligentTestService) RetryVisual(ctx context.Context, actor, id int6
 	visual := publicPelicanVisualAssessment(r.Evaluation)
 	if r.TestType != "pelican" || (r.Status != "completed" && r.Status != "success") ||
 		r.ConfigSnapshot == nil || !r.ConfigSnapshot.VisualJudgeEnabled || r.ConfigSnapshot.Evaluator != "svg_structure" ||
-		visual == nil || visual.State != "unavailable" {
-		return intelligentTestBad("只能重评已生成且待评分的鹈鹕画面")
+		visual == nil || !(visual.State == "unavailable" || (visual.State == "anomalous" && visual.SamplerVersion == 0)) {
+		return intelligentTestBad("只能重评待评分或旧版采样判为异常的鹈鹕画面")
 	}
 	if preview, _ := PreviewIntelligentTestHTML(r.Result); preview == "" || len(r.Result) > intelligentPelicanHTMLLimit {
 		return intelligentTestBad("画面不完整或超出大小限制，无法重新评分")

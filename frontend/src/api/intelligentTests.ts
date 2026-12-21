@@ -3,6 +3,7 @@ import { apiClient } from './client'
 export type TestStatus = 'waiting' | 'queued' | 'running' | 'completed' | 'cancelled' | 'success' | 'failed' | 'rate_limited' | 'account_error' | 'model_error' | 'request_error' | 'network_error' | 'suspected_degradation'
 export interface PelicanVisualJudgement {
   state: 'passed' | 'anomalous' | 'unavailable'
+  sampler_version?: number
   score?: number
   threshold: number
   reason: string
@@ -14,6 +15,8 @@ export interface PelicanVisualJudgement {
 }
 export interface TestAssessment {
   visual_judgement?: PelicanVisualJudgement
+  original_visual_judgement?: PelicanVisualJudgement
+  visual_retry_error?: string
   evaluator_version?: number
   answer_verdict?: 'correct' | 'incorrect' | 'undetermined' | 'not_evaluated'
   format_verdict?: 'compliant' | 'non_compliant' | 'not_required' | 'not_evaluated'

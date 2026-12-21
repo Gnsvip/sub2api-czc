@@ -125,11 +125,46 @@ def fenced_document(output):
         if not re.search(r"<(?:html|svg)(?:[\s/>]|$)", block[1], re.I):
             continue
         outside = output[:block.start()] + "\n" + output[block.end():]
+        # Markdown prose may name an SVG element. Only ignore a single
+        # attribute-free example inside inline code, never real extra markup.
+        outside = re.sub(r"(?<!\x60)\x60</?(?:svg|defs|use|g|path|circle|rect|animate|animateTransform)\s*/?>\x60(?!\x60)",
+                         "", outside, flags=re.I)
         outside = re.sub(r"<svg>\s*(?:\.{3}|…)\s*</svg>|<svg>", "", outside, flags=re.I)
         if re.search(r"<\s*[a-z!/?]", outside, re.I):
             raise ValueError("extra_markup")
         return block[1]
     return output
+
+
+def strip_css_comments(css):
+    """Remove complete CSS comments only in style content before validation and rendering."""
+    if "/*" not in css:
+        return css
+    # Keep escapes unsupported. Do not turn a quoted string into a comment
+    # or join parts of a function / at-rule across a comment boundary.
+    if "\\" in css:
+        raise ValueError("unsupported_resource")
+    parts = []
+    i = 0
+    while i < len(css):
+        if css[i] in "\"'":
+            end = css.find(css[i], i + 1)
+            if end < 0:
+                raise ValueError("unsupported_resource")
+            parts.append(css[i:end + 1])
+            i = end + 1
+        elif css.startswith("/*", i):
+            end = css.find("*/", i + 2)
+            if end < 0 or "/*" in css[i + 2:end]:
+                raise ValueError("unsupported_resource")
+            if i and re.match(r"[\w@-]", css[i - 1]) and re.match(r"[\w(-]", css[end + 2:end + 3]):
+                raise ValueError("unsupported_resource")
+            parts.append(" ")
+            i = end + 2
+        else:
+            parts.append(css[i])
+            i += 1
+    return "".join(parts)
 
 
 def checked_svg(output, extracted=False, canvas_style=None):
@@ -169,11 +204,22 @@ def checked_svg(output, extracted=False, canvas_style=None):
     if len(nodes) > 2000:
         raise ValueError("svg_too_complex")
     forbidden = {"script", "foreignobject", "image", "iframe", "audio", "video", "feimage"}
+    normalized_css = False
     for node in nodes:
-        if node.tag.rsplit("}", 1)[-1].lower() in forbidden:
+        tag = node.tag.rsplit("}", 1)[-1].lower()
+        if tag in forbidden:
             raise ValueError("unsupported_resource")
+        if tag == "style":
+            if len(node):
+                raise ValueError("unsupported_resource")
+            if node.text and "/*" in node.text:
+                node.text = strip_css_comments(node.text)
+                normalized_css = True
         for key, value in node.attrib.items():
             name = key.rsplit("}", 1)[-1].lower()
+            if name == "style" and "/*" in value:
+                node.set(key, strip_css_comments(value))
+                normalized_css = True
             if name.startswith("on") or (name in {"href", "src"} and not value.startswith("#")):
                 raise ValueError("unsupported_resource")
             if (name == "to" and node.attrib.get("attributeName", "").lower() in {"href", "src"}
@@ -192,7 +238,8 @@ def checked_svg(output, extracted=False, canvas_style=None):
         width, height = float(root.get("width", "100").removesuffix("px")), float(root.get("height", "100").removesuffix("px"))
     if not all(math.isfinite(x) and 0 < x <= 100000 for x in (width, height)) or not 0.05 <= width / height <= 20:
         raise ValueError("unsupported_canvas")
-    return svg
+    # Never send the unchecked, pre-normalization stylesheet to the renderer.
+    return ET.tostring(root, encoding="unicode") if normalized_css else svg
 
 
 def animal_judge_prompt(subject, judge_module):
@@ -273,6 +320,7 @@ def evaluate(payload):
             "missing_svg": "没有找到完整的 SVG 画面",
             "svg_too_complex": "SVG 节点超过 2000 个",
             "unsupported_canvas": "画布尺寸或宽高比超出限制",
+            "unsupported_reference": "SVG 动画引用缺失、循环或嵌套过深，无法确定旋转中心",
         }.get(str(exc), "画面参数或动画格式不受支持")
         return result
     except Exception:

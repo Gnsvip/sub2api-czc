@@ -207,7 +207,9 @@ func (s *OpenAIGatewayService) doExcelBPSRequestTo(ctx context.Context, c *gin.C
 		}
 		c.Set("excel_bps_upstream_attempt", attempt)
 		evidence := &excelBPSWriteEvidence{}
-		resp, err := s.doExcelBPSObservedHTTP(evidence.request(req), proxy, account)
+		resp, err := idleProbeHTTP(evidence.request(req), func(r *http.Request) (*http.Response, error) {
+			return s.doExcelBPSObservedHTTP(r, proxy, account)
+		})
 
 		if err == nil {
 			return resp, lease, proxy, nil
@@ -218,7 +220,7 @@ func (s *OpenAIGatewayService) doExcelBPSRequestTo(ctx context.Context, c *gin.C
 		if unsent && (upstreamURL == basispoints.ImagesGenerationsURL || upstreamURL == basispoints.ImagesEditsURL) {
 			imageFailure = openAIImagesPreSendFailure(err)
 		}
-		retry := imageFailure == "" && managed && attempt == 1 && unsent && !errors.Is(err, context.DeadlineExceeded)
+		retry := imageFailure == "" && managed && attempt == 1 && unsent && !errors.Is(err, context.DeadlineExceeded) && ctx.Value(idleProbeNetworkKey{}) == nil
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
 		}

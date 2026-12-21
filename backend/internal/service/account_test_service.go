@@ -1636,9 +1636,6 @@ func (s *AccountTestService) testGrokImageGeneration(c *gin.Context, ctx context
 	var doErr error
 	for attempt := 0; attempt < 2; attempt++ {
 		if attempt > 0 {
-			if _, monitor := c.Get(monitorIdleTest); monitor {
-				break
-			}
 			s.sendEvent(c, TestEvent{Type: "status", Text: "Retrying Grok image request after transport error..."})
 			req, err = http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(payloadBytes))
 			if err != nil {
@@ -1651,7 +1648,7 @@ func (s *AccountTestService) testGrokImageGeneration(c *gin.Context, ctx context
 		if doErr == nil {
 			break
 		}
-		if !isTransientGrokTransportError(doErr) || attempt == 1 {
+		if _, monitor := c.Get(monitorIdleTest); monitor || !isTransientGrokTransportError(doErr) || attempt == 1 {
 			return s.sendErrorAndEnd(c, formatGrokImageTransportError(doErr, hasSourceImage, len(payloadBytes)))
 		}
 	}
@@ -2798,7 +2795,11 @@ func (s *AccountTestService) testAntigravityAccountConnection(c *gin.Context, ac
 	s.sendEvent(c, TestEvent{Type: "test_start", Model: testModelID})
 
 	// 调用 AntigravityGatewayService.TestConnection（复用协议转换逻辑）
-	result, err := s.antigravityGatewayService.TestConnection(ctx, account, testModelID)
+	prompt := ""
+	if isIdleModelProbe(ctx) {
+		prompt = intelligentPrompt(ctx)
+	}
+	result, err := s.antigravityGatewayService.TestConnectionWithPrompt(ctx, account, testModelID, prompt)
 	if err != nil {
 		return s.sendErrorAndEnd(c, err.Error())
 	}

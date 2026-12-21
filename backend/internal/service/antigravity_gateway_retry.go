@@ -609,6 +609,17 @@ urlFallbackLoop:
 				return nil, err
 			}
 
+			// Idle probes have their own group failover policy. Do not run
+			// account-local retries or feed failures into customer scheduling.
+			if isIdleModelProbe(p.ctx) {
+				resp, err = idleProbeHTTP(upstreamReq, func(req *http.Request) (*http.Response, error) {
+					return p.httpUpstream.Do(req, p.proxyURL, p.account.ID, p.account.Concurrency)
+				})
+				if err != nil {
+					return nil, err
+				}
+				return &antigravityRetryLoopResult{resp: resp}, nil
+			}
 			resp, err = p.httpUpstream.Do(upstreamReq, p.proxyURL, p.account.ID, p.account.Concurrency)
 			if err == nil && resp == nil {
 				err = errors.New("upstream returned nil response")

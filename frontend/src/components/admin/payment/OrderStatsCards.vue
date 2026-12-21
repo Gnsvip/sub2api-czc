@@ -6,11 +6,13 @@
         <div class="rounded-lg bg-green-100 p-2 dark:bg-green-900/30">
           <Icon name="dollar" size="md" class="text-green-600 dark:text-green-400" :stroke-width="2" />
         </div>
-        <div>
-          <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('payment.admin.todayRevenue') }}</p>
-          <p v-for="[currency, amount] in sortedAmounts(stats.today_amount)" :key="currency" class="text-xl font-bold text-gray-900 dark:text-white">
-            {{ formatMoney(currency, amount) }}
-          </p>
+        <div class="min-w-0">
+          <DashboardAmountToggle
+            v-model:masked="todayHidden"
+            :label="t('payment.admin.todayRevenue')"
+            :amounts="stats.today_amount"
+            class="text-xs font-medium text-gray-500 dark:text-gray-400"
+          />
           <p class="text-xs text-gray-500 dark:text-gray-400">
             {{ stats.today_count }} {{ t('payment.admin.orders') }}
           </p>
@@ -24,11 +26,13 @@
         <div class="rounded-lg bg-blue-100 p-2 dark:bg-blue-900/30">
           <Icon name="creditCard" size="md" class="text-blue-600 dark:text-blue-400" :stroke-width="2" />
         </div>
-        <div>
-          <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('payment.admin.totalRevenue') }}</p>
-          <p v-for="[currency, amount] in sortedAmounts(stats.total_amount)" :key="currency" class="text-xl font-bold text-gray-900 dark:text-white">
-            {{ formatMoney(currency, amount) }}
-          </p>
+        <div class="min-w-0">
+          <DashboardAmountToggle
+            v-model:masked="totalHidden"
+            :label="t('payment.admin.totalRevenue')"
+            :amounts="stats.total_amount"
+            class="text-xs font-medium text-gray-500 dark:text-gray-400"
+          />
           <p class="text-xs text-gray-500 dark:text-gray-400">
             {{ stats.total_count }} {{ t('payment.admin.orders') }}
           </p>
@@ -55,12 +59,12 @@
         <div class="rounded-lg bg-amber-100 p-2 dark:bg-amber-900/30">
           <Icon name="chart" size="md" class="text-amber-600 dark:text-amber-400" :stroke-width="2" />
         </div>
-        <div>
-          <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('payment.admin.avgAmount') }}</p>
-          <p v-for="[currency, amount] in sortedAmounts(stats.avg_amount)" :key="currency" class="text-xl font-bold text-gray-900 dark:text-white">
-            {{ formatMoney(currency, amount) }}
-          </p>
-        </div>
+        <DashboardAmountToggle
+          v-model:masked="averageHidden"
+          :label="t('payment.admin.avgAmount')"
+          :amounts="stats.avg_amount"
+          class="min-w-0 text-xs font-medium text-gray-500 dark:text-gray-400"
+        />
       </div>
     </div>
   </div>
@@ -69,7 +73,8 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
-import type { CurrencyAmounts, DashboardStats } from '@/types/payment'
+import type { DashboardStats } from '@/types/payment'
+import DashboardAmountToggle from './DashboardAmountToggle.vue'
 
 const { t } = useI18n()
 
@@ -77,11 +82,7 @@ defineProps<{
   stats: DashboardStats
 }>()
 
-function sortedAmounts(amounts: CurrencyAmounts): [string, number][] {
-  return Object.entries(amounts).sort(([left], [right]) => left.localeCompare(right))
-}
-
-function formatMoney(currency: string, amount: number): string {
-  return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(amount)
-}
+const todayHidden = defineModel<boolean>('todayHidden', { default: false })
+const totalHidden = defineModel<boolean>('totalHidden', { default: false })
+const averageHidden = defineModel<boolean>('averageHidden', { default: false })
 </script>

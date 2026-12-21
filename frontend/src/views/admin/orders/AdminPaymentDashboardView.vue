@@ -2,8 +2,16 @@
   <AppLayout>
     <div class="space-y-6">
       <!-- Header with Day Switcher -->
-      <div class="flex items-center justify-end">
-        <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          class="btn btn-secondary btn-sm gap-1.5"
+          @click="toggleAllAmounts"
+        >
+          <Icon :name="allHidden ? 'eye' : 'eyeOff'" size="sm" aria-hidden="true" />
+          {{ t(allHidden ? 'payment.admin.showAllAmounts' : 'payment.admin.hideAllAmounts') }}
+        </button>
+        <div class="ml-auto flex items-center gap-2">
           <div class="flex rounded-lg border border-gray-200 dark:border-dark-600">
             <button
               v-for="d in DAYS_OPTIONS"
@@ -29,11 +37,22 @@
         <LoadingSpinner />
       </div>
       <template v-else-if="stats">
-        <OrderStatsCards :stats="stats" />
-        <DailyRevenueChart :data="stats.daily_series || []" :loading="loading" />
+        <OrderStatsCards
+          v-model:today-hidden="hidden.today"
+          v-model:total-hidden="hidden.total"
+          v-model:average-hidden="hidden.average"
+          :stats="stats"
+        />
+        <DailyRevenueChart
+          v-model:revenue-hidden="hidden.daily"
+          :data="stats.daily_series || []"
+          :loading="loading"
+        />
         <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <div class="card p-4">
-            <h3 class="mb-4 text-sm font-semibold text-gray-900 dark:text-white">{{ t('payment.admin.paymentDistribution') }}</h3>
+            <h3 class="mb-4 text-sm font-semibold text-gray-900 dark:text-white">
+              <DashboardAmountToggle v-model:masked="hidden.methods" :label="t('payment.admin.paymentDistribution')" />
+            </h3>
             <div v-if="!stats.payment_methods?.length" class="flex h-32 items-center justify-center text-sm text-gray-500 dark:text-gray-400">{{ t('payment.admin.noData') }}</div>
             <div v-else class="space-y-3">
               <div v-for="method in stats.payment_methods" :key="method.type" class="flex items-center justify-between">
@@ -42,14 +61,18 @@
                   <span class="text-sm text-gray-700 dark:text-gray-300">{{ t('payment.methods.' + method.type, method.type) }}</span>
                 </div>
                 <div class="space-y-1 text-right">
-                  <span v-for="[currency, amount] in sortedAmounts(method.amount)" :key="currency" class="block text-sm font-medium text-gray-900 dark:text-white">{{ formatMoney(currency, amount) }}</span>
+                  <span v-for="[currency, amount] in sortedAmounts(method.amount)" :key="currency" class="block text-sm font-medium text-gray-900 dark:text-white">
+                    {{ hidden.methods ? '••••••' : formatMoney(currency, amount) }}
+                  </span>
                   <span class="ml-2 text-xs text-gray-500 dark:text-gray-400">({{ method.count }})</span>
                 </div>
               </div>
             </div>
           </div>
           <div class="card p-4">
-            <h3 class="mb-4 text-sm font-semibold text-gray-900 dark:text-white">{{ t('payment.admin.topUsers') }}</h3>
+            <h3 class="mb-4 text-sm font-semibold text-gray-900 dark:text-white">
+              <DashboardAmountToggle v-model:masked="hidden.ranking" :label="t('payment.admin.topUsers')" />
+            </h3>
             <div v-if="!hasTopUsers(stats.top_users)" class="flex h-32 items-center justify-center text-sm text-gray-500 dark:text-gray-400">{{ t('payment.admin.noData') }}</div>
             <div v-else class="space-y-2">
               <div v-for="[currency, users] in sortedTopUsers(stats.top_users)" :key="currency" class="space-y-2">
@@ -59,7 +82,9 @@
                     <span :class="['flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold', rankClass(idx)]">{{ idx + 1 }}</span>
                     <span class="text-sm text-gray-700 dark:text-gray-300">{{ user.email }}</span>
                   </div>
-                  <span class="text-sm font-medium text-gray-900 dark:text-white">{{ formatMoney(currency, user.amount) }}</span>
+                  <span class="text-sm font-medium text-gray-900 dark:text-white">
+                    {{ hidden.ranking ? '••••••' : formatMoney(currency, user.amount) }}
+                  </span>
                 </div>
               </div>
             </div>
@@ -71,9 +96,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, onMounted } from 'vue'
+import { computed, ref, watch, onMounted } from 'vue'
+import { useLocalStorage } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import { adminPaymentAPI } from '@/api/admin/payment'
 import { extractI18nErrorMessage } from '@/utils/apiError'
 import type { CurrencyAmounts, DashboardStats, TopUserPaymentStats } from '@/types/payment'
@@ -82,6 +109,7 @@ import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Icon from '@/components/icons/Icon.vue'
 import OrderStatsCards from '@/components/admin/payment/OrderStatsCards.vue'
 import DailyRevenueChart from '@/components/admin/payment/DailyRevenueChart.vue'
+import DashboardAmountToggle from '@/components/admin/payment/DashboardAmountToggle.vue'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -90,6 +118,22 @@ const DAYS_OPTIONS = [7, 30, 90] as const
 const days = ref<number>(30)
 const loading = ref(false)
 const stats = ref<DashboardStats | null>(null)
+
+// Keep only display preferences, never payment amounts. Revealing a field in
+// another tab must not unmask a dashboard being shared on-screen.
+const amountSections = ['today', 'total', 'average', 'daily', 'methods', 'ranking'] as const
+type AmountPreferences = Record<typeof amountSections[number], boolean>
+const hidden = useLocalStorage<AmountPreferences>(
+  `admin-payment-hidden:${useAuthStore().user?.id}`,
+  { today: false, total: false, average: false, daily: false, methods: false, ranking: false },
+  { mergeDefaults: true, writeDefaults: false, listenToStorageChanges: false }
+)
+const allHidden = computed(() => amountSections.every(section => hidden.value[section]))
+
+function toggleAllAmounts() {
+  const mask = !allHidden.value
+  for (const section of amountSections) hidden.value[section] = mask
+}
 
 function methodColor(type: string): string {
   const c: Record<string, string> = {

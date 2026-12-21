@@ -1,13 +1,17 @@
 <template>
   <div class="card p-4">
     <h3 class="mb-4 text-sm font-semibold text-gray-900 dark:text-white">
-      {{ t('payment.admin.dailyRevenue') }}
+      <DashboardAmountToggle
+        v-model:masked="revenueHidden"
+        :label="t(revenueHidden ? 'payment.admin.dailyOrders' : 'payment.admin.dailyRevenue')"
+      />
     </h3>
     <div class="h-64">
       <div v-if="loading" class="flex h-full items-center justify-center">
         <LoadingSpinner size="md" />
       </div>
-      <Line v-else-if="chartData" :data="chartData" :options="chartOptions" />
+      <!-- Replace the canvas so a previous revenue tooltip cannot linger during a transition. -->
+      <Line v-else-if="chartData" :key="revenueHidden ? 'orders' : 'revenue'" :data="chartData" :options="chartOptions" />
       <div
         v-else
         class="flex h-full items-center justify-center text-sm text-gray-500 dark:text-gray-400"
@@ -33,11 +37,13 @@ import {
 } from 'chart.js'
 import { Line } from 'vue-chartjs'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
+import DashboardAmountToggle from './DashboardAmountToggle.vue'
 import type { DailyPaymentStats } from '@/types/payment'
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend, Filler)
 
 const { t } = useI18n()
+const revenueHidden = defineModel<boolean>('revenueHidden', { default: false })
 
 const props = defineProps<{
   data: DailyPaymentStats[]
@@ -53,7 +59,7 @@ const colors = [
 
 const chartData = computed(() => {
   if (!props.data || props.data.length === 0) return null
-  const currencies = [...new Set(props.data.flatMap(day => Object.keys(day.amount)))].sort()
+  const currencies = revenueHidden.value ? [] : [...new Set(props.data.flatMap(day => Object.keys(day.amount)))].sort()
   return {
     labels: props.data.map(d => d.date),
     datasets: [
@@ -85,27 +91,27 @@ const chartData = computed(() => {
   }
 })
 
-const chartOptions = {
+const chartOptions = computed(() => ({
   responsive: true,
   maintainAspectRatio: false,
   interaction: { mode: 'index' as const, intersect: false },
   scales: {
     y: {
       type: 'linear' as const,
-      display: true,
+      display: !revenueHidden.value,
       position: 'left' as const,
       title: { display: true, text: t('payment.admin.revenue') },
     },
     y1: {
       type: 'linear' as const,
       display: true,
-      position: 'right' as const,
+      position: revenueHidden.value ? 'left' as const : 'right' as const,
       title: { display: true, text: t('payment.admin.orderCount') },
-      grid: { drawOnChartArea: false },
+      grid: { drawOnChartArea: revenueHidden.value },
     }
   },
   plugins: {
     legend: { position: 'top' as const },
   }
-}
+}))
 </script>

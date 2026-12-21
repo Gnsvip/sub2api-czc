@@ -78,9 +78,9 @@ function json(route: Route, data: unknown) {
   })
 }
 
-async function prepareAdminGuide(page: Page) {
-  await page.addInitScript(({ user }) => {
-    localStorage.clear()
+async function prepareAdminGuide(page: Page, paymentEnabled = false) {
+  await page.addInitScript(({ user, payments }) => {
+    if (!payments) localStorage.clear()
     localStorage.setItem('auth_token', 'browser-test-token')
     localStorage.setItem('auth_user', JSON.stringify(user))
     localStorage.setItem('sub2api_locale', 'zh')
@@ -95,12 +95,12 @@ async function prepareAdminGuide(page: Page) {
         version: 'test',
         backend_mode_enabled: false,
         custom_menu_items: [],
-        payment_enabled: false,
+        payment_enabled: payments,
         channel_monitor_enabled: false,
         affiliate_enabled: false,
       },
     })
-  }, { user: adminUser })
+  }, { user: adminUser, payments: paymentEnabled })
 
   await page.route('**/api/v1/**', async (route) => {
     const request = route.request()
@@ -411,6 +411,45 @@ test('旧教程设置链接打开通用设置里的编辑器', async ({ page }) 
   await page.reload()
   await expect(page.getByTestId('settings-guide-toggle')).toHaveAttribute('aria-expanded', 'true')
   await expect(page.locator('[data-test="guide-editor"]')).toBeVisible()
+})
+
+test('付款看板隐藏全部金额后可单独显示一项并记住选择', async ({ page }, testInfo) => {
+  await prepareAdminGuide(page, true)
+  await page.route(url => url.pathname === '/api/v1/admin/payment/dashboard', route => json(route, {
+    today_amount: { CNY: 126.25 }, total_amount: { CNY: 7200.75 }, avg_amount: { CNY: 80.01 },
+    today_count: 3, total_count: 90,
+    daily_series: [
+      { date: '12-19', amount: { CNY: 244.50 }, count: 7 },
+      { date: '12-20', amount: { CNY: 126.25 }, count: 3 }
+    ],
+    payment_methods: [{ type: 'alipay', amount: { CNY: 615.88 }, count: 8 }],
+    top_users: { CNY: [{ user_id: 2, email: 'demo@example.test', amount: 265.85 }] }
+  }))
+  await page.goto('/admin/orders/dashboard')
+  const today = page.getByRole('button', { name: /今日收入/ })
+  const total = page.getByRole('button', { name: /总收入/ })
+  await expect(today).toContainText('126.25')
+  await page.getByRole('button', { name: '隐藏全部金额' }).click()
+  await expect(page.locator('body')).not.toContainText(/126\.25|200\.75|80\.01|615\.88|265\.85/)
+  await expect(page.getByRole('button', { name: /每日订单趋势/ })).toBeVisible()
+  await expect(page.locator('canvas').first()).toBeVisible()
+  await expect(page.getByText('90 订单', { exact: true })).toBeVisible()
+  await today.click()
+  await expect(today).toContainText('126.25')
+  await expect(total).toContainText('••••••')
+  await page.getByRole('button', { name: '7天', exact: true }).click()
+  await expect(total).toContainText('••••••')
+  await page.reload()
+  await expect(today).toContainText('126.25')
+  await expect(total).toContainText('••••••')
+  await expect(page.locator('body')).not.toContainText(/80\.01|615\.88|265\.85/)
+  await page.screenshot({ path: testInfo.outputPath('payment-visibility.png'), fullPage: true, animations: 'disabled' })
+  await today.click()
+  await page.getByRole('button', { name: '显示全部金额' }).click()
+  await expect(total).toContainText('200.75')
+  await expect(page.getByRole('button', { name: /每日收入/ })).toBeVisible()
+  await expect(page.locator('body')).toContainText('615.88')
+  await expect(page.locator('body')).toContainText('265.85')
 })
 
 // The existing desktop/mobile browser job also protects the lightweight result view.

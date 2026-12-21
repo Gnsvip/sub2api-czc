@@ -4,6 +4,7 @@ import type { PaymentOrder } from '@/types/payment'
 import AdminOrderDetail from '../AdminOrderDetail.vue'
 import AdminOrderTable from '../AdminOrderTable.vue'
 import AdminRefundDialog from '../AdminRefundDialog.vue'
+import OrderStatsCards from '../OrderStatsCards.vue'
 import OrderTable from '@/components/payment/OrderTable.vue'
 
 vi.mock('vue-i18n', async () => {
@@ -52,6 +53,33 @@ function orderFactory(overrides: Partial<PaymentOrder> = {}): PaymentOrder {
 }
 
 describe('admin order currency display', () => {
+  it('reveals only the selected revenue card and keeps order counts visible', async () => {
+    const wrapper = mount(OrderStatsCards, {
+      props: {
+        stats: {
+          today_amount: { CNY: 125, USD: 35 }, total_amount: { CNY: 950 }, avg_amount: { CNY: 95 },
+          today_count: 2, total_count: 10, daily_series: [], payment_methods: [], top_users: {}
+        },
+        todayHidden: true, totalHidden: true, averageHidden: true
+      }
+    })
+    const [today, total, average] = wrapper.findAll('button')
+    expect(wrapper.text()).toContain('10 payment.admin.orders')
+    expect(wrapper.text()).not.toContain('125.00')
+    await today.trigger('click')
+    expect(today.text()).toContain('125.00')
+    expect(today.text()).toContain('35.00')
+    expect(total.text()).not.toContain('950.00')
+    expect(average.text()).not.toContain('95.00')
+    await total.trigger('click')
+    await today.trigger('click')
+    expect(total.text()).toContain('950.00')
+    expect(today.text()).not.toContain('125.00')
+    expect(today.text()).not.toContain('35.00')
+    expect(wrapper.text()).toContain('2 payment.admin.orders')
+    wrapper.unmount()
+  })
+
   it('uses order currency for paid/base/fee amounts and USD for credited/refund amounts', () => {
     const wrapper = mount(AdminOrderDetail, {
       props: {

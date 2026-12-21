@@ -170,6 +170,10 @@ func (s *AccountTestService) RunIntelligentTest(ctx context.Context, r *Intellig
 }
 
 func (s *AccountTestService) runIntelligentTestForAccount(ctx context.Context, r *IntelligentTestRecord, account *Account) error {
+	return s.runIntelligentTestWithCapture(ctx, r, account, &intelligentCapture{})
+}
+
+func (s *AccountTestService) runIntelligentTestWithCapture(ctx context.Context, r *IntelligentTestRecord, account *Account, capture *intelligentCapture) error {
 	r.AntiDegradation = false // Legacy history column; new runs have no protection policy.
 	if r.ConfigSnapshot == nil {
 		return errors.New("missing configuration")
@@ -184,7 +188,6 @@ func (s *AccountTestService) runIntelligentTestForAccount(ctx context.Context, r
 	r.ConfigSnapshot.Execution.Model = r.Model
 	r.ConfigSnapshot.Execution.ReasoningEffort = intelligentTestReasoningEffort(r.TestType)
 	r.ConfigSnapshot.Execution.GroupName = pelicanTestGroupName(account, r.ConfigSnapshot.GroupID)
-	capture := &intelligentCapture{}
 	capture.collectCredentialSecrets(account.Credentials)
 	ctx = context.WithValue(ctx, intelligentRunKey{}, &intelligentRunContext{prompt: r.Input, testType: r.TestType, capture: capture})
 	runCtx, cancel := context.WithCancel(ctx)
@@ -476,6 +479,7 @@ func (w *intelligentSSEWriter) appendText(s string) {
 
 type intelligentCapture struct {
 	mu                sync.Mutex
+	statusOnly        bool
 	body              bytes.Buffer
 	pending           []byte
 	text              strings.Builder
@@ -766,6 +770,9 @@ func (c *intelligentCapture) response(req *http.Request, resp *http.Response) *h
 		return resp
 	}
 	c.status = resp.StatusCode
+	if c.statusOnly {
+		return resp
+	}
 	for _, key := range []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key", "Cookie"} {
 		v := req.Header.Get(key)
 		if len(v) > 6 {

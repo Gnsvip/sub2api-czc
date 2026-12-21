@@ -23,6 +23,24 @@ func (s *channelMonitorV2GroupAuthorizerStub) GetAvailableGroups(_ context.Conte
 	return s.groups, s.err
 }
 
+func TestChannelMonitorV2ProbeHistoryRequiresAdmin(t *testing.T) {
+	for _, tc := range []struct {
+		role, query string
+		code        int
+	}{
+		{"user", "group_id=53", http.StatusForbidden},
+		{service.RoleAdmin, "group_id=0", http.StatusBadRequest},
+		{service.RoleAdmin, "group_id=53&before=bad", http.StatusBadRequest},
+	} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/idle-probes?"+tc.query, nil)
+		c.Set(string(middleware.ContextKeyUserRole), tc.role)
+		(&ChannelMonitorV2Handler{}).AdminIdleProbes(c)
+		require.Equal(t, tc.code, rec.Code)
+	}
+}
+
 func TestChannelMonitorV2QueryListSupportsRepeatedAndCommaValues(t *testing.T) {
 	c, _ := gin.CreateTestContext(nil)
 	c.Request = httptest.NewRequest("GET", "/?platform=openai,grok&platform=anthropic", nil)

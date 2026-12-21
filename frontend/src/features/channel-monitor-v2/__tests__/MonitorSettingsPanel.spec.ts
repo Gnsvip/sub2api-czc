@@ -7,6 +7,7 @@ import type { MonitorConfig } from '@/api/channelMonitorV2'
 
 const mocks = vi.hoisted(() => ({
   getConfig: vi.fn(),
+  getIdleProbes: vi.fn(),
   updateConfig: vi.fn(),
   groups: vi.fn(),
   showError: vi.fn(),
@@ -14,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('@/api/channelMonitorV2', () => ({
   getConfig: mocks.getConfig,
+  getIdleProbes: mocks.getIdleProbes,
   updateConfig: mocks.updateConfig,
   MONITOR_ERROR_CATEGORIES: ['authentication', 'network'],
 }))
@@ -76,6 +78,30 @@ beforeEach(() => {
 })
 
 describe('MonitorSettingsPanel platform configuration', () => {
+  it('loads ordered attempts only on demand without editing probe settings', async () => {
+    const value = config()
+    value.platforms[0].enabled = true
+    value.idle_probes = { enabled: true, interval_minutes: 5, failure_threshold: 2, targets: [{ group_id: 42, model: 'gpt-5.4' }] }
+    mocks.getIdleProbes.mockResolvedValue([{
+      slot: '2026-08-01T00:00:00Z', checked_at: '2026-08-01T00:00:02Z',
+      model: 'gpt-5.4', status: 'healthy', duration_ms: 1300, consecutive_failures: 0,
+      attempts: [
+        { account_id: 21, model: 'gpt-5.4', status_code: 503, duration_ms: 90, reason: 'no_channel' },
+        { account_id: 24, model: 'gpt-5.4', status_code: 200, duration_ms: 1200 },
+      ],
+    }])
+    const wrapper = await panel(value)
+    expect(mocks.getIdleProbes).not.toHaveBeenCalled()
+    await button(wrapper, 'probeHistory').trigger('click')
+    await flushPromises()
+    expect(mocks.getIdleProbes).toHaveBeenCalledWith(42, undefined)
+    expect(wrapper.text()).toContain('channelMonitorV2.settings.probeRecovered')
+    expect(wrapper.text()).toMatch(/#21.*HTTP 503.*90 ms.*no_channel.*#24.*HTTP 200.*1200 ms/)
+    await button(wrapper, 'probeHistory').trigger('click')
+    expect(wrapper.text()).not.toContain('HTTP 503')
+    expect(button(wrapper, 'save').attributes('disabled')).toBeDefined()
+  })
+
   it('requires an explicit target and separate media permission within the monitored scope', async () => {
     const value = config()
     value.platforms[0].enabled = true

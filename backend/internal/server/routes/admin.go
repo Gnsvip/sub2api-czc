@@ -880,6 +880,7 @@ func registerChannelMonitorV2Routes(admin *gin.RouterGroup, h *handler.Handlers,
 			reads.GET("/models", h.ChannelMonitorV2.AdminModels)
 			reads.GET("/matrix", h.ChannelMonitorV2.AdminMatrix)
 			reads.GET("/errors", h.ChannelMonitorV2.Errors)
+			reads.GET("/idle-probes", h.ChannelMonitorV2.AdminIdleProbes)
 			reads.GET("/users", h.ChannelMonitorV2.AdminUsers)
 		}
 	}

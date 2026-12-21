@@ -342,8 +342,14 @@ test('landing page uses the local guide, loads one scene at a time and respects 
   }
   expect(models).toHaveLength(4)
   for (const name of ['DeepSeek', 'Claude', 'ChatGPT']) await stage.getByText(name, { exact: true }).click()
-  await expect(stage).toHaveAttribute('data-character', 'gpt')
+  // Software WebGL can stall the locator's last backoff poll. Check each
+  // rendered frame within the same five seconds, then verify the loaded scene.
+  await page.waitForFunction(
+    () => document.querySelector('.showcase')?.getAttribute('data-character') === 'gpt',
+    undefined, { polling: 'raf', timeout: 5000 }
+  )
   await expect(stage.locator('canvas.ready')).toHaveCount(1, { timeout: 15000 })
+  await expect(stage).toHaveAttribute('data-character', 'gpt')
   await expect(stage.locator('.figure img')).toHaveCount(0)
   const box = (await figure.boundingBox())!
   const cx = box.x + box.width / 2

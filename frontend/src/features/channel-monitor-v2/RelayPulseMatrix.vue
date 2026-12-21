@@ -93,7 +93,6 @@
                 class="pulse-cell relative rounded-sm border-0 p-0 outline-offset-1"
                 :class="[
                   slot.bucket ? cellClass(slot.bucket) : 'health-unknown',
-                  { 'probe-cell': slot.bucket?.availability?.source === 'probe' && showAvailability },
                   slot.bucket ? 'has-data' : 'is-empty',
                 ]"
                 tabindex="0"
@@ -137,9 +136,6 @@
           <span class="inline-flex items-center gap-1.5"><i class="status-dot health-score6"></i>{{ t('channelMonitorV2.matrix.warningLegend') }}</span>
           <span class="inline-flex items-center gap-1.5"><i class="status-dot health-score2"></i>{{ t('channelMonitorV2.matrix.criticalLegend') }}</span>
           <span class="inline-flex items-center gap-1.5"><i class="status-dot health-unknown"></i>{{ t('channelMonitorV2.matrix.unknownLegend') }}</span>
-          <span v-if="showAvailability && hasProbes" class="inline-flex items-center gap-1.5">
-            <i class="status-dot health-healthy probe-cell"></i>{{ t('channelMonitorV2.matrix.probeLegend') }}
-          </span>
           <span v-if="showAvailability && hasSparse">{{ t('channelMonitorV2.matrix.sparseLegend') }}</span>
         </div>
       </div>
@@ -226,7 +222,6 @@ const scrollRef = ref<HTMLElement | null>(null)
 const zoom = ref<ZoomState>(resetZoom())
 const zoomed = computed(() => isZoomed(zoom.value))
 const showAvailability = computed(() => props.healthMode === 'overall' || props.healthMode === 'success')
-const hasProbes = computed(() => props.rows.some(row => row.buckets?.some(b => b.availability?.source === 'probe')))
 const hasSparse = computed(() => props.rows.some(row => row.buckets?.some(b => b.availability?.source === 'sparse')))
 
 const allBucketStarts = computed(() => {
@@ -572,9 +567,6 @@ function formatBucketRange(value: string) {
 .health-warning  { background: #f59e0b; }
 .health-critical { background: #ef4444; }
 .health-unknown  { background: #9ca3af; }
-.probe-cell {
-  background-image: repeating-linear-gradient(135deg, transparent 0 3px, rgb(255 255 255 / 44%) 3px 5px);
-}
 
 .score-legend {
   background: linear-gradient(

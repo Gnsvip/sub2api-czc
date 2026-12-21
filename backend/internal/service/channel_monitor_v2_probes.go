@@ -35,9 +35,43 @@ type ChannelMonitorV2Availability struct {
 	DurationMS *int64     `json:"duration_ms,omitempty"`
 }
 
+// Attempt details are only available through the admin history endpoint.
+// Reason is a fixed category, never a provider message or a response body.
+type ChannelMonitorV2ProbeAttempt struct {
+	AccountID  int64  `json:"account_id"`
+	Model      string `json:"model"`
+	StatusCode int    `json:"status_code,omitempty"`
+	DurationMS int64  `json:"duration_ms"`
+	Reason     string `json:"reason,omitempty"`
+}
+
+type ChannelMonitorV2ProbeOutcome struct {
+	Attempts   []ChannelMonitorV2ProbeAttempt
+	Incomplete bool
+}
+
+func (o ChannelMonitorV2ProbeOutcome) Success() bool {
+	return !o.Incomplete && len(o.Attempts) > 0 && o.Attempts[len(o.Attempts)-1].Reason == ""
+}
+
+type ChannelMonitorV2ProbeRound struct {
+	Slot                time.Time                      `json:"slot"`
+	CheckedAt           time.Time                      `json:"checked_at"`
+	Model               string                         `json:"model"`
+	Status              string                         `json:"status"`
+	DurationMS          int64                          `json:"duration_ms"`
+	ConsecutiveFailures int                            `json:"consecutive_failures"`
+	Attempts            []ChannelMonitorV2ProbeAttempt `json:"attempts"`
+}
+
 type ChannelMonitorV2ProbeStore interface {
 	ClaimIdleProbe(context.Context, ChannelMonitorV2ProbeTarget, int, []string, time.Time, time.Duration) (string, error)
-	FinishIdleProbe(context.Context, int64, time.Time, time.Duration, time.Duration, bool, int, int64) error
+	FinishIdleProbe(context.Context, int64, time.Time, time.Duration, time.Duration, ChannelMonitorV2ProbeOutcome, int, int64) error
+	ListIdleProbes(context.Context, int64, *time.Time) ([]ChannelMonitorV2ProbeRound, error)
+}
+
+func (s *ChannelMonitorV2Service) AdminIdleProbes(ctx context.Context, groupID int64, before *time.Time) ([]ChannelMonitorV2ProbeRound, error) {
+	return s.repo.ListIdleProbes(ctx, groupID, before)
 }
 
 func monitorMediaModel(model string) bool {
@@ -190,15 +224,13 @@ func (s *ChannelMonitorV2Aggregator) probeOne(ctx context.Context, cfg *ChannelM
 	if platform == "" {
 		return
 	}
-	timeout := 30 * time.Second
-	if t.AllowMedia {
-		timeout = 2 * time.Minute
-	}
-	runCtx, stop := context.WithTimeout(ctx, timeout)
+	// Each account has its own timeout. Never start another attempt in the
+	// next slot, or turn an interrupted search into a failed observation.
+	runCtx, stop := context.WithDeadline(ctx, slot.Add(period))
 	defer stop()
 	start := time.Now()
-	ok, observed := s.probe(runCtx, t, platform)
-	if ctx.Err() != nil || !observed {
+	outcome := s.probe(runCtx, t, platform)
+	if ctx.Err() != nil || len(outcome.Attempts) == 0 {
 		return
 	}
 	elapsed := time.Since(start)
@@ -209,7 +241,7 @@ func (s *ChannelMonitorV2Aggregator) probeOne(ctx context.Context, cfg *ChannelM
 	if t.AllowMedia {
 		slowMS = 0
 	}
-	if err := s.repo.FinishIdleProbe(writeCtx, t.GroupID, slot, period, elapsed, ok, cfg.IdleProbes.FailureThreshold, slowMS); err != nil {
+	if err := s.repo.FinishIdleProbe(writeCtx, t.GroupID, slot, period, elapsed, outcome, cfg.IdleProbes.FailureThreshold, slowMS); err != nil {
 		slog.Warn("idle probe result not saved", "group_id", t.GroupID, "error", err)
 	}
 }

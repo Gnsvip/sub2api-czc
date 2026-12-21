@@ -101,6 +101,77 @@ func (r *openAIAccountTestRepo) SetError(_ context.Context, id int64, errorMsg s
 	return nil
 }
 
+func TestIdleProbeFailoverUsesEveryEligibleAccountOnce(t *testing.T) {
+	const model = "claude-sonnet-4-6"
+	const ok = "data: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"OK\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n"
+	target := ChannelMonitorV2ProbeTarget{GroupID: 53, Model: model}
+	for _, tc := range []struct {
+		name     string
+		lastCode int
+		lastBody string
+		success  bool
+	}{
+		{"fourth succeeds", 200, ok, true},
+		{"exhausted", 503, "No available accounts", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := &queuedHTTPUpstream{responses: []*http.Response{
+				newJSONResponse(503, `{"error":{"message":"No available accounts for model","secret":"never-store"}}`),
+				newJSONResponse(503, `{"message":"当前分组下模型无可用渠道"}`),
+				newJSONResponse(503, `{"error":{"code":"no_available_channel"}}`),
+				newJSONResponse(tc.lastCode, tc.lastBody),
+			}}
+			repo := &openAIAccountTestRepo{}
+			repo.accountsByID = make(map[int64]*Account)
+			for id := int64(1); id <= 5; id++ {
+				repo.accountsByID[id] = &Account{ID: id, Platform: PlatformAnthropic, Type: AccountTypeAPIKey,
+					Schedulable: true, Status: StatusActive, GroupIDs: []int64{53}, Concurrency: 1,
+					Credentials: map[string]any{"api_key": "test-token", "base_url": "https://relay.example.com"}}
+			}
+			repo.accountsByID[2].GroupIDs = []int64{54} // stale selection, never sent
+			svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream, cfg: codexProbeConfig(nil)}
+			released := 0
+			outcome := svc.probeIdleGroup(context.Background(), target, PlatformAnthropic, model,
+				func(excluded map[int64]struct{}) (*AccountSelectionResult, error) {
+					require.Equal(t, released, len(excluded))
+					for id := int64(1); id <= 5; id++ {
+						if _, seen := excluded[id]; !seen {
+							return &AccountSelectionResult{Account: repo.accountsByID[id], Acquired: true, ReleaseFunc: func() { released++ }}, nil
+						}
+					}
+					require.False(t, tc.success, "must stop on first success")
+					return nil, ErrNoAvailableAccounts
+				})
+			require.False(t, outcome.Incomplete)
+			require.Equal(t, tc.success, outcome.Success())
+			require.Equal(t, 5, released)
+			require.Len(t, upstream.requests, 4)
+			require.Len(t, outcome.Attempts, 4)
+			for i, id := range []int64{1, 3, 4, 5} {
+				require.Equal(t, id, outcome.Attempts[i].AccountID)
+				require.Equal(t, model, outcome.Attempts[i].Model)
+				require.NotContains(t, string(decodeCodexProbeTestBody(t, upstream.requests[i])), "cache_control")
+			}
+			require.Equal(t, "no_account", outcome.Attempts[0].Reason)
+			require.Equal(t, "no_channel", outcome.Attempts[1].Reason)
+			require.Equal(t, 503, outcome.Attempts[2].StatusCode)
+			require.Equal(t, tc.lastCode, outcome.Attempts[3].StatusCode)
+			require.NotContains(t, fmt.Sprint(outcome), "never-store")
+			require.Zero(t, repo.setErrorID)
+			require.Zero(t, repo.rateLimitedID)
+		})
+	}
+}
+
+func TestIdleProbeNeverRetriesAmbiguousOrRejectedCalls(t *testing.T) {
+	for _, code := range []int{0, 200, 400, 401, 402, 403, 404, 429, 500, 502, 504} {
+		require.False(t, idleProbeFailure(code, "no available channels").canFailOver())
+	}
+	for _, message := range []string{"service unavailable", "insufficient balance", "policy denied", "request timeout"} {
+		require.False(t, idleProbeFailure(503, message).canFailOver())
+	}
+}
+
 func TestIdleTextProbeRequiresCompleteResponseAndDoesNotPersist(t *testing.T) {
 	for _, tc := range []struct {
 		name, platform, model, body string
@@ -121,9 +192,11 @@ func TestIdleTextProbeRequiresCompleteResponseAndDoesNotPersist(t *testing.T) {
 			// queuedHTTPUpstream records DoWithTLS, the default diagnostic transport.
 			svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream, cfg: codexProbeConfig(nil)}
 			account := &Account{ID: 89, Platform: tc.platform, Type: AccountTypeOAuth, Concurrency: 1, Credentials: map[string]any{"access_token": "test-token"}}
-			ok := svc.runIdleTextProbe(context.Background(), account, 7, tc.model)
+			attempt := svc.runIdleTextProbe(context.Background(), account, 7, tc.model)
 			require.Len(t, upstream.requests, 1)
-			require.Equal(t, tc.success, ok)
+			require.Equal(t, tc.success, attempt.Reason == "")
+			require.Equal(t, http.StatusOK, attempt.StatusCode)
+			require.False(t, attempt.canFailOver())
 			payload := decodeCodexProbeTestBody(t, upstream.requests[0])
 			require.Contains(t, string(payload), "Reply with OK only.")
 			if tc.platform == PlatformAnthropic {

@@ -212,9 +212,17 @@
               <input v-model="target.allow_media" type="checkbox" :aria-label="t('channelMonitorV2.settings.probeMedia')" class="rounded border-gray-300 text-primary-600" />
               {{ t('channelMonitorV2.settings.probeMedia') }}
             </label>
+            <button
+              v-if="systemModeV2" type="button" class="btn btn-secondary btn-sm"
+              :aria-expanded="historyGroup === target.group_id"
+              @click="historyGroup = historyGroup === target.group_id ? null : target.group_id"
+            >
+              {{ t('channelMonitorV2.settings.probeHistory') }}
+            </button>
             <button type="button" class="btn btn-ghost btn-sm" @click="removeProbe(index)">
               {{ t('channelMonitorV2.settings.removeProbe') }}
             </button>
+            <IdleProbeHistory v-if="systemModeV2 && historyGroup === target.group_id" :group-id="target.group_id" />
           </div>
           <div v-if="draft.idle_probes.enabled && availableProbeGroups.length && draft.idle_probes.targets.length < 32" class="flex flex-wrap items-center gap-2">
             <Select
@@ -341,6 +349,7 @@ import { useI18n } from 'vue-i18n'
 import Select from '@/components/common/Select.vue'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import Toggle from '@/components/common/Toggle.vue'
+import IdleProbeHistory from './IdleProbeHistory.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
@@ -363,6 +372,7 @@ const original = ref('')
 const groups = ref<AdminGroup[]>([])
 const selectedPlatform = ref('')
 const selectedProbeGroup = ref<number | null>(null)
+const historyGroup = ref<number | null>(null)
 const probeIntervals = [5, 10, 15, 30].map(value => ({ value, label: `${value} min` }))
 const groupMap = computed(() => new Map(groups.value.map(group => [group.id, group])))
 function groupName(id: number) {
@@ -402,6 +412,7 @@ const invalidProbe = computed(() => {
     p.targets.some(invalidProbeModel)
 })
 function removeProbe(index: number) {
+  if (draft.value?.idle_probes?.targets[index]?.group_id === historyGroup.value) historyGroup.value = null
   draft.value?.idle_probes?.targets.splice(index, 1)
 }
 function addProbe() {

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -31,6 +32,34 @@ func NewChannelMonitorV2Handler(svc *service.ChannelMonitorV2Service, apiKeyServ
 func channelMonitorV2IsAdmin(c *gin.Context) bool {
 	role, ok := middleware.GetUserRoleFromContext(c)
 	return ok && role == service.RoleAdmin
+}
+
+func (h *ChannelMonitorV2Handler) AdminIdleProbes(c *gin.Context) {
+	if !channelMonitorV2IsAdmin(c) {
+		response.Forbidden(c, "admin access required")
+		return
+	}
+	id, err := strconv.ParseInt(c.Query("group_id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "invalid group_id")
+		return
+	}
+	var before *time.Time
+	if cursor := c.Query("before"); cursor != "" {
+		at, err := time.Parse(time.RFC3339Nano, cursor)
+		if err != nil {
+			response.BadRequest(c, "invalid before")
+			return
+		}
+		before = &at
+	}
+	rounds, err := h.service.AdminIdleProbes(c.Request.Context(), id, before)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	response.Success(c, rounds)
 }
 
 func (h *ChannelMonitorV2Handler) GetConfig(c *gin.Context) {

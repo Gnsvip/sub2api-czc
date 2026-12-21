@@ -42,7 +42,7 @@ type channelMonitorRuntimeSubscriber interface {
 }
 
 type ChannelMonitorV2Aggregator struct {
-	probe      func(context.Context, ChannelMonitorV2ProbeTarget, string) (success, observed bool)
+	probe      func(context.Context, ChannelMonitorV2ProbeTarget, string) ChannelMonitorV2ProbeOutcome
 	repo       ChannelMonitorV2Repository
 	db         *sql.DB
 	settings   channelMonitorRuntimeReader

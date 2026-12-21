@@ -2,8 +2,8 @@ const i18nT = (key: string, params?: Record<string, unknown>) => {
   const map: Record<string, string> = {
     'channelMonitorV2.matrix.title': '色块矩阵',
     'channelMonitorV2.matrix.description': '趋势色块视图',
-    'channelMonitorV2.matrix.probeDescription': '每 {minutes} 分钟调用一次模型',
-    'channelMonitorV2.matrix.probeResult': '{time} 空闲探测 · {state}',
+    'channelMonitorV2.matrix.probeDescription': '每 {minutes} 分钟自动探测一次',
+    'channelMonitorV2.matrix.probeResult': '{time} 自动探测 · {state}',
     'channelMonitorV2.matrix.sparseLegend': '样本较少',
     'channelMonitorV2.bucket.minutes': '{count}分钟',
     'channelMonitorV2.matrix.wheelZoomX': '滚轮缩放横向',
@@ -103,11 +103,15 @@ describe('RelayPulseMatrix', () => {
         healthMode: 'overall', showThroughput: false, probeIntervalMinutes: 5,
       },
     })
-    expect(wrapper.text()).toContain('每 5 分钟调用一次模型')
+    expect(wrapper.text()).toContain('每 5 分钟自动探测一次')
     const cells = wrapper.findAll('.pulse-cell')
     expect(cells).toHaveLength(96)
-    expect(cells[0].classes()).toEqual(expect.arrayContaining(['health-healthy', 'probe-cell']))
-    expect(cells[0].attributes('title')).toContain('空闲探测')
+    expect(cells[0].classes()).toContain('health-healthy')
+    expect(cells[0].classes()).not.toContain('probe-cell')
+    expect(cells[0].attributes('title')).toContain('自动探测')
+    await cells[0].trigger('mouseenter')
+    expect(document.body.querySelector('.matrix-floating-tooltip')?.textContent).toContain('自动探测')
+    await cells[0].trigger('mouseleave')
     expect(cells[0].attributes('title')).not.toMatch(/评分|成功率|缓存率|首 Token/)
     expect(wrapper.findAll('.summary-value').slice(0, 3).map(el => el.text())).toEqual(['—', '—', '—'])
     expect(cells[1].classes()).toContain('health-unknown')

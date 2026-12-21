@@ -292,6 +292,29 @@ export async function getUsers(filter: MonitorFilter, admin = false, signal?: Ab
   const { data } = await apiClient.get<{ coverage: MonitorCoverage; items: MonitorUserRow[] }>(`${base(admin)}/users`, requestConfig(filter, signal))
   return data
 }
+export interface MonitorProbeRound {
+  slot: string
+  checked_at: string
+  model: string
+  status: 'healthy' | 'warning' | 'critical' | 'incomplete'
+  duration_ms: number
+  consecutive_failures: number
+  attempts: Array<{
+    account_id: number
+    model: string
+    status_code?: number
+    duration_ms: number
+    reason?: string
+  }>
+}
+
+export async function getIdleProbes(groupID: number, before?: string) {
+  const { data } = await apiClient.get<MonitorProbeRound[]>('/admin/channel-monitor-v2/idle-probes', {
+    params: { group_id: groupID, before },
+  })
+  return data
+}
+
 export async function getConfig() {
   const { data } = await apiClient.get<MonitorConfig>('/admin/channel-monitor-v2/config')
   return data

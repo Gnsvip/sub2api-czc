@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -37,23 +38,59 @@ func (r *channelMonitorV2Repository) ClaimIdleProbe(ctx context.Context, t servi
 }
 
 func (r *channelMonitorV2Repository) FinishIdleProbe(ctx context.Context, id int64, slot time.Time,
-	period, elapsed time.Duration, success bool, threshold int, slowMS int64) error {
-	_, err := r.db.ExecContext(ctx, `
+	period, elapsed time.Duration, outcome service.ChannelMonitorV2ProbeOutcome, threshold int, slowMS int64) error {
+	if len(outcome.Attempts) == 0 {
+		return nil
+	}
+	attempts, err := json.Marshal(outcome.Attempts)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.ExecContext(ctx, `
 		WITH outcome AS (
 		  SELECT p.group_id,p.bucket_start,
-		    CASE WHEN $4 THEN 0 ELSE 1+COALESCE(prev.consecutive_failures,0) END AS failures
+		    CASE WHEN $4 OR $9 THEN 0 ELSE 1+COALESCE(prev.consecutive_failures,0) END AS failures
 		  FROM channel_monitor_v2_idle_probes p
 		  LEFT JOIN channel_monitor_v2_idle_probes prev ON prev.group_id=p.group_id
 		    AND prev.model=p.model AND prev.platform=p.platform AND prev.bucket_start=$3
 		  WHERE p.group_id=$1 AND p.bucket_start=$2
 		)
-		UPDATE channel_monitor_v2_idle_probes p SET duration_ms=$5, consecutive_failures=o.failures,
-		  status=CASE WHEN o.failures >= $6 THEN 'critical'
+		UPDATE channel_monitor_v2_idle_probes p SET duration_ms=$5, consecutive_failures=o.failures, attempts=$8::jsonb,
+		  status=CASE WHEN $9 THEN NULL
+		              WHEN o.failures >= $6 THEN 'critical'
 		              WHEN o.failures > 0 OR ($7::bigint > 0 AND $5::bigint >= $7::bigint) THEN 'warning'
 		              ELSE 'healthy' END
-		FROM outcome o WHERE p.group_id=o.group_id AND p.bucket_start=o.bucket_start AND p.status IS NULL`,
-		id, slot, slot.Add(-period), success, elapsed.Milliseconds(), threshold, slowMS)
+		FROM outcome o WHERE p.group_id=o.group_id AND p.bucket_start=o.bucket_start AND p.duration_ms IS NULL`,
+		id, slot, slot.Add(-period), outcome.Success(), elapsed.Milliseconds(), threshold, slowMS, string(attempts), outcome.Incomplete)
 	return err
+}
+
+// Admin-only, paged by the existing (group_id,bucket_start) primary key.
+// Neither the public matrix nor the aggregation queries read this JSON.
+func (r *channelMonitorV2Repository) ListIdleProbes(ctx context.Context, id int64, before *time.Time) ([]service.ChannelMonitorV2ProbeRound, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT bucket_start,checked_at,model,COALESCE(status,'incomplete'),duration_ms,consecutive_failures,attempts
+		FROM channel_monitor_v2_idle_probes
+		WHERE group_id=$1 AND bucket_start < COALESCE($2::timestamptz, 'infinity'::timestamptz)
+		  AND duration_ms IS NOT NULL
+		ORDER BY bucket_start DESC LIMIT 20`, id, before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	rounds := make([]service.ChannelMonitorV2ProbeRound, 0)
+	for rows.Next() {
+		var round service.ChannelMonitorV2ProbeRound
+		var data []byte
+		if err := rows.Scan(&round.Slot, &round.CheckedAt, &round.Model, &round.Status, &round.DurationMS, &round.ConsecutiveFailures, &data); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(data, &round.Attempts); err != nil {
+			return nil, err
+		}
+		rounds = append(rounds, round)
+	}
+	return rounds, rows.Err()
 }
 
 func channelMonitorV2BucketAvailability(metrics service.ChannelMonitorV2Metric, health service.ChannelMonitorV2Health,

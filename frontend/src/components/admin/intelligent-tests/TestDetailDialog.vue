@@ -24,8 +24,16 @@
         <button type="button" class="btn btn-secondary" :disabled="actionBusy || record.visual_retrying" @click="retryVisual">
           {{ record.visual_retrying || actionBusy ? '评分中…' : '重新评分' }}
         </button>
-        <span class="text-xs text-gray-500">仅调用视觉评审模型，可能产生费用。保留原动画，不重新生成。</span>
+        <span class="text-xs text-gray-500">
+          <template v-if="record.evaluation?.visual_judgement?.state === 'anomalous'">旧版动画采样可能有误，可用新版复核一次。复核失败会保留原分数。</template>
+          仅调用视觉评审模型，可能产生费用。保留原动画，不重新生成。
+        </span>
       </div>
+      <p v-if="!publicView && record.evaluation?.visual_retry_error" class="text-sm text-amber-700 dark:text-amber-400">上次重评未完成，已保留原分数。{{ record.evaluation.visual_retry_error }}</p>
+      <details v-if="!publicView && record.evaluation?.original_visual_judgement" class="text-sm">
+        <summary class="cursor-pointer text-gray-500">查看重评前的结果</summary>
+        <p class="mt-2">{{ record.evaluation.original_visual_judgement.score ?? '未评分' }} · {{ record.evaluation.original_visual_judgement.reason }}</p>
+      </details>
       <dl v-if="!publicView && record.evaluation?.expected_answer" class="grid grid-cols-2 gap-3 text-sm">
         <div><dt class="text-xs text-gray-500">标准答案</dt><dd class="break-words">{{ record.evaluation.expected_answer }}</dd></div>
         <div><dt class="text-xs text-gray-500">抽取答案</dt><dd class="break-words">{{ record.evaluation.actual_answer || '无法唯一确定' }}</dd></div>
@@ -79,8 +87,10 @@ const actionBusy = ref(false), actionError = ref('')
 const { copied, copyToClipboard } = useClipboard()
 const canRetryVisual = computed(() => {
   const item = record.value
+  const visual = item?.evaluation?.visual_judgement
   return !props.publicView && item?.test_type === 'pelican' && !!item.result &&
-    ['completed', 'success'].includes(item.status) && item.evaluation?.visual_judgement?.state === 'unavailable'
+    ['completed', 'success'].includes(item.status) &&
+    (visual?.state === 'unavailable' || (visual?.state === 'anomalous' && visual.sampler_version == null))
 })
 async function retryVisual() {
   const item = record.value

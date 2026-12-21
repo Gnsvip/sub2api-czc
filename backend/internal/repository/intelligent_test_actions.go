@@ -103,6 +103,12 @@ func (r *intelligentTestRepository) Reevaluate(ctx context.Context, actor, id in
 	return record, nil
 }
 
+// Only a legacy anomaly or an unavailable review can be retried. Check this
+// again inside the lease update so concurrent requests cannot replace a score.
+const pelicanRetryEligibleSQL = `(t.evaluation#>>'{visual_judgement,state}'='unavailable'
+ OR (t.evaluation#>>'{visual_judgement,state}'='anomalous'
+     AND t.evaluation#>>'{visual_judgement,sampler_version}' IS NULL))`
+
 // ClaimVisualRetry reserves a completed result without putting it back in the
 // generation queue. No transaction stays open during the remote review.
 func (r *intelligentTestRepository) ClaimVisualRetry(ctx context.Context, actor, id int64) (string, error) {
@@ -115,7 +121,7 @@ func (r *intelligentTestRepository) ClaimVisualRetry(ctx context.Context, actor,
 	res, err := tx.ExecContext(ctx, `UPDATE account_tests t
 SET lease_token=$2,lease_until=NOW()+INTERVAL '150 seconds'
 WHERE t.id=$1 AND t.test_type='pelican' AND t.status IN ('completed','success')
-  AND t.evaluation#>>'{visual_judgement,state}'='unavailable'
+  AND `+pelicanRetryEligibleSQL+`
   AND t.config_snapshot->>'visual_judge_enabled'='true'
   AND COALESCE(t.finished_at,t.created_at)>=NOW()-INTERVAL '24 hours'
   AND (t.lease_until IS NULL OR t.lease_until<=NOW())
@@ -140,11 +146,18 @@ func (r *intelligentTestRepository) FinishVisualRetry(ctx context.Context, recor
 	if err != nil {
 		return err
 	}
-	res, err := r.db.ExecContext(ctx, `UPDATE account_tests
-SET evaluation=evaluation || jsonb_build_object('visual_judgement',$3::jsonb,'visual_retried_at',NOW()),
-    score=$4,lease_token=NULL,lease_until=NULL
+	// Keep the first assessment for the administrator. An unavailable judge
+	// must never erase an existing score or convert it into a pending result.
+	res, err := r.db.ExecContext(ctx, `UPDATE account_tests t
+SET evaluation=(evaluation - 'visual_retry_error')
+    || jsonb_build_object('visual_retried_at',NOW(),
+        'original_visual_judgement',COALESCE(evaluation->'original_visual_judgement',evaluation->'visual_judgement'))
+    || CASE WHEN score IS NOT NULL AND $4::double precision IS NULL
+       THEN jsonb_build_object('visual_retry_error',$3::jsonb->>'reason')
+       ELSE jsonb_build_object('visual_judgement',$3::jsonb) END,
+    score=COALESCE($4,score),lease_token=NULL,lease_until=NULL
 WHERE id=$1 AND lease_token=$2 AND test_type='pelican' AND status IN ('completed','success')
-  AND evaluation#>>'{visual_judgement,state}'='unavailable'`, record.ID, record.LeaseToken, string(visual), record.Score)
+  AND `+pelicanRetryEligibleSQL, record.ID, record.LeaseToken, string(visual), record.Score)
 	if err != nil {
 		return err
 	}

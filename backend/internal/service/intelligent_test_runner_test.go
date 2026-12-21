@@ -27,6 +27,7 @@ func TestAutoPelicanWorkerVisualScoring(t *testing.T) {
 	var failNext atomic.Bool
 	var failOneBadRequest atomic.Bool
 	var checkDuplicateClass atomic.Bool
+	var checkWheelFrames atomic.Bool
 	var animalRequests atomic.Int64
 	var characterRequests atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -84,6 +85,24 @@ func TestAutoPelicanWorkerVisualScoring(t *testing.T) {
 			r, g, b, _ := frame.At(frame.Bounds().Dx()/5, frame.Bounds().Dy()/2).RGBA()
 			require.Equal(t, []uint32{0x12, 0x34, 0x56}, []uint32{r >> 8, g >> 8, b >> 8}, "duplicate class must keep the first attribute, like HTML preview")
 		}
+		if checkWheelFrames.Load() {
+			url := parts[2]["image_url"].(map[string]any)["url"].(string)
+			raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(url, "data:image/png;base64,"))
+			require.NoError(t, err)
+			sheet, err := png.Decode(bytes.NewReader(raw))
+			require.NoError(t, err)
+			// Three columns, two labelled rows. The wheel must stay on
+			// the same axle throughout the six samples sent to the judge.
+			const gap = 10
+			size, row := (sheet.Bounds().Dx()-4*gap)/3, (sheet.Bounds().Dy()-3*gap)/2
+			for i := range 6 {
+				x, y := gap+i%3*(size+gap)+size/5, gap+i/3*(row+gap)+row-size/2
+				r, g, b, _ := sheet.At(x, y).RGBA()
+				if r>>8 != 0x12 || g>>8 != 0x34 || b>>8 != 0x56 {
+					t.Errorf("wheel detached in frame %d", i+1)
+				}
+			}
+		}
 		checks := map[string]bool{}
 		for _, key := range []string{"pelican_identifiable", "pelican_long_bill", "pelican_throat_pouch", "pelican_eye", "pelican_wing", "pelican_legs_or_feet", "bicycle_identifiable", "bicycle_two_wheels", "bicycle_frame_connects_wheels", "bicycle_handlebars", "bicycle_saddle", "bicycle_pedals_or_crank", "bicycle_chain_or_chainring", "pelican_mounted", "feet_on_pedals", "wing_on_handlebars", "plausible_scale", "subjects_fully_in_frame", "no_detached_parts", "no_major_artifacts", "motion_visible", "wheels_rotate", "legs_pedal", "parts_stay_attached_in_motion"} {
 			checks[key] = true
@@ -139,8 +158,27 @@ func TestAutoPelicanWorkerVisualScoring(t *testing.T) {
 	require.Equal(t, 1, result.SampleCount)
 	require.EqualValues(t, 17, requests.Load(), "one visual review is the default")
 	checkDuplicateClass.Store(false)
+	checkWheelFrames.Store(true)
+	wheel := `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 100">
+<style>/* 车轮
+旋转 */ .wheel { transform-box:fill-box; transform-origin:center; animation:spin 2s linear infinite }
+@keyframes spin { to { transform: rotate(360deg); } }</style>
+<defs><g id="rim" transform="translate(3 0)"><circle r="7" style="/* 配色 */ fill:#123456"/></g>
+<g id="wheel"><use xlink:href="#rim" x="7" y="10"/></g></defs>
+<g transform="translate(10 40)"><g class="wheel"><use href="#wheel"/></g></g></svg>`
+	result = runAutoPelicanJudge(context.Background(), "```html\n"+wheel+"\n```\n用 `<defs>` 和 `<use>` 复用图形。", intelligentAnimalHTMLPrompt("鹈鹕"), 50)
+	require.Equal(t, "passed", result.State, result.Reason)
+	require.EqualValues(t, 18, requests.Load())
+	checkWheelFrames.Store(false)
 	beforeUnsafe := requests.Load()
 	for _, unsafe := range []string{
+		"```html\n" + svg + "\n```\n`<use href='another.svg'>`",
+		"```html\n" + svg + "\n```\n<defs><use/></defs>",
+		`<svg><style>/* header */ @import "other.css";</style></svg>`,
+		`<svg><style>circle{fill:u/**/rl(other.svg)}</style></svg>`,
+		`<svg><style>/* unterminated</style></svg>`,
+		`<svg><circle style="/* note */ fill:url(other.svg)"/></svg>`,
+		`<svg><g id="loop" style="transform-box:fill-box;transform-origin:center"><use href="#loop"/></g></svg>`,
 		svg + `<script>draw()</script>`,
 		"```svg\n" + svg + "\n```\n<script>draw()</script>",
 		"```svg\n" + svg + "\n```\n<img src='https://example.invalid/x'>",

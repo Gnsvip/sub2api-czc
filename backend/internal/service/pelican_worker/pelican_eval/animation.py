@@ -412,9 +412,30 @@ def transform_box(box, transform: str | None):
             max(x for x, _ in corners), max(y for _, y in corners))
 
 
-def element_bbox(el):
-    """元素在自身坐标系下的几何包围盒 (x0, y0, x1, y1)，用于 transform-box: fill-box。"""
+def element_bbox(el, ids, cache, depth=0):
+    """Local fill box, before the element's own transform. Resolve each definition once."""
+    if depth > 64 or cache.get(el) is Ellipsis:
+        raise ValueError("unsupported_reference")
+    if el not in cache:
+        cache[el] = Ellipsis  # Visiting this branch. A local <use> may point back to it.
+        cache[el] = _measure_bbox(el, ids, cache, depth)
+    return cache[el]
+
+
+def _measure_bbox(el, ids, cache, depth):
     tag, g = local(el.tag), el.get
+    if tag == "use":
+        href = g("href") or g(XLINK_HREF) or ""
+        target = ids.get(href[1:]) if href.startswith("#") else None
+        if target is None:
+            raise ValueError("unsupported_reference")
+        box = transform_box(element_bbox(target, ids, cache, depth + 1), target.get("transform"))
+        if box is None:
+            raise ValueError("unsupported_reference")
+        # A use instance translates the referenced geometry in its own
+        # coordinate system. Its parent's transform is applied separately.
+        x, y = num(g("x")), num(g("y"))
+        return box[0] + x, box[1] + y, box[2] + x, box[3] + y
     if tag == "path":
         return se.Path(g("d") or "").bbox()
     if tag == "circle":
@@ -432,8 +453,9 @@ def element_bbox(el):
     if tag in ("polyline", "polygon"):
         pts = [float(n) for n in NUMBER_RE.findall(g("points") or "")]
         return (min(pts[0::2]), min(pts[1::2]), max(pts[0::2]), max(pts[1::2])) if len(pts) >= 2 else None
-    if tag in ("g", "a"):
-        boxes = [b for child in el if (b := transform_box(element_bbox(child), child.get("transform")))]
+    if tag in ("g", "a", "symbol"):
+        boxes = [b for child in el if (b := transform_box(
+            element_bbox(child, ids, cache, depth + 1), child.get("transform")))]
         if boxes:
             return (min(b[0] for b in boxes), min(b[1] for b in boxes),
                     max(b[2] for b in boxes), max(b[3] for b in boxes))
@@ -603,6 +625,7 @@ class AnimatedSVG:
         rules.sort(key=lambda rule: rule[:2])
         self.css: list[CssTarget] = []
         self.boxes: dict[int, tuple] = {}
+        bbox_cache = {}
         for el in elements[1:]:
             declarations = [d for _, _, compounds, decls in rules if matches(compounds, el, parents) for d in decls]
             declarations += parse_declarations(el.get("style") or "")
@@ -614,7 +637,7 @@ class AnimatedSVG:
                 self.css.append(CssTarget(index[el], props, animations))
                 self.durations += [max(a.delay, 0) + a.duration for a in animations]
                 if props.get("transform-box") == "fill-box":
-                    self.boxes[index[el]] = element_bbox(el)
+                    self.boxes[index[el]] = element_bbox(el, ids, bbox_cache)
 
     @property
     def animation_count(self) -> int:

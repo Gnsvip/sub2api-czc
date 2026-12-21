@@ -219,6 +219,34 @@ VALUES (1,'pelican','completed','<svg></svg>','test',false,'{"visual_judge_enabl
 	require.Equal(t, score, *saved.Score)
 	_, err = repo.ClaimVisualRetry(ctx, 9, id)
 	require.Error(t, err)
+	_, err = db.Exec(`UPDATE account_tests SET score=49, evaluation='{"evaluator_version":3,"visual_judgement":{"state":"anomalous","score":49}}' WHERE id=$1`, id)
+	require.NoError(t, err)
+	record.LeaseToken, err = repo.ClaimVisualRetry(ctx, 9, id)
+	require.NoError(t, err)
+	record.Score = nil
+	record.Evaluation["visual_judgement"] = &service.PelicanVisualAssessment{State: "unavailable", Reason: "offline", SamplerVersion: 2}
+	require.NoError(t, repo.FinishVisualRetry(ctx, record))
+	saved, err = repo.Get(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, 49.0, *saved.Score)
+	require.Equal(t, "offline", saved.Evaluation["visual_retry_error"])
+	require.Equal(t, "anomalous", saved.Evaluation["visual_judgement"].(map[string]any)["state"])
+	record.LeaseToken, err = repo.ClaimVisualRetry(ctx, 9, id)
+	require.NoError(t, err)
+	corrected := 48.0
+	record.Score = &corrected
+	record.Evaluation["visual_judgement"] = &service.PelicanVisualAssessment{State: "anomalous", Score: &corrected, SamplerVersion: 2}
+	require.NoError(t, repo.FinishVisualRetry(ctx, record))
+	saved, err = repo.Get(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, 48.0, *saved.Score)
+	require.NotContains(t, saved.Evaluation, "visual_retry_error")
+	require.Equal(t, 49.0, saved.Evaluation["original_visual_judgement"].(map[string]any)["score"])
+	public := service.PublicIntelligentAssessment(saved.Evaluation)
+	require.Contains(t, public, "visual_judgement")
+	require.NotContains(t, public, "original_visual_judgement")
+	_, err = repo.ClaimVisualRetry(ctx, 9, id)
+	require.Error(t, err)
 	var lease int
 	require.NoError(t, db.QueryRow(`UPDATE account_tests t SET `+intelligentStartSetSQL+` WHERE t.id=$2 RETURNING EXTRACT(EPOCH FROM (lease_until-started_at))::int`, "new", id).Scan(&lease))
 	require.Equal(t, 1350, lease)

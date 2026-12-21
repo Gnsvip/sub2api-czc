@@ -157,4 +157,16 @@ func TestAutoPelicanRetryUsesSavedPictureOnly(t *testing.T) {
 	require.Equal(t, 78.0, *repo.saved.Score)
 	require.Error(t, svc.RetryVisual(ctx, 9, 7))
 	require.Equal(t, 1, calls)
+	repo.record.Evaluation["visual_judgement"] = &PelicanVisualAssessment{State: "anomalous", Threshold: 65}
+	svc.visualJudge = func(context.Context, string, string, int) *PelicanVisualAssessment {
+		calls++
+		score := 49.0
+		return &PelicanVisualAssessment{State: "anomalous", Score: &score, Threshold: 65}
+	}
+	require.NoError(t, svc.RetryVisual(ctx, 9, 7))
+	svc.wg.Wait()
+	require.Equal(t, 49.0, *repo.saved.Score)
+	require.Equal(t, 2, publicPelicanVisualAssessment(repo.saved.Evaluation).SamplerVersion)
+	require.Error(t, svc.RetryVisual(ctx, 9, 7), "a new low score must stand")
+	require.Equal(t, 2, calls)
 }

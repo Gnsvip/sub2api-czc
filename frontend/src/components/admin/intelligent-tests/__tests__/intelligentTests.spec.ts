@@ -60,6 +60,27 @@ describe('auto-pelican visual scores', () => {
     expect(wrapper.emitted('updated')).toHaveLength(1)
     wrapper.unmount()
   })
+  it('offers one review of a legacy anomaly and keeps the original score visible to the admin', async () => {
+    vi.useFakeTimers()
+    const original = { state: 'anomalous' as const, threshold: 50, score: 49, reason: '原采样车轮脱落' }
+    const saved: TestRecord = { ...record, status: 'completed', score: 49, result: '<svg></svg>',
+      evaluation: { visual_judgement: original } }
+    vi.mocked(intelligentTestsAPI.detail).mockResolvedValueOnce(saved).mockResolvedValueOnce({
+      ...saved, score: 48, evaluation: { original_visual_judgement: original,
+        visual_judgement: { ...original, score: 48, reason: '新采样仍异常', sampler_version: 2 } },
+    })
+    vi.mocked(intelligentTestsAPI.animation).mockResolvedValueOnce({ html: saved.result })
+    const wrapper = mount(TestDetailDialog, { props: { recordId: 1 }, global })
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '重新评分')!.trigger('click')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(wrapper.text()).toContain('新采样仍异常')
+    expect(wrapper.text()).toContain('49 · 原采样车轮脱落')
+    expect(wrapper.text()).not.toContain('重新评分')
+    expect(intelligentTestsAPI.run).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
   it('distinguishes passed, anomalous and unscored without claiming account deletion', async () => {
     const wrapper = mount(PelicanVisualAssessment, { props: { assessment: { state: 'passed', score: 85, threshold: 70, reason: '画面完整' } } })
     expect(wrapper.text()).toContain('画面测试通过')

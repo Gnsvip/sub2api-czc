@@ -581,6 +581,7 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 	registerScopedAdminKeyRoutes(adminSettings, h, stepUpAuth)
 	{
 		adminSettings.GET("", h.Admin.Setting.GetSettings)
+		adminSettings.GET("/model-plaza-catalog", h.ModelPlaza.AdminCatalog)
 		adminSettings.PUT("", h.Admin.Setting.UpdateSettings)
 		adminSettings.GET("/astra-auto-group", h.Admin.Setting.GetAstraAutoGroupSettings)
 		adminSettings.PUT("/astra-auto-group", h.Admin.Setting.UpdateAstraAutoGroupSettings)

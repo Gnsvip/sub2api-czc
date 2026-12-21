@@ -16,7 +16,9 @@ const families: [string, RegExp][] = [
   ['kimi', /kimi|moonshot/i]
 ]
 
-const order = [...families.map(([key]) => key), 'image', 'video']
+// Display order is independent of model-name matching precedence.
+const first = ['openai', 'anthropic']
+const order = [...first, ...families.map(([key]) => key).filter(key => !first.includes(key)), 'image', 'video']
 
 function identify(name: string) {
   if (/生图|图片生成/.test(name)) return 'image'

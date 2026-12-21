@@ -78,9 +78,9 @@ function json(route: Route, data: unknown) {
   })
 }
 
-async function prepareAdminGuide(page: Page) {
-  await page.addInitScript(({ user }) => {
-    localStorage.clear()
+async function prepareAdminGuide(page: Page, paymentEnabled = false) {
+  await page.addInitScript(({ user, payments }) => {
+    if (!payments) localStorage.clear()
     localStorage.setItem('auth_token', 'browser-test-token')
     localStorage.setItem('auth_user', JSON.stringify(user))
     localStorage.setItem('sub2api_locale', 'zh')
@@ -95,12 +95,12 @@ async function prepareAdminGuide(page: Page) {
         version: 'test',
         backend_mode_enabled: false,
         custom_menu_items: [],
-        payment_enabled: false,
+        payment_enabled: payments,
         channel_monitor_enabled: false,
         affiliate_enabled: false,
       },
     })
-  }, { user: adminUser })
+  }, { user: adminUser, payments: paymentEnabled })
 
   await page.route('**/api/v1/**', async (route) => {
     const request = route.request()
@@ -181,6 +181,71 @@ async function prepareAdminGuide(page: Page) {
     return json(route, {})
   })
 }
+
+test('关闭价格页时仍可独立选择各分组的展示模型并保存', async ({ page }, testInfo) => {
+  await prepareAdminGuide(page)
+  const models = ['claude-fable-5', 'claude-fable-5-1', 'claude-opus-4-7', 'claude-sonnet-4-6']
+  const settings = {
+    model_plaza_enabled: false,
+    model_plaza_visible_models: { '53': models.slice(0, 2) },
+    table_default_page_size: 20,
+    table_page_size_options: [10, 20, 50, 100]
+  }
+  const writes: unknown[] = []
+  await page.route(url => url.pathname === '/api/v1/admin/settings', route => {
+    if (route.request().method() === 'PUT') {
+      const body = route.request().postDataJSON()
+      writes.push(body)
+      settings.model_plaza_visible_models = body.model_plaza_visible_models
+    }
+    return json(route, settings)
+  })
+  await page.route(url => url.pathname === '/api/v1/admin/settings/model-plaza-catalog', route => json(route, [
+    { id: 53, name: 'Claude Kiro', models },
+    { id: 54, name: 'Claude Max', models }
+  ]))
+  const box = page.locator('[data-test="plaza-visibility"]')
+  const checkbox = (name: string) => box.getByRole('checkbox', { name, exact: true })
+  const button = (name: string) => box.getByRole('button', { name, exact: true })
+  async function openPicker() {
+    await page.goto('/admin/settings')
+    await page.locator('#settings-tab-features').click()
+    await button('选择模型').click()
+    await expect(box.getByRole('combobox')).toHaveValue('53')
+  }
+  await openPicker()
+  await expect(checkbox(models[0])).toBeChecked()
+  await expect(checkbox(models[2])).not.toBeChecked()
+  await checkbox(models[0]).uncheck()
+  await box.getByRole('searchbox').fill('opus')
+  await button('全选搜索结果').click()
+  await box.getByRole('combobox').selectOption('54')
+  await expect(checkbox(models[0])).toBeChecked()
+  await checkbox(models[0]).uncheck()
+  await expect(button('仅展示勾选')).toHaveAttribute('aria-pressed', 'true')
+  await button('清空本组').click()
+  await expect(box).toContainText('保存后会从价格页隐藏')
+  await button('自动展示全部').click()
+  await expect(checkbox(models[0])).toBeChecked()
+  await expect(box.getByRole('combobox')).toHaveValue('54')
+  await box.getByRole('combobox').selectOption('53')
+  await expect(box).toContainText('已选 2 / 4')
+  await expect(checkbox(models[0])).not.toBeChecked()
+  await expect(checkbox(models[1])).toBeChecked()
+  await expect(checkbox(models[2])).toBeChecked()
+  await box.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
+  const top = (name: string) => button(name).evaluate(el => el.getBoundingClientRect().top)
+  expect(await top('全选')).toBe(await top('清空本组'))
+  expect(await box.evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTruthy()
+  await box.screenshot({ path: testInfo.outputPath('pricing-picker.png'), animations: 'disabled' })
+  await page.locator('.settings-save-dock button').click()
+  await expect.poll(() => writes.length).toBe(1)
+  expect(writes[0]).toMatchObject({ model_plaza_enabled: false })
+  expect(settings.model_plaza_visible_models).toEqual({ '53': [models[1], models[2]] })
+  await openPicker()
+  await expect(checkbox(models[0])).not.toBeChecked()
+  await expect(checkbox(models[2])).toBeChecked()
+})
 
 test('内置模式在后台预览真实新版教程，空白自定义稿不能误发布', async ({ page }, testInfo) => {
   await prepareAdminGuide(page)
@@ -346,6 +411,45 @@ test('旧教程设置链接打开通用设置里的编辑器', async ({ page }) 
   await page.reload()
   await expect(page.getByTestId('settings-guide-toggle')).toHaveAttribute('aria-expanded', 'true')
   await expect(page.locator('[data-test="guide-editor"]')).toBeVisible()
+})
+
+test('付款看板隐藏全部金额后可单独显示一项并记住选择', async ({ page }, testInfo) => {
+  await prepareAdminGuide(page, true)
+  await page.route(url => url.pathname === '/api/v1/admin/payment/dashboard', route => json(route, {
+    today_amount: { CNY: 126.25 }, total_amount: { CNY: 7200.75 }, avg_amount: { CNY: 80.01 },
+    today_count: 3, total_count: 90,
+    daily_series: [
+      { date: '12-19', amount: { CNY: 244.50 }, count: 7 },
+      { date: '12-20', amount: { CNY: 126.25 }, count: 3 }
+    ],
+    payment_methods: [{ type: 'alipay', amount: { CNY: 615.88 }, count: 8 }],
+    top_users: { CNY: [{ user_id: 2, email: 'demo@example.test', amount: 265.85 }] }
+  }))
+  await page.goto('/admin/orders/dashboard')
+  const today = page.getByRole('button', { name: /今日收入/ })
+  const total = page.getByRole('button', { name: /总收入/ })
+  await expect(today).toContainText('126.25')
+  await page.getByRole('button', { name: '隐藏全部金额' }).click()
+  await expect(page.locator('body')).not.toContainText(/126\.25|200\.75|80\.01|615\.88|265\.85/)
+  await expect(page.getByRole('button', { name: /每日订单趋势/ })).toBeVisible()
+  await expect(page.locator('canvas').first()).toBeVisible()
+  await expect(page.getByText('90 订单', { exact: true })).toBeVisible()
+  await today.click()
+  await expect(today).toContainText('126.25')
+  await expect(total).toContainText('••••••')
+  await page.getByRole('button', { name: '7天', exact: true }).click()
+  await expect(total).toContainText('••••••')
+  await page.reload()
+  await expect(today).toContainText('126.25')
+  await expect(total).toContainText('••••••')
+  await expect(page.locator('body')).not.toContainText(/80\.01|615\.88|265\.85/)
+  await page.screenshot({ path: testInfo.outputPath('payment-visibility.png'), fullPage: true, animations: 'disabled' })
+  await today.click()
+  await page.getByRole('button', { name: '显示全部金额' }).click()
+  await expect(total).toContainText('200.75')
+  await expect(page.getByRole('button', { name: /每日收入/ })).toBeVisible()
+  await expect(page.locator('body')).toContainText('615.88')
+  await expect(page.locator('body')).toContainText('265.85')
 })
 
 // The existing desktop/mobile browser job also protects the lightweight result view.

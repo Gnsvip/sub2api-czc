@@ -3,6 +3,7 @@
 package admin
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -16,6 +17,38 @@ import (
 // `{"risk_control_enabled":true}` used to clear site_name, after which
 // getStringOrDefault rendered the empty value as the built-in default and the
 // login page silently changed name.
+
+func TestPricePageSelectionRoundTrip(t *testing.T) {
+	const key = service.SettingKeyModelPlazaVisibleModels
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{service.SettingKeyModelPlazaEnabled: "false"})
+	rules := service.PlazaVisibleModels{53: {"claude-fable-5-1", "claude-fable-5"}, 54: {}}
+	rec := doUpdateSettings(t, h, map[string]any{key: rules}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var result struct {
+		Data struct {
+			Rules service.PlazaVisibleModels `json:"model_plaza_visible_models"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+	require.Equal(t, rules, result.Data.Rules)
+	rt := h.settingService.GetModelPlazaRuntime(t.Context())
+	require.False(t, rt.Enabled)
+	require.Equal(t, rules, rt.VisibleModels)
+	rec = doUpdateSettings(t, h, map[string]any{"model_plaza_enabled": true}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotContains(t, repo.lastUpdates, key)
+	require.Equal(t, rules, h.settingService.GetModelPlazaRuntime(t.Context()).VisibleModels)
+	for _, invalid := range []any{nil, service.PlazaVisibleModels{0: {}}, service.PlazaVisibleModels{1: nil}, service.PlazaVisibleModels{2: {""}}} {
+		rec = doUpdateSettings(t, h, map[string]any{key: invalid}, nil)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+	}
+	require.Equal(t, rules, h.settingService.GetModelPlazaRuntime(t.Context()).VisibleModels)
+	rec = doUpdateSettings(t, h, map[string]any{key: service.PlazaVisibleModels{}}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "{}", repo.values[key])
+	repo.values[key] = "invalid"
+	require.False(t, h.settingService.GetModelPlazaRuntime(t.Context()).Enabled)
+}
 
 func TestUpdateSettingsPartialPayloadKeepsUnsentKeys(t *testing.T) {
 	h, repo := newStepUpSwitchTestHandler(t, map[string]string{

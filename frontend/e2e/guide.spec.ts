@@ -427,10 +427,16 @@ test('dashboard prices and redemption keep tiered rows and long histories compac
   }, { settings, user })
   const tier = { min_tokens: 0, max_tokens: 272000, input_price: 15e-6, output_price: 75e-6, cache_write_price: 18.75e-6, cache_write_1h_price: 37.5e-6, cache_read_price: 1.5e-6 }
   const prices = { ...tier, intervals: [tier, { ...tier, min_tokens: 272000, max_tokens: null, input_price: 30e-6, output_price: 112.5e-6, cache_read_price: 3e-6 }] }
-  const groups = ['GPT-Pro', 'GPT-Pro Fast', 'Gemini 全系列', '生图专用'].map((name, i) => ({
+  const gptModels = ['gpt-6-astra', 'gpt-6.2-astra', 'gpt-6.3-astra']
+  const groups = [
+    { name: 'GPT-Pro', models: gptModels },
+    { name: 'GPT-Pro Fast', models: gptModels },
+    { name: 'Gemini 全系列', models: ['gemini-3-pro'] },
+    { name: '生图专用', models: ['gpt-image-2'] },
+    { name: 'Claude Kiro', models: ['claude-fable-5'] }
+  ].map(({ name, models }, i) => ({
     id: i + 1, name, description: '示例分组', platform: 'openai', rate_multiplier: 0.25,
-    models: (i < 2 ? ['gpt-6-astra', 'gpt-6.2-astra', 'gpt-6.3-astra'] : [i === 2 ? 'gemini-3-pro' : 'gpt-image-2'])
-      .map(name => ({ name, platform: 'openai', pricing: { ...prices, billing_mode: 'token' }, official_pricing: prices }))
+    models: models.map(name => ({ name, platform: 'openai', pricing: { ...prices, billing_mode: 'token' }, official_pricing: prices }))
   }))
   const items = Array.from({ length: 20 }, (_, id) => ({
     id: id + 1, type: 'balance', value: 10, code: 'SAMPLE-0' + id, used_at: '2026-12-20T03:00:00Z'
@@ -463,7 +469,9 @@ test('dashboard prices and redemption keep tiered rows and long histories compac
   })
   const desktop = page.viewportSize()!.width >= 1280
   await page.goto('/model-plaza?embedded=1')
-  await page.getByRole('button', { name: 'ChatGPT', exact: true }).click()
+  const chatgpt = page.getByRole('button', { name: 'ChatGPT', exact: true })
+  await expect(chatgpt).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByRole('group').filter({ has: chatgpt }).getByRole('button')).toHaveText(['ChatGPT', 'Claude', 'Gemini', '生图'])
   await expect(page.locator('.price-group')).toHaveCount(2)
   const row = page.locator('.yuan-table tbody tr').first()
   await expect(row.locator('td')).toHaveCount(5)

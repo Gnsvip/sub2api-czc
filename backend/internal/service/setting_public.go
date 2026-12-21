@@ -512,9 +512,10 @@ func (s *SettingService) GetAvailableChannelsRuntime(ctx context.Context) Availa
 // ModelPlazaRuntime is the lightweight view of the model-plaza feature consumed
 // by the public plaza handler.
 type ModelPlazaRuntime struct {
-	Enabled     bool
-	RequireAuth bool
-	Description string
+	Enabled       bool
+	RequireAuth   bool
+	Description   string
+	VisibleModels PlazaVisibleModels
 }
 
 // GetModelPlazaRuntime reads the model-plaza feature switches directly from the
@@ -525,14 +526,21 @@ func (s *SettingService) GetModelPlazaRuntime(ctx context.Context) ModelPlazaRun
 		SettingKeyModelPlazaEnabled,
 		SettingKeyModelPlazaRequireAuth,
 		SettingKeyModelPlazaDescription,
+		SettingKeyModelPlazaVisibleModels,
 	})
 	if err != nil {
 		return ModelPlazaRuntime{Enabled: false}
 	}
+	visible := parsePlazaVisibleModels(vals[SettingKeyModelPlazaVisibleModels])
+	if visible == nil {
+		// Invalid stored rules must not silently expose the whole catalog.
+		return ModelPlazaRuntime{Enabled: false}
+	}
 	return ModelPlazaRuntime{
-		Enabled:     vals[SettingKeyModelPlazaEnabled] == "true",
-		RequireAuth: vals[SettingKeyModelPlazaRequireAuth] == "true",
-		Description: vals[SettingKeyModelPlazaDescription],
+		Enabled:       vals[SettingKeyModelPlazaEnabled] == "true",
+		RequireAuth:   vals[SettingKeyModelPlazaRequireAuth] == "true",
+		Description:   vals[SettingKeyModelPlazaDescription],
+		VisibleModels: visible,
 	}
 }
 

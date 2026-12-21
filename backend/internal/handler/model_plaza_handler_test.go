@@ -304,19 +304,68 @@ func TestFilterPlazaVisibleGroups_SubscribedExclusiveGroup(t *testing.T) {
 	}
 }
 
-type plazaVarySettingRepo struct{ service.SettingRepository }
-
-func (plazaVarySettingRepo) GetMultiple(context.Context, []string) (map[string]string, error) {
-	return map[string]string{service.SettingKeyModelPlazaEnabled: "true"}, nil
+type plazaVarySettingRepo struct {
+	service.SettingRepository
+	rules string
 }
 
-type plazaVaryChannelRepo struct{ service.ChannelRepository }
+func (s plazaVarySettingRepo) GetMultiple(context.Context, []string) (map[string]string, error) {
+	return map[string]string{
+		service.SettingKeyModelPlazaEnabled:       "true",
+		service.SettingKeyModelPlazaVisibleModels: s.rules,
+	}, nil
+}
 
-func (plazaVaryChannelRepo) ListAll(context.Context) ([]service.Channel, error) { return nil, nil }
+type plazaVaryChannelRepo struct {
+	service.ChannelRepository
+	channels []service.Channel
+}
 
-type plazaVaryGroupRepo struct{ service.GroupRepository }
+func (r plazaVaryChannelRepo) ListAll(context.Context) ([]service.Channel, error) {
+	return r.channels, nil
+}
 
-func (plazaVaryGroupRepo) ListActive(context.Context) ([]service.Group, error) { return nil, nil }
+type plazaVaryGroupRepo struct {
+	service.GroupRepository
+	groups []service.Group
+}
+
+func (r plazaVaryGroupRepo) ListActive(context.Context) ([]service.Group, error) { return r.groups, nil }
+
+func TestModelPlazaHandler_AdminCandidatesAndPublicSelection(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	channels := plazaVaryChannelRepo{channels: []service.Channel{{
+		Status: service.StatusActive, GroupIDs: []int64{1, 2},
+		ModelPricing: []service.ChannelModelPricing{{
+			Platform: service.PlatformOpenAI, Models: []string{"gpt-6", "gpt-6-fast"},
+			BillingMode: service.BillingModeToken, InputPrice: testPtr(1e-6),
+		}},
+	}}}
+	groups := plazaVaryGroupRepo{groups: []service.Group{
+		{ID: 1, Name: "Standard", Platform: service.PlatformOpenAI},
+		{ID: 2, Name: "Private", Platform: service.PlatformOpenAI, IsExclusive: true},
+	}}
+	settings := plazaVarySettingRepo{rules: `{"1":["gpt-6"],"2":["gpt-6-fast"]}`}
+	h := NewModelPlazaHandler(service.NewModelPlazaService(channels, groups, nil, nil, nil), nil,
+		service.NewSettingService(settings, &config.Config{}))
+	read := func(path string, handler gin.HandlerFunc) string {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, path, nil)
+		handler(c)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
+		return w.Body.String()
+	}
+	admin := read("/api/v1/admin/settings/model-plaza-catalog", h.AdminCatalog)
+	require.Contains(t, admin, "Private")
+	require.Contains(t, admin, "gpt-6-fast")
+	require.NotContains(t, admin, "pricing")
+	public := read("/api/v1/model-plaza", h.Get)
+	require.Contains(t, public, "gpt-6")
+	require.NotContains(t, public, "Private")
+	require.NotContains(t, public, "gpt-6-fast")
+}
 
 func TestModelPlazaHandler_VaryKeepsCORSOrigin(t *testing.T) {
 	gin.SetMode(gin.TestMode)

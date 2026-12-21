@@ -583,6 +583,45 @@ func TestListGroups_TimePricingPassthrough(t *testing.T) {
 	require.InDelta(t, 0.28e-6, *m.Pricing.InputPrice, 1e-15)
 }
 
+func TestPlazaVisibilityIntersectsGroupRulesAndCatalog(t *testing.T) {
+	svc := newPlazaService([]Channel{
+		plazaPricedChannel(1, "main", []int64{1, 2, 3, 4}, PlatformOpenAI, "gpt-6", "gpt-6-fast"),
+	}, []Group{
+		{ID: 1, Platform: PlatformOpenAI},
+		{ID: 2, Platform: PlatformOpenAI},
+		{ID: 3, Platform: PlatformOpenAI, IsExclusive: true},
+		{ID: 4, Platform: PlatformOpenAI},
+		{ID: 5, Platform: PlatformOpenAI, ActiveAccountCount: 1, ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{"allowed"}}},
+	}, nil)
+	opts := PlazaCatalogOptions{
+		VisibleGroup:  func(g *Group) bool { return !g.IsExclusive },
+		Catalog:       func(g *Group) []string { return []string{"allowed", "secret"} },
+		VisibleModels: PlazaVisibleModels{1: {"gpt-6", "unknown"}, 2: {}, 3: {"gpt-6"}, 5: {"secret"}},
+	}
+	rows, err := svc.ListGroupsWithCatalog(context.Background(), opts)
+	require.NoError(t, err)
+	got := map[int64][]string{}
+	for _, row := range rows {
+		for _, m := range row.Models {
+			got[row.ID] = append(got[row.ID], m.Name)
+			require.NotNil(t, m.Pricing)
+		}
+	}
+	require.Equal(t, map[int64][]string{1: {"gpt-6"}, 4: {"gpt-6", "gpt-6-fast"}}, got)
+	opts.NamesOnly, opts.VisibleModels, opts.VisibleGroup = true, nil, nil
+	rows, err = svc.ListGroupsWithCatalog(context.Background(), opts)
+	require.NoError(t, err)
+	require.Len(t, rows, 5)
+	for _, row := range rows {
+		if row.ID == 5 {
+			require.Len(t, row.Models, 1)
+			require.Equal(t, "allowed", row.Models[0].Name)
+		} else {
+			require.Len(t, row.Models, 2)
+		}
+	}
+}
+
 func TestModelPriceCatalogWithoutChannel(t *testing.T) {
 	groups := []Group{
 		{ID: 1, Platform: PlatformOpenAI, ActiveAccountCount: 1, AllowImageGeneration: true, ImagePrice1K: testPtrFloat64(0.055), ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{"gpt-image-2", "gpt-4o"}}},
@@ -591,9 +630,12 @@ func TestModelPriceCatalogWithoutChannel(t *testing.T) {
 		{ID: 4, Platform: PlatformOpenAI, ActiveAccountCount: 1},
 	}
 	svc := newPlazaServiceWithBilling([]Channel{plazaPricedChannel(1, "fixed", []int64{4}, PlatformOpenAI, "fixed-model")}, groups, map[int64]string{1: PlatformOpenAI, 4: PlatformOpenAI}, nil)
-	rows, err := svc.ListGroupsWithCatalog(context.Background(), func(g *Group) bool { return !g.IsExclusive }, func(g *Group) []string {
-		require.Equal(t, int64(1), g.ID)
-		return []string{"gpt-image-2", "private", "gpt-4o", "gpt-4o"}
+	rows, err := svc.ListGroupsWithCatalog(context.Background(), PlazaCatalogOptions{
+		VisibleGroup: func(g *Group) bool { return !g.IsExclusive },
+		Catalog: func(g *Group) []string {
+			require.Equal(t, int64(1), g.ID)
+			return []string{"gpt-image-2", "private", "gpt-4o", "gpt-4o"}
+		},
 	})
 	require.NoError(t, err)
 	require.Len(t, rows, 2)

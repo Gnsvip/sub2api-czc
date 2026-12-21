@@ -182,6 +182,67 @@ async function prepareAdminGuide(page: Page) {
   })
 }
 
+test('关闭价格页时仍可独立选择各分组的展示模型并保存', async ({ page }, testInfo) => {
+  await prepareAdminGuide(page)
+  const models = ['claude-fable-5', 'claude-fable-5-1', 'claude-opus-4-7', 'claude-sonnet-4-6']
+  const settings = {
+    model_plaza_enabled: false,
+    model_plaza_visible_models: { '53': models.slice(0, 2) },
+    table_default_page_size: 20,
+    table_page_size_options: [10, 20, 50, 100]
+  }
+  const writes: unknown[] = []
+  await page.route(url => url.pathname === '/api/v1/admin/settings', route => {
+    if (route.request().method() === 'PUT') {
+      const body = route.request().postDataJSON()
+      writes.push(body)
+      settings.model_plaza_visible_models = body.model_plaza_visible_models
+    }
+    return json(route, settings)
+  })
+  await page.route(url => url.pathname === '/api/v1/admin/settings/model-plaza-catalog', route => json(route, [
+    { id: 53, name: 'Claude Kiro', models },
+    { id: 54, name: 'Claude Max', models }
+  ]))
+  const box = page.locator('[data-test="plaza-visibility"]')
+  const checkbox = (name: string) => box.getByRole('checkbox', { name, exact: true })
+  const button = (name: string) => box.getByRole('button', { name, exact: true })
+  async function openPicker() {
+    await page.goto('/admin/settings')
+    await page.locator('#settings-tab-features').click()
+    await button('选择模型').click()
+    await expect(box.getByRole('combobox')).toHaveValue('53')
+  }
+  await openPicker()
+  await expect(checkbox(models[0])).toBeChecked()
+  await expect(checkbox(models[2])).not.toBeChecked()
+  await checkbox(models[0]).uncheck()
+  await box.getByRole('searchbox').fill('opus')
+  await button('全选搜索结果').click()
+  await box.getByRole('combobox').selectOption('54')
+  await expect(checkbox(models[0])).toBeChecked()
+  await checkbox(models[0]).uncheck()
+  await expect(button('仅展示勾选')).toHaveAttribute('aria-pressed', 'true')
+  await button('清空本组').click()
+  await expect(box).toContainText('保存后会从价格页隐藏')
+  await button('自动展示全部').click()
+  await expect(checkbox(models[0])).toBeChecked()
+  await box.getByRole('combobox').selectOption('53')
+  await expect(box).toContainText('已选 2 / 4')
+  await expect(checkbox(models[0])).not.toBeChecked()
+  await expect(checkbox(models[1])).toBeChecked()
+  await expect(checkbox(models[2])).toBeChecked()
+  await box.scrollIntoViewIfNeeded()
+  await box.screenshot({ path: testInfo.outputPath('pricing-picker.png'), animations: 'disabled' })
+  await page.locator('.settings-save-dock button').click()
+  await expect.poll(() => writes.length).toBe(1)
+  expect(writes[0]).toMatchObject({ model_plaza_enabled: false })
+  expect(settings.model_plaza_visible_models).toEqual({ '53': [models[1], models[2]] })
+  await openPicker()
+  await expect(checkbox(models[0])).not.toBeChecked()
+  await expect(checkbox(models[2])).toBeChecked()
+})
+
 test('内置模式在后台预览真实新版教程，空白自定义稿不能误发布', async ({ page }, testInfo) => {
   await prepareAdminGuide(page)
   const mutations: string[] = []

@@ -816,6 +816,7 @@ export interface SystemSettings {
   model_plaza_enabled: boolean;
   model_plaza_require_auth: boolean;
   model_plaza_description: string;
+  model_plaza_visible_models: Record<string, string[]>;
   plugin_management_enabled: boolean;
 
   // Affiliate (邀请返利) feature switch
@@ -1131,6 +1132,7 @@ export interface UpdateSettingsRequest {
   model_plaza_enabled?: boolean;
   model_plaza_require_auth?: boolean;
   model_plaza_description?: string;
+  model_plaza_visible_models?: Record<string, string[]>;
   plugin_management_enabled?: boolean;
 
   // Affiliate (邀请返利) feature switch
@@ -1148,6 +1150,17 @@ export interface UpdateSettingsRequest {
  */
 export async function getSettings(): Promise<SystemSettings> {
   const { data } = await apiClient.get<SystemSettings>("/admin/settings");
+  return data;
+}
+
+export interface PlazaCatalogGroup {
+  id: number;
+  name: string;
+  models: string[];
+}
+
+export async function getModelPlazaCatalog(signal?: AbortSignal): Promise<PlazaCatalogGroup[]> {
+  const { data } = await apiClient.get<PlazaCatalogGroup[]>("/admin/settings/model-plaza-catalog", { signal });
   return data;
 }
 

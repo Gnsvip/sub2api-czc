@@ -7358,6 +7358,12 @@
               <Toggle v-model="form.model_plaza_enabled" />
             </div>
 
+            <ModelPlazaVisibility
+              v-model="form.model_plaza_visible_models"
+              :disabled="saving"
+              @update:model-value="plazaSelectionEdited = true"
+            />
+
             <div v-if="form.model_plaza_enabled" class="flex items-center justify-between">
               <div>
                 <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
@@ -9052,6 +9058,7 @@ import GroupBadge from "@/components/common/GroupBadge.vue";
 import GroupOptionItem from "@/components/common/GroupOptionItem.vue";
 import Toggle from "@/components/common/Toggle.vue";
 import AstraAutoGroupSettings from "@/components/admin/settings/AstraAutoGroupSettings.vue";
+import ModelPlazaVisibility from "@/components/admin/settings/ModelPlazaVisibility.vue";
 import ProxySelector from "@/components/common/ProxySelector.vue";
 import ImageUpload from "@/components/common/ImageUpload.vue";
 import BackupSettings from "@/views/admin/BackupView.vue";
@@ -9229,6 +9236,7 @@ watch(
 );
 const loadFailed = ref(false);
 const saving = ref(false);
+const plazaSelectionEdited = ref(false);
 const testingSmtp = ref(false);
 const sendingTestEmail = ref(false);
 const smtpPasswordManuallyEdited = ref(false);
@@ -10127,6 +10135,7 @@ const form = reactive<SettingsForm>({
   model_plaza_enabled: false,
   model_plaza_require_auth: false,
   model_plaza_description: '',
+  model_plaza_visible_models: {},
   // Plugin management menu visibility; plugin runtime is unaffected.
   plugin_management_enabled: false,
   // Affiliate (邀请返利) feature switch
@@ -11874,6 +11883,7 @@ async function saveSettings() {
       model_plaza_enabled: form.model_plaza_enabled,
       model_plaza_require_auth: form.model_plaza_require_auth,
       model_plaza_description: form.model_plaza_description,
+      ...(plazaSelectionEdited.value ? { model_plaza_visible_models: form.model_plaza_visible_models } : {}),
       plugin_management_enabled: form.plugin_management_enabled,
       // Affiliate (邀请返利) feature switch
       affiliate_enabled: form.affiliate_enabled,
@@ -11921,6 +11931,7 @@ async function saveSettings() {
     const updated = await settingsStepUp.run(() =>
       adminAPI.settings.updateSettings(payload),
     );
+    plazaSelectionEdited.value = false;
     for (const [key, value] of Object.entries(updated)) {
       if (key === "openai_fast_policy_settings") continue;
       if (value !== null && value !== undefined) {

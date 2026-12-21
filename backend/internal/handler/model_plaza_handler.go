@@ -178,9 +178,14 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		}
 	}
 
-	visible, err := h.plazaService.ListGroupsWithCatalog(c.Request.Context(), func(g *service.Group) bool {
-		return plazaGroupVisible(g.ID, g.IsExclusive, allowedGroups, restrictPublicGroups)
-	}, func(g *service.Group) []string { return h.catalog(c.Request.Context(), g) })
+	ctx := c.Request.Context()
+	visible, err := h.plazaService.ListGroupsWithCatalog(ctx, service.PlazaCatalogOptions{
+		VisibleGroup: func(g *service.Group) bool {
+			return plazaGroupVisible(g.ID, g.IsExclusive, allowedGroups, restrictPublicGroups)
+		},
+		Catalog:       func(g *service.Group) []string { return h.catalog(ctx, g) },
+		VisibleModels: rt.VisibleModels,
+	})
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -195,6 +200,39 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		Description: rt.Description,
 		Groups:      out,
 	})
+}
+
+// AdminCatalog lists candidates before display filtering, including while
+// the price page is disabled. Only registered under authenticated settings.
+func (h *ModelPlazaHandler) AdminCatalog(c *gin.Context) {
+	ctx := c.Request.Context()
+	groups, err := h.plazaService.ListGroupsWithCatalog(ctx, service.PlazaCatalogOptions{
+		Catalog:   func(g *service.Group) []string { return h.catalog(ctx, g) },
+		NamesOnly: true,
+	})
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	type option struct {
+		ID     int64    `json:"id"`
+		Name   string   `json:"name"`
+		Models []string `json:"models"`
+	}
+	out := make([]option, 0, len(groups))
+	for _, g := range groups {
+		name, _ := g.I18n.Localize(c.GetHeader("Accept-Language"), g.Name, g.Description)
+		item := option{ID: g.ID, Name: name}
+		// Composite groups can list the same model ID on multiple platforms.
+		for _, model := range g.Models {
+			if n := len(item.Models); n == 0 || item.Models[n-1] != model.Name {
+				item.Models = append(item.Models, model.Name)
+			}
+		}
+		out = append(out, item)
+	}
+	c.Header("Cache-Control", "private, no-store")
+	response.Success(c, out)
 }
 
 func plazaGroupVisible(id int64, exclusive bool, allowed map[int64]struct{}, restricted bool) bool {

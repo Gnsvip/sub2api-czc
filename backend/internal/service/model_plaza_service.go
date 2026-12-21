@@ -2,10 +2,43 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
 )
+
+// PlazaVisibleModels only narrows the price list. An absent group follows
+// the catalog automatically. An explicit empty list hides the entire group.
+type PlazaVisibleModels map[int64][]string
+
+func (rules PlazaVisibleModels) Valid() bool {
+	if rules == nil {
+		return false
+	}
+	for id, names := range rules {
+		if id <= 0 || names == nil {
+			return false
+		}
+		for _, name := range names {
+			if name == "" || strings.TrimSpace(name) != name || strings.ContainsAny(name, "\r\n\x00") {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func parsePlazaVisibleModels(raw string) PlazaVisibleModels {
+	if raw == "" {
+		return PlazaVisibleModels{}
+	}
+	var rules PlazaVisibleModels
+	if json.Unmarshal([]byte(raw), &rules) != nil || !rules.Valid() {
+		return nil
+	}
+	return rules
+}
 
 // PlazaOfficialPricing 模型广场展示用的官方参考价（USD per token），与计费同源：
 // LiteLLM → 内置兜底价卡 → 模型策略。字段为 nil 表示该项缺失（0 视为未配置）。
@@ -105,13 +138,21 @@ func NewModelPlazaService(
 //
 // 可见性过滤（专属分组）不在此层做，由 handler 按登录态裁剪。
 func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error) {
-	return s.ListGroupsWithCatalog(ctx, nil, nil)
+	return s.ListGroupsWithCatalog(ctx, PlazaCatalogOptions{})
+}
+
+type PlazaCatalogOptions struct {
+	VisibleGroup  func(*Group) bool
+	Catalog       func(*Group) []string
+	VisibleModels PlazaVisibleModels
+	NamesOnly     bool // Admin picker skips price resolution.
 }
 
 // ListGroupsWithCatalog limits discovery to authorized groups. A configured
 // channel remains authoritative. The fallback only enumerates public model IDs,
 // never creates a channel, and never writes to an account or group.
-func (s *ModelPlazaService) ListGroupsWithCatalog(ctx context.Context, visible func(*Group) bool, catalog func(*Group) []string) ([]PlazaGroup, error) {
+func (s *ModelPlazaService) ListGroupsWithCatalog(ctx context.Context, opts PlazaCatalogOptions) ([]PlazaGroup, error) {
+	visible, catalog := opts.VisibleGroup, opts.Catalog
 	channels, err := s.channelRepo.ListAll(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list channels: %w", err)
@@ -131,6 +172,9 @@ func (s *ModelPlazaService) ListGroupsWithCatalog(ctx context.Context, visible f
 	for i := range groups {
 		g := &groups[i]
 		if visible != nil && !visible(g) {
+			continue
+		}
+		if names, limited := opts.VisibleModels[g.ID]; limited && len(names) == 0 {
 			continue
 		}
 		byGroup[g.ID] = &PlazaGroup{
@@ -173,7 +217,9 @@ func (s *ModelPlazaService) ListGroupsWithCatalog(ctx context.Context, visible f
 		}
 		ch.normalizeBillingModelSource()
 		supported := ch.SupportedModels()
-		fillGlobalPricingFallback(s.pricingService, supported)
+		if !opts.NamesOnly {
+			fillGlobalPricingFallback(s.pricingService, supported)
+		}
 
 		for _, gid := range ch.GroupIDs {
 			pg, ok := byGroup[gid]
@@ -241,6 +287,20 @@ func (s *ModelPlazaService) ListGroupsWithCatalog(ctx context.Context, visible f
 			}
 			pg.Models = models
 		}
+		// Only narrow the authorized catalog, never add a model from settings.
+		if names, limited := opts.VisibleModels[gid]; limited {
+			selected := make(map[string]bool, len(names))
+			for _, name := range names {
+				selected[name] = true
+			}
+			models := pg.Models[:0]
+			for _, model := range pg.Models {
+				if selected[model.Name] {
+					models = append(models, model)
+				}
+			}
+			pg.Models = models
+		}
 		if len(pg.Models) == 0 {
 			continue
 		}
@@ -250,6 +310,10 @@ func (s *ModelPlazaService) ListGroupsWithCatalog(ctx context.Context, visible f
 			}
 			return pg.Models[i].Platform < pg.Models[j].Platform
 		})
+		if opts.NamesOnly {
+			out = append(out, *pg)
+			continue
+		}
 		for j := range pg.Models {
 			s.fillDisplayPricing(ctx, &pg.Models[j], g)
 			if pg.Models[j].Pricing != nil && pg.Models[j].Pricing.BillingMode == BillingModeImage && !configured[gid] {

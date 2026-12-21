@@ -92,6 +92,13 @@ function mountSection(g: ModelPlazaGroup) {
 
 const NOTE = 'modelPlaza.detail.longContextDisabledNote'
 
+it('defaults to ChatGPT before Claude regardless of group order, and skips absent families', () => {
+  const claude = group({ id: 3, models: [{ ...ladderModel(2), name: 'claude-fable-5' }] })
+  const other = group({ models: ['gemini-3-pro', 'gpt-image-2', 'gpt-6'].map(name => ({ ...ladderModel(2), name })) })
+  expect(groupByFamily([claude, other]).map(([key]) => key)).toEqual(['openai', 'anthropic', 'gemini', 'image'])
+  expect(groupByFamily([claude]).map(([key]) => key)).toEqual(['anthropic'])
+})
+
 it('separates model families sharing an OpenAI route without changing the source catalog', () => {
   const shared = group({ models: [
     ladderModel(2),

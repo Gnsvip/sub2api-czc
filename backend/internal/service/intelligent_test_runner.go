@@ -796,11 +796,15 @@ type intelligentHTTPUpstream struct {
 }
 
 func (h *intelligentHTTPUpstream) Do(req *http.Request, proxy string, id int64, concurrency int) (*http.Response, error) {
-	resp, err := h.inner.Do(req, proxy, id, concurrency)
+	resp, err := idleProbeHTTP(req, func(r *http.Request) (*http.Response, error) {
+		return h.inner.Do(r, proxy, id, concurrency)
+	})
 	return h.capture.response(req, resp), err
 }
 func (h *intelligentHTTPUpstream) DoWithTLS(req *http.Request, proxy string, id int64, concurrency int, p *tlsfingerprint.Profile) (*http.Response, error) {
-	resp, err := h.inner.DoWithTLS(req, proxy, id, concurrency, p)
+	resp, err := idleProbeHTTP(req, func(r *http.Request) (*http.Response, error) {
+		return h.inner.DoWithTLS(r, proxy, id, concurrency, p)
+	})
 	return h.capture.response(req, resp), err
 }
 

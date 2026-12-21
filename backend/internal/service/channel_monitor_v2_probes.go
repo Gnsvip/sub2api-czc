@@ -38,11 +38,12 @@ type ChannelMonitorV2Availability struct {
 // Attempt details are only available through the admin history endpoint.
 // Reason is a fixed category, never a provider message or a response body.
 type ChannelMonitorV2ProbeAttempt struct {
-	AccountID  int64  `json:"account_id"`
-	Model      string `json:"model"`
-	StatusCode int    `json:"status_code,omitempty"`
-	DurationMS int64  `json:"duration_ms"`
-	Reason     string `json:"reason,omitempty"`
+	AccountID     int64      `json:"account_id"`
+	Model         string     `json:"model"`
+	StatusCode    int        `json:"status_code,omitempty"`
+	DurationMS    int64      `json:"duration_ms"`
+	Reason        string     `json:"reason,omitempty"`
+	CooldownUntil *time.Time `json:"cooldown_until,omitempty"`
 }
 
 type ChannelMonitorV2ProbeOutcome struct {
@@ -68,6 +69,55 @@ type ChannelMonitorV2ProbeStore interface {
 	ClaimIdleProbe(context.Context, ChannelMonitorV2ProbeTarget, int, []string, time.Time, time.Duration) (string, error)
 	FinishIdleProbe(context.Context, int64, time.Time, time.Duration, time.Duration, ChannelMonitorV2ProbeOutcome, int, int64) error
 	ListIdleProbes(context.Context, int64, *time.Time) ([]ChannelMonitorV2ProbeRound, error)
+}
+
+const idleProbeCooldown = 30 * time.Minute
+
+// History is scoped to one group by ListIdleProbes. Use only the most
+// recent attempt per account for this target. Older data and an expired
+// cooldown cannot start a new failure streak. No scheduler state is written.
+type idleProbeHistory map[int64]ChannelMonitorV2ProbeAttempt
+
+func recentIdleProbeAttempts(rounds []ChannelMonitorV2ProbeRound, model string, now time.Time) idleProbeHistory {
+	latest := make(idleProbeHistory)
+	for _, round := range rounds {
+		if round.Model != model || round.CheckedAt.Before(now.Add(-time.Hour)) {
+			continue
+		}
+		for _, a := range round.Attempts {
+			if _, found := latest[a.AccountID]; !found {
+				latest[a.AccountID] = a
+			}
+		}
+	}
+	return latest
+}
+
+func (h idleProbeHistory) cooling(now time.Time) map[int64]struct{} {
+	ids := make(map[int64]struct{})
+	for id, prev := range h {
+		if prev.connectionFailure() && prev.CooldownUntil != nil && prev.CooldownUntil.After(now) {
+			ids[id] = struct{}{}
+		}
+	}
+	return ids
+}
+
+func (h idleProbeHistory) recordCooldowns(attempts []ChannelMonitorV2ProbeAttempt, now time.Time) {
+	for i := range attempts {
+		a := &attempts[i]
+		prev := h[a.AccountID]
+		if !a.connectionFailure() || !prev.connectionFailure() || a.Model != prev.Model {
+			continue
+		}
+		if prev.CooldownUntil == nil {
+			until := now.Add(idleProbeCooldown)
+			a.CooldownUntil = &until
+		} else if prev.CooldownUntil.After(now) {
+			// A last-resort attempt must not extend an active cooldown.
+			a.CooldownUntil = prev.CooldownUntil
+		}
+	}
 }
 
 func (s *ChannelMonitorV2Service) AdminIdleProbes(ctx context.Context, groupID int64, before *time.Time) ([]ChannelMonitorV2ProbeRound, error) {
@@ -224,16 +274,23 @@ func (s *ChannelMonitorV2Aggregator) probeOne(ctx context.Context, cfg *ChannelM
 	if platform == "" {
 		return
 	}
+	rounds, err := s.repo.ListIdleProbes(claimCtx, t.GroupID, &slot)
+	if err != nil {
+		// A missing hint must not disable the group's regular probe.
+		slog.Warn("idle probe cooldown history unavailable", "group_id", t.GroupID, "error", err)
+	}
+	history := recentIdleProbeAttempts(rounds, t.Model, time.Now())
 	// Each account has its own timeout. Never start another attempt in the
 	// next slot, or turn an interrupted search into a failed observation.
 	runCtx, stop := context.WithDeadline(ctx, slot.Add(period))
 	defer stop()
 	start := time.Now()
-	outcome := s.probe(runCtx, t, platform)
+	outcome := s.probe(runCtx, t, platform, history.cooling(start))
 	if ctx.Err() != nil || len(outcome.Attempts) == 0 {
 		return
 	}
 	elapsed := time.Since(start)
+	history.recordCooldowns(outcome.Attempts, time.Now().UTC())
 	writeCtx, done := context.WithTimeout(ctx, 4*time.Second)
 	defer done()
 	// Media completion time is not comparable with a text first-token budget.

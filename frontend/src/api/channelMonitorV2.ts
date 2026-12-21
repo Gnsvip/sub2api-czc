@@ -305,6 +305,7 @@ export interface MonitorProbeRound {
     status_code?: number
     duration_ms: number
     reason?: string
+    cooldown_until?: string
   }>
 }
 

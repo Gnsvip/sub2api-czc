@@ -4,11 +4,16 @@ package service
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"net/url"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -23,9 +28,10 @@ import (
 // --- shared test helpers ---
 
 type queuedHTTPUpstream struct {
-	responses []*http.Response
-	requests  []*http.Request
-	tlsFlags  []bool
+	firstError error
+	responses  []*http.Response
+	requests   []*http.Request
+	tlsFlags   []bool
 }
 
 func (u *queuedHTTPUpstream) Do(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
@@ -35,6 +41,9 @@ func (u *queuedHTTPUpstream) Do(_ *http.Request, _ string, _ int64, _ int) (*htt
 func (u *queuedHTTPUpstream) DoWithTLS(req *http.Request, _ string, _ int64, _ int, profile *tlsfingerprint.Profile) (*http.Response, error) {
 	u.requests = append(u.requests, req)
 	u.tlsFlags = append(u.tlsFlags, profile != nil)
+	if len(u.requests) == 1 && u.firstError != nil {
+		return nil, u.firstError
+	}
 	if len(u.responses) == 0 {
 		return nil, fmt.Errorf("no mocked response")
 	}
@@ -131,7 +140,7 @@ func TestIdleProbeFailoverUsesEveryEligibleAccountOnce(t *testing.T) {
 			repo.accountsByID[2].GroupIDs = []int64{54} // stale selection, never sent
 			svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream, cfg: codexProbeConfig(nil)}
 			released := 0
-			outcome := svc.probeIdleGroup(context.Background(), target, PlatformAnthropic, model,
+			outcome := svc.probeIdleGroup(context.Background(), target, PlatformAnthropic, model, nil,
 				func(excluded map[int64]struct{}) (*AccountSelectionResult, error) {
 					require.Equal(t, released, len(excluded))
 					for id := int64(1); id <= 5; id++ {
@@ -163,11 +172,112 @@ func TestIdleProbeFailoverUsesEveryEligibleAccountOnce(t *testing.T) {
 	}
 }
 
+func TestIdleProbeConnectionFailover(t *testing.T) {
+	dns := &url.Error{Op: "Post", URL: "https://private.invalid", Err: &net.OpError{Op: "dial", Net: "tcp",
+		Err: &net.DNSError{Name: "private.invalid", Err: "no such host", IsNotFound: true}}}
+	claude := "data: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"OK\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n"
+	for _, tc := range []struct {
+		group                         int64
+		platform, model, body, reason string
+		err                           error
+		cooling                       map[int64]struct{}
+	}{
+		{11, PlatformOpenAI, "gpt-5.4", paddedOpenAIDeltaSSE(t, "OK", 32), "dns_error", dns, nil},
+		{12, PlatformAnthropic, "claude-sonnet-4-6", claude, "connection_refused", &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}, nil},
+		{13, PlatformAnthropic, "claude-sonnet-4-6", claude, "dial_timeout", &net.OpError{Op: "dial", Err: context.DeadlineExceeded}, map[int64]struct{}{2: {}}},
+		{14, PlatformOpenAI, "gpt-image-2", `{"data":[{"b64_json":"YWJj"}]}`, "tls_handshake", fmt.Errorf("TLS handshake failed: %w", io.EOF), nil},
+		{15, PlatformOpenAI, "gpt-image-2", `{"data":[{"b64_json":"YWJj"}]}`, "dns_error", dns, nil},
+	} {
+		t.Run(tc.model+"/"+tc.reason, func(t *testing.T) {
+			target := ChannelMonitorV2ProbeTarget{GroupID: tc.group, Model: tc.model, AllowMedia: monitorMediaModel(tc.model)}
+			upstream := &queuedHTTPUpstream{firstError: tc.err, responses: []*http.Response{newJSONResponse(200, tc.body)}}
+			repo := &openAIAccountTestRepo{}
+			repo.accountsByID = make(map[int64]*Account)
+			for id := int64(1); id <= 2; id++ {
+				repo.accountsByID[id] = &Account{ID: id, Platform: tc.platform, Type: AccountTypeAPIKey, GroupIDs: []int64{tc.group},
+					Schedulable: true, Status: StatusActive, Concurrency: 1, Credentials: map[string]any{"api_key": "test-token", "base_url": "https://relay.example.com"}}
+			}
+			if tc.platform == PlatformOpenAI && !target.AllowMedia {
+				repo.accountsByID[2].Type = AccountTypeOAuth
+				repo.accountsByID[2].Credentials = map[string]any{"access_token": "test-token"}
+			}
+			svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream, cfg: codexProbeConfig(nil)}
+			released, exhausted := 0, 0
+			out := svc.probeIdleGroup(context.Background(), target, tc.platform, tc.model, tc.cooling,
+				func(excluded map[int64]struct{}) (*AccountSelectionResult, error) {
+					for id := int64(1); id <= 2; id++ {
+						if _, skip := excluded[id]; !skip {
+							require.Equal(t, int64(released+1), id)
+							return &AccountSelectionResult{Acquired: true, Account: repo.accountsByID[id], ReleaseFunc: func() { released++ }}, nil
+						}
+					}
+					exhausted++
+					return nil, ErrNoAvailableAccounts
+				})
+			require.True(t, out.Success(), "%+v", out)
+			require.Len(t, out.Attempts, 2)
+			require.Equal(t, tc.reason, out.Attempts[0].Reason)
+			require.Zero(t, out.Attempts[0].StatusCode)
+			require.Equal(t, int64(2), out.Attempts[1].AccountID)
+			require.Equal(t, 200, out.Attempts[1].StatusCode)
+			require.NotContains(t, fmt.Sprint(out), "private.invalid")
+			require.Equal(t, len(tc.cooling), exhausted)
+			require.Equal(t, 2, released)
+			require.Len(t, upstream.requests, 2)
+			require.True(t, repo.accountsByID[1].IsSchedulable())
+			require.Zero(t, repo.setErrorID)
+			require.Zero(t, repo.rateLimitedID)
+		})
+	}
+}
+
+func TestIdleProbeTransportEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		expected bool
+	}{
+		{"tls", io.EOF, true},
+		{"dns preflight", fmt.Errorf("dns resolution failed: %w", &net.DNSError{Err: "no such host"}), true},
+		{"already written", &net.DNSError{Err: "redirect lookup"}, false},
+		{"video polling", &net.DNSError{Err: "no such host"}, false},
+		{"response and error", &net.DNSError{Err: "no such host"}, false},
+		{"canceled", context.Canceled, false},
+		{"read timeout", &net.OpError{Op: "read", Err: context.DeadlineExceeded}, false},
+		{"unknown timeout", context.DeadlineExceeded, false},
+		{"message only", fmt.Errorf("dial tcp: lookup example.invalid: no such host"), false},
+		{"stream", io.ErrUnexpectedEOF, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := &idleProbeNetwork{}
+			req := httptest.NewRequest(http.MethodPost, "https://example.invalid", nil)
+			req = req.WithContext(context.WithValue(req.Context(), idleProbeNetworkKey{}, n))
+			if tc.name == "video polling" {
+				_, _ = idleProbeHTTP(req, func(*http.Request) (*http.Response, error) { return &http.Response{StatusCode: 202}, nil })
+			}
+			_, err := idleProbeHTTP(req, func(r *http.Request) (*http.Response, error) {
+				trace := httptrace.ContextClientTrace(r.Context())
+				switch tc.name {
+				case "already written":
+					trace.WroteHeaders()
+				case "tls":
+					trace.TLSHandshakeDone(tls.ConnectionState{}, tc.err)
+				case "response and error":
+					return &http.Response{StatusCode: 503}, tc.err
+				}
+				return nil, tc.err
+			})
+			require.Error(t, err)
+			require.Equal(t, tc.expected, n.failure(0, "no available channels").canFailOver())
+		})
+	}
+}
+
 func TestIdleProbeNeverRetriesAmbiguousOrRejectedCalls(t *testing.T) {
 	for _, code := range []int{0, 200, 400, 401, 402, 403, 404, 429, 500, 502, 504} {
 		require.False(t, idleProbeFailure(code, "no available channels").canFailOver())
 	}
-	for _, message := range []string{"service unavailable", "insufficient balance", "policy denied", "request timeout"} {
+	for _, message := range []string{"service unavailable", "insufficient balance", "policy denied", "request timeout", "no available channels: content policy", "no available accounts: insufficient balance"} {
 		require.False(t, idleProbeFailure(503, message).canFailOver())
 	}
 }

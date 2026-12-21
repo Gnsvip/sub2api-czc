@@ -75,6 +75,7 @@ export default {
     },
     errorDetail: { http: 'HTTP {code}', upstream: 'Upstream {code}', noMessage: 'No error message', empty: 'Category rates only (sample messages are admin-only)' },
     errorCategories: {
+      dns_error: 'DNS lookup failed', connection_refused: 'Connection refused', dial_timeout: 'Connection timed out', tls_handshake: 'TLS handshake failed',
       no_account: 'No available upstream account', no_channel: 'No available upstream channel', empty_output: 'No text received',
       unexpected_output: 'Unexpected reply', incomplete_media: 'Incomplete media generation',
       content_policy: 'Content policy', authentication: 'Authentication', context_limit: 'Context limit', invalid_request: 'Invalid request', model_unsupported: 'Unsupported model', group_access: 'Group access', quota_or_balance: 'Quota or balance', account_pool_unavailable: 'Account pool unavailable', rate_or_capacity: 'Rate or capacity', timeout: 'Timeout', transport_or_stream: 'Transport or stream', upstream_forbidden: 'Upstream forbidden', not_found: 'Not found', client_cancelled: 'Client cancelled', upstream_5xx: 'Upstream 5xx', internal: 'Internal', other: 'Other'
@@ -141,7 +142,8 @@ export default {
       addProbe: 'Add group',
       removeProbe: 'Remove',
       probeInvalid: 'Enter a single valid model ID, opt in to media if needed and choose a threshold from 2 to 5.',
-      probeCost: 'Up to {count} rounds per idle group per day. If a 503 indicates no available account or channel, the probe tries other eligible accounts in the group until one succeeds or none remain. Extra attempts may incur upstream charges. Probes are excluded from user bills, usage and cache rates.',
+      probeCooldown: 'Probe cooldown until {time}',
+      probeCost: 'Up to {count} rounds per idle group per day. Probes try other eligible accounts in the group on connection failures or a 503 indicating no available account or channel. After two consecutive connection failures, probes use that account only as a last resort for 30 minutes. User routing is unaffected. Extra attempts may incur upstream charges. Probes are excluded from user bills, usage and cache rates.',
       errorsTitle: 'Error categories and ignores',
       errorsHint:
         'Checked “ignore” categories are excluded from error rate and health score, but still appear greyed in the error breakdown. Unmatched errors roll into “Other”.',

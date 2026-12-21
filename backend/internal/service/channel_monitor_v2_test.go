@@ -190,6 +190,10 @@ type idleProbeStoreStub struct {
 	completed int
 }
 
+func (s *idleProbeStoreStub) ListIdleProbes(context.Context, int64, *time.Time) ([]ChannelMonitorV2ProbeRound, error) {
+	return nil, nil
+}
+
 func (s *idleProbeStoreStub) ClaimIdleProbe(_ context.Context, target ChannelMonitorV2ProbeTarget, _ int, _ []string, _ time.Time, _ time.Duration) (string, error) {
 	s.claims = append(s.claims, target.GroupID)
 	if !s.allow {
@@ -215,7 +219,7 @@ func TestChannelMonitorV2ProbesRequireRuntimeScopeIdleAndReservation(t *testing.
 	rt := &channelMonitorV2RuntimeStub{rt: ChannelMonitorRuntime{Enabled: true, Mode: ChannelMonitorModeV2}}
 	worker := NewChannelMonitorV2Aggregator(repo, nil, rt)
 	var calls int
-	worker.probe = func(ctx context.Context, target ChannelMonitorV2ProbeTarget, platform string) ChannelMonitorV2ProbeOutcome {
+	worker.probe = func(ctx context.Context, target ChannelMonitorV2ProbeTarget, platform string, _ map[int64]struct{}) ChannelMonitorV2ProbeOutcome {
 		calls++
 		_, bounded := ctx.Deadline()
 		if bounded && target.GroupID == 7 && platform == PlatformOpenAI {
@@ -244,6 +248,37 @@ func TestChannelMonitorV2ProbesRequireRuntimeScopeIdleAndReservation(t *testing.
 	require.Equal(t, []int64{7, 7, 7}, store.claims)
 	require.Equal(t, 1, calls)
 	require.Equal(t, 1, store.completed)
+}
+
+func TestChannelMonitorV2ProbeCooldown(t *testing.T) {
+	now := time.Now().UTC()
+	const model = "some-model"
+	fail := ChannelMonitorV2ProbeAttempt{AccountID: 1, Model: model, Reason: "dns_error"}
+	ok := ChannelMonitorV2ProbeAttempt{AccountID: 2, Model: model, StatusCode: 200}
+	rounds := []ChannelMonitorV2ProbeRound{{CheckedAt: now.Add(-5 * time.Minute), Model: model, Attempts: []ChannelMonitorV2ProbeAttempt{fail, ok}}}
+	h := recentIdleProbeAttempts(rounds, model, now)
+	require.Empty(t, h.cooling(now))
+	require.Empty(t, recentIdleProbeAttempts(rounds, "other", now))
+	require.Empty(t, recentIdleProbeAttempts(rounds, model, now.Add(2*time.Hour)))
+	attempts := []ChannelMonitorV2ProbeAttempt{fail, ok}
+	attempts[0].Reason = "connection_refused"
+	h.recordCooldowns(attempts, now)
+	require.Equal(t, now.Add(30*time.Minute), *attempts[0].CooldownUntil)
+	require.Nil(t, attempts[1].CooldownUntil)
+	rounds = append([]ChannelMonitorV2ProbeRound{{CheckedAt: now, Model: model, Attempts: attempts}}, rounds...)
+	h = recentIdleProbeAttempts(rounds, model, now)
+	require.Contains(t, h.cooling(now.Add(time.Minute)), int64(1))
+	require.Empty(t, h.cooling(now.Add(30*time.Minute)))
+	retry := []ChannelMonitorV2ProbeAttempt{fail}
+	h.recordCooldowns(retry, now.Add(5*time.Minute))
+	require.Equal(t, attempts[0].CooldownUntil, retry[0].CooldownUntil)
+	retry[0] = fail
+	h.recordCooldowns(retry, now.Add(31*time.Minute))
+	require.Nil(t, retry[0].CooldownUntil)
+	rounds[0].Attempts[0] = ChannelMonitorV2ProbeAttempt{AccountID: 1, Model: model, StatusCode: 200}
+	h = recentIdleProbeAttempts(rounds, model, now)
+	h.recordCooldowns(retry, now.Add(time.Minute))
+	require.Nil(t, retry[0].CooldownUntil)
 }
 
 func TestParseChannelMonitorV2GroupBy(t *testing.T) {

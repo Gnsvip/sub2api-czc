@@ -24,6 +24,9 @@
             <span :class="attempt.reason ? 'text-red-600 dark:text-red-400' : stateColors.healthy">
               {{ attempt.reason ? t('channelMonitorV2.errorCategories.' + attempt.reason) : t('channelMonitorV2.settings.probePassed') }}
             </span>
+            <time v-if="attempt.cooldown_until" :datetime="attempt.cooldown_until" class="text-gray-500 dark:text-gray-400">
+              {{ t('channelMonitorV2.settings.probeCooldown', { time: new Date(attempt.cooldown_until).toLocaleString() }) }}
+            </time>
           </li>
         </ol>
         <p v-else class="mt-2 text-gray-500">{{ t('channelMonitorV2.settings.probeLegacy') }}</p>

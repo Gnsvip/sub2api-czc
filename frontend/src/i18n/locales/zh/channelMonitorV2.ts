@@ -75,6 +75,7 @@ export default {
     },
     errorDetail: { http: 'HTTP {code}', upstream: '上游 {code}', noMessage: '无错误消息', empty: '仅展示分类占比（样本消息仅管理员可见）' },
     errorCategories: {
+      dns_error: 'DNS 解析失败', connection_refused: '连接被拒绝', dial_timeout: '建立连接超时', tls_handshake: 'TLS 握手失败',
       no_account: '上游无可用账号', no_channel: '上游无可用渠道', empty_output: '未收到有效文本',
       unexpected_output: '回复不符合预期', incomplete_media: '媒体生成未完成',
       content_policy: '内容策略', authentication: '认证失败', context_limit: '上下文超限', invalid_request: '请求格式', model_unsupported: '模型不支持', group_access: '分组权限', quota_or_balance: '额度或余额', account_pool_unavailable: '账号池不可用', rate_or_capacity: '限流或容量', timeout: '超时', transport_or_stream: '传输或流', upstream_forbidden: '上游拒绝', not_found: '资源不存在', client_cancelled: '客户端取消', upstream_5xx: '上游 5xx', internal: '内部错误', other: '其他'
@@ -139,7 +140,8 @@ export default {
       addProbe: '添加分组',
       removeProbe: '移除',
       probeInvalid: '请填写有效的单个模型 ID，媒体模型需单独勾选，失败次数限 2 至 5。',
-      probeCost: '每组全天空闲时最多探测 {count} 轮。上游返回 503 并明确无可用账号或渠道时，依次尝试同组其他可用账号，直到成功或全部试完。换号可能产生额外上游费用，探测不计入用户账单、用量和缓存率。',
+      probeCooldown: '探测冷却至 {time}',
+      probeCost: '每组全天空闲时最多探测 {count} 轮。建连失败或 503 明确提示无可用账号或渠道时，依次尝试同组其他可用账号。同一账号连续两次建连失败后，30 分钟内仅作探测备选，不影响用户调度。换号可能产生额外上游费用，探测不计入用户账单、用量和缓存率。',
       errorsTitle: '错误分类与忽略',
       errorsHint:
         '勾选「忽略」的类别不计入错误率与健康分，仍在错误原因列表中以灰色显示并标记忽略。未匹配的错误归入「其他」。',

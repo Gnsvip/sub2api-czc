@@ -184,6 +184,7 @@ func TestChannelMonitorV2IdleProbeSettings(t *testing.T) {
 }
 
 type idleProbeStoreStub struct {
+	ChannelMonitorV2ProbeStore
 	claims    []int64
 	allow     bool
 	completed int
@@ -198,8 +199,8 @@ func (s *idleProbeStoreStub) ClaimIdleProbe(_ context.Context, target ChannelMon
 	return PlatformOpenAI, nil
 }
 
-func (s *idleProbeStoreStub) FinishIdleProbe(_ context.Context, _ int64, _ time.Time, _, _ time.Duration, ok bool, _ int, _ int64) error {
-	if ok {
+func (s *idleProbeStoreStub) FinishIdleProbe(_ context.Context, _ int64, _ time.Time, _, _ time.Duration, outcome ChannelMonitorV2ProbeOutcome, _ int, _ int64) error {
+	if outcome.Success() {
 		s.completed++
 	}
 	return nil
@@ -214,10 +215,13 @@ func TestChannelMonitorV2ProbesRequireRuntimeScopeIdleAndReservation(t *testing.
 	rt := &channelMonitorV2RuntimeStub{rt: ChannelMonitorRuntime{Enabled: true, Mode: ChannelMonitorModeV2}}
 	worker := NewChannelMonitorV2Aggregator(repo, nil, rt)
 	var calls int
-	worker.probe = func(ctx context.Context, target ChannelMonitorV2ProbeTarget, platform string) (bool, bool) {
+	worker.probe = func(ctx context.Context, target ChannelMonitorV2ProbeTarget, platform string) ChannelMonitorV2ProbeOutcome {
 		calls++
 		_, bounded := ctx.Deadline()
-		return bounded && target.GroupID == 7 && platform == PlatformOpenAI, true
+		if bounded && target.GroupID == 7 && platform == PlatformOpenAI {
+			return ChannelMonitorV2ProbeOutcome{Attempts: []ChannelMonitorV2ProbeAttempt{{StatusCode: 200}}}
+		}
+		return ChannelMonitorV2ProbeOutcome{}
 	}
 	now := time.Now().UTC()
 	tick := func() { worker.probeTick(context.Background(), now) }

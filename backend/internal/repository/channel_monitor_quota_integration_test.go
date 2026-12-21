@@ -51,9 +51,24 @@ func TestChannelMonitorV2IdleProbeIsolation(t *testing.T) {
 	_, err = integrationDB.ExecContext(ctx, `INSERT INTO channel_monitor_v2_idle_probes
 		(group_id,bucket_start,checked_at,platform,model) VALUES ($1,$2,$2,$3,$4)`, group.ID, previous, group.Platform, target.Model)
 	require.NoError(t, err)
+	failed := service.ChannelMonitorV2ProbeOutcome{Attempts: []service.ChannelMonitorV2ProbeAttempt{
+		{AccountID: 1, Model: target.Model, StatusCode: 503, DurationMS: 50, Reason: "no_channel"},
+		{AccountID: 2, Model: target.Model, StatusCode: 503, DurationMS: 80, Reason: "no_account"},
+	}}
 	for _, at := range []time.Time{previous, slot} {
-		require.NoError(t, r.FinishIdleProbe(ctx, group.ID, at, period, time.Second, false, 2, 8000))
+		require.NoError(t, r.FinishIdleProbe(ctx, group.ID, at, period, time.Second, failed, 2, 8000))
 	}
+	history, err := r.ListIdleProbes(ctx, group.ID, nil)
+	require.NoError(t, err)
+	require.Len(t, history, 2)
+	require.Equal(t, "warning", history[1].Status)
+	require.Equal(t, 1, history[1].ConsecutiveFailures)
+	require.Equal(t, "critical", history[0].Status)
+	require.Equal(t, 2, history[0].ConsecutiveFailures)
+	require.Equal(t, failed.Attempts, history[0].Attempts)
+	older, err := r.ListIdleProbes(ctx, group.ID, &slot)
+	require.NoError(t, err)
+	require.Len(t, older, 1)
 	filter := service.ChannelMonitorV2Filter{Start: slot.Add(-time.Hour), End: slot.Add(30 * time.Minute), Bucket: 30 * time.Minute,
 		RestrictGroups: true, AllowedGroupIDs: []int64{group.ID}}
 	matrix, err := r.GetMatrix(ctx, filter, *cfg, service.ChannelMonitorV2GroupByPlatformGroup, false)
@@ -68,6 +83,27 @@ func TestChannelMonitorV2IdleProbeIsolation(t *testing.T) {
 	require.Zero(t, row.Metrics.RequestCount)
 	require.Zero(t, row.Metrics.CacheRateDenominator)
 	require.Zero(t, row.Metrics.TTFT.SampleCount)
+	recovered := service.ChannelMonitorV2ProbeOutcome{Attempts: []service.ChannelMonitorV2ProbeAttempt{
+		failed.Attempts[0], {AccountID: 2, Model: target.Model, StatusCode: 200, DurationMS: 7350},
+	}}
+	for i, elapsed := range []time.Duration{7999 * time.Millisecond, 8 * time.Second, 9 * time.Second} {
+		at := slot.Add(time.Duration(i+1) * period)
+		_, err = integrationDB.ExecContext(ctx, `INSERT INTO channel_monitor_v2_idle_probes
+			(group_id,bucket_start,checked_at,platform,model) VALUES ($1,$2,$2,$3,$4)`, group.ID, at, group.Platform, target.Model)
+		require.NoError(t, err)
+		recovered.Incomplete = i == 2
+		require.NoError(t, r.FinishIdleProbe(ctx, group.ID, at, period, elapsed, recovered, 2, 8000))
+		require.NoError(t, r.FinishIdleProbe(ctx, group.ID, at, period, elapsed, failed, 2, 8000))
+	}
+	history, err = r.ListIdleProbes(ctx, group.ID, nil)
+	require.NoError(t, err)
+	require.Len(t, history, 5)
+	require.Equal(t, "healthy", history[2].Status)
+	require.Zero(t, history[2].ConsecutiveFailures)
+	require.Equal(t, "warning", history[1].Status)
+	require.Zero(t, history[1].ConsecutiveFailures)
+	require.Equal(t, "incomplete", history[0].Status)
+	require.Zero(t, history[0].ConsecutiveFailures)
 	filter.AllowedGroupIDs = nil
 	matrix, err = r.GetMatrix(ctx, filter, *cfg, service.ChannelMonitorV2GroupByPlatformGroup, false)
 	require.NoError(t, err)

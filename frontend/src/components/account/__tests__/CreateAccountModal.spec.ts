@@ -852,11 +852,62 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(wrapper.find('[data-testid="create-openai-ws-mode"]').exists()).toBe(true)
   })
 
+  it('uses Gemini suggestions with OpenAI API key routing and existing groups', async () => {
+    authIsSimpleMode.value = false
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'Gemini')
+    await wrapper.get('[data-testid="gemini-openai-compatible"]').trigger('click')
+    expect(wrapper.find('[data-testid="openai-provider-preset-custom"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="select-pricing-groups"]').attributes('platform')).toBe('openai')
+    await wrapper.get('[data-testid="select-pricing-groups"]').trigger('click')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('Compatible Gemini')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('example-key')
+    const url = wrapper.get<HTMLInputElement>('[data-testid="api-key-base-url"]')
+    expect(url.element.value).toBe('')
+    const models = wrapper.getComponent(ModelWhitelistSelectorStub)
+    expect(models.props('platform')).toBe('gemini')
+    expect(models.props('modelValue')).toContain('gemini-3-flash')
+    expect(models.props('syncCredentials')).toBeUndefined()
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock).not.toHaveBeenCalled()
+
+    await url.setValue('https://relay.example/v1')
+    expect(models.props('syncCredentials')).toMatchObject({ platform: 'openai', base_url: 'https://relay.example/v1' })
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    const payload = createAccountMock.mock.calls[0]?.[0]
+    expect(payload).toMatchObject({
+      platform: 'openai', type: 'apikey', group_ids: [1, 2],
+      credentials: { base_url: 'https://relay.example/v1', api_key: 'example-key' },
+      extra: { openai_display_provider: 'gemini' }
+    })
+    expect(payload.extra).not.toHaveProperty('openai_compatible_provider')
+    expect(payload.credentials.model_mapping).toMatchObject({ 'gemini-3-flash': 'gemini-3-flash' })
+  })
+
+  it('clears compatibility, the custom endpoint and key on switching to native Gemini or OpenAI', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'Gemini')
+    for (const native of ['admin.accounts.gemini.accountType.apiKeyTitle', 'OpenAI']) {
+      await wrapper.get('[data-testid="gemini-openai-compatible"]').trigger('click')
+      await wrapper.get('[data-testid="api-key-base-url"]').setValue('https://relay.example/v1')
+      await wrapper.get('form#create-account-form input[type="password"]').setValue('example-key')
+      await selectButtonByText(wrapper, native)
+      const url = wrapper.get<HTMLInputElement>('[data-testid="api-key-base-url"]').element
+      expect(url.value).toBe(native === 'OpenAI' ? 'https://api.openai.com' : 'https://generativelanguage.googleapis.com')
+      expect(wrapper.get<HTMLInputElement>('form#create-account-form input[type="password"]').element.value).toBe('')
+    }
+    expect(wrapper.find('[data-testid="openai-provider-preset-custom"]').exists()).toBe(true)
+    expect(wrapper.getComponent(ModelWhitelistSelectorStub).props('modelValue')).not.toContain('gemini-3-flash')
+  })
+
   it('sends true explicitly for normal OpenAI account creation by default', async () => {
     await submitApiKeyAccount('openai')
 
     expect(createAccountMock).toHaveBeenCalledTimes(1)
     expect(createAccountMock.mock.calls[0]?.[0]?.extra?.openai_long_context_billing_enabled).toBe(true)
+    expect(createAccountMock.mock.calls[0]?.[0]?.extra).not.toHaveProperty('openai_display_provider')
     expect(createAccountMock.mock.calls[0]?.[0]?.extra).not.toHaveProperty(
       'openai_compatible_provider'
     )

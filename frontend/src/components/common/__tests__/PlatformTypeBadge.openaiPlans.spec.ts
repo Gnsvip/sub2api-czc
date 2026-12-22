@@ -19,6 +19,20 @@ function mountPlan(platform: AccountPlatform, planType: string) {
 }
 
 describe('PlatformTypeBadge ChatGPT plan tiers', () => {
+  it('only shows a Gemini badge for opted-in OpenAI keys', async () => {
+    const wrapper = mount(PlatformTypeBadge, { props: { platform: 'openai', type: 'apikey', geminiCompatible: true } })
+    expect(wrapper.text()).toContain('Gemini')
+    expect(wrapper.text()).toContain('Key')
+    expect(wrapper.findComponent({ name: 'PlatformIcon' }).props('platform')).toBe('gemini')
+    expect(wrapper.html()).toContain('bg-blue-100')
+    await wrapper.setProps({ type: 'oauth' })
+    expect(wrapper.text()).toContain('OpenAI')
+    await wrapper.setProps({ type: 'apikey', geminiCompatible: false })
+    expect(wrapper.text()).toContain('OpenAI')
+    await wrapper.setProps({ platform: 'gemini' })
+    expect(wrapper.text()).toContain('Gemini')
+  })
+
   it('labels pro / chatgptpro as Pro 200 with the Pro color', () => {
     for (const planType of ['pro', 'chatgptpro', 'PRO']) {
       const wrapper = mountPlan('openai', planType)

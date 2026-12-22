@@ -1,9 +1,12 @@
 <template>
   <div class="inline-flex flex-col gap-0.5 text-xs font-medium">
     <!-- Row 1: Platform + Type -->
-    <div class="inline-flex items-center overflow-hidden rounded-md">
+    <div
+      class="inline-flex items-center overflow-hidden rounded-md"
+      :title="showGemini ? t('admin.accounts.gemini.accountType.compatibleTitle') : undefined"
+    >
       <span :class="['inline-flex items-center gap-1 px-2 py-1', platformClass]">
-        <PlatformIcon :platform="platform" size="xs" />
+        <PlatformIcon :platform="displayPlatform" size="xs" />
         <span>{{ platformLabel }}</span>
       </span>
       <span :class="['inline-flex items-center gap-1 px-1.5 py-1', typeClass]">
@@ -93,6 +96,7 @@ const { t, locale } = useI18n()
 interface Props {
   platform: AccountPlatform
   type: AccountType
+  geminiCompatible?: boolean
   authMode?: string
   planType?: string
   privacyMode?: string
@@ -102,7 +106,9 @@ interface Props {
 
 const props = defineProps<Props>()
 
-const platformLabel = computed(() => sharedPlatformLabel(props.platform))
+const showGemini = computed(() => props.platform === 'openai' && props.type === 'apikey' && props.geminiCompatible)
+const displayPlatform = computed(() => showGemini.value ? 'gemini' : props.platform)
+const platformLabel = computed(() => sharedPlatformLabel(displayPlatform.value))
 
 const normalizedAuthMode = computed(() =>
   (props.authMode || '').trim().toLowerCase().replace(/[\s_-]+/g, '')
@@ -194,7 +200,7 @@ const platformClass = computed(() => {
   if (props.platform === 'anthropic') {
     return 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400'
   }
-  if (props.platform === 'openai') {
+  if (displayPlatform.value === 'openai') {
     return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
   }
   if (props.platform === 'antigravity') {
@@ -222,7 +228,7 @@ const typeClass = computed(() => {
   if (props.platform === 'anthropic') {
     return 'bg-orange-100 text-orange-600 dark:bg-orange-900/30 dark:text-orange-400'
   }
-  if (props.platform === 'openai') {
+  if (displayPlatform.value === 'openai') {
     return 'bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400'
   }
   if (props.platform === 'antigravity') {

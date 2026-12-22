@@ -1491,6 +1491,31 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.openai_responses_supported).toBe(false)
   })
 
+  it.each([false, true])('toggles Gemini display on a custom OpenAI API key (initially %s)', async (enabled) => {
+    const account = buildAccount()
+    account.credentials.base_url = 'https://relay.example/v1'
+    account.credentials.model_mapping = { 'gemini-3-flash': 'upstream-flash' }
+    account.group_ids = [12]
+    account.extra = { keep: 'unchanged', ...(enabled ? { openai_display_provider: 'gemini' } : {}) }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    const toggle = wrapper.get<HTMLInputElement>('[data-testid="edit-gemini-openai-compatible"]')
+    expect(toggle.element.checked).toBe(enabled)
+    await toggle.setValue(!enabled)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    const payload = updateAccountMock.mock.calls[0]?.[1]
+    expect(payload.group_ids).toEqual([12])
+    expect(payload.credentials).toMatchObject({
+      base_url: 'https://relay.example/v1', model_mapping: { 'gemini-3-flash': 'upstream-flash' }
+    })
+    expect(payload.extra.keep).toBe('unchanged')
+    expect(payload.extra.openai_display_provider).toBe(enabled ? undefined : 'gemini')
+    expect(payload.extra).not.toHaveProperty('openai_compatible_provider')
+    wrapper.unmount()
+  })
+
   it('rehydrates a managed provider and submits a different provider preset', async () => {
     const account = buildAccount()
     account.credentials = {
@@ -1507,6 +1532,7 @@ describe('EditAccountModal', () => {
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
 
     const wrapper = mountModal(account)
+    expect(wrapper.find('[data-testid="edit-gemini-openai-compatible"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="openai-provider-preset-mimo"]').attributes('aria-checked')).toBe(
       'true'
     )

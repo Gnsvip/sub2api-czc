@@ -582,6 +582,45 @@ describe('EditAccountModal', () => {
     wrapper.unmount()
   })
 
+  it('moves a compatible key to a native Gemini group through the real selector', async () => {
+    authIsSimpleMode.value = false
+    const account = buildAccount()
+    account.credentials.base_url = 'https://relay.example/v1'
+    account.credentials.model_mapping = { 'gemini-3-flash': 'upstream-flash' }
+    account.group_ids = [66]
+    account.extra = { openai_display_provider: 'gemini' }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account, true)
+    await wrapper.setProps({ groups: [
+      { id: 66, name: 'Images', platform: 'openai', status: 'active' },
+      { id: 77, name: 'Claude', platform: 'anthropic', status: 'active' },
+      { id: 99, name: 'Gemini', platform: 'gemini', status: 'active' }
+    ] as any })
+    const selector = wrapper.get('[data-tour="account-form-groups"]')
+    const toggle = wrapper.get('[data-testid="edit-gemini-openai-compatible"]')
+    const ids = () => selector.findAll('input[type="checkbox"]').map(input => input.attributes('value'))
+    expect(ids()).toEqual(['99', '66'])
+    await toggle.setValue(false)
+    expect(ids()).toEqual(['66'])
+    await toggle.setValue(true)
+    await selector.get('input[value="66"]').setValue(false)
+    await selector.get('input[value="99"]').setValue(true)
+    await toggle.setValue(false)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).not.toHaveBeenCalled()
+    await toggle.setValue(true)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock.mock.calls[0]?.[1]).toMatchObject({
+      group_ids: [99],
+      credentials: { model_mapping: { 'gemini-3-flash': 'upstream-flash' } },
+      extra: { openai_display_provider: 'gemini' }
+    })
+    wrapper.unmount()
+  })
+
   it('allows removing assigned inactive groups and undoing the selection before saving', async () => {
     authIsSimpleMode.value = false
     const account = buildAccount()

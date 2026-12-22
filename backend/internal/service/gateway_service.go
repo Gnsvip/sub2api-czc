@@ -1650,7 +1650,8 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 	if platform != "" {
 		filtered := make([]Account, 0)
 		for _, acc := range accounts {
-			if acc.Platform == platform || mixedListingAccountAllowed(platform, &acc) {
+			if acc.Platform == platform || mixedListingAccountAllowed(platform, &acc) ||
+				(platform == PlatformGemini && acc.geminiOpenAIKeyInGroup(groupID)) {
 				filtered = append(filtered, acc)
 			}
 		}

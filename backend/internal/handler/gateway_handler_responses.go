@@ -260,6 +260,10 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		//（候选池 immutable，mask 只叠加在当前请求 ctx 之上）；无 deny 时
 		// 返回原 ctx，非池请求不经此分支，选号 ctx 与原行为一致。
 		selectCtx := requestCtx
+		if h.openAIGatewayService != nil && schedAPIKey.Group != nil && schedAPIKey.Group.ID == derefGroupID(schedAPIKey.GroupID) &&
+			strings.TrimSpace(gjson.GetBytes(body, "previous_response_id").String()) == "" {
+			selectCtx = service.WithGeminiOpenAIText(selectCtx, schedAPIKey.Group, reqModel)
+		}
 		if isPoolRequest {
 			if maskedCtx, ok := compositePoolSelectionRetryContext(selectCtx, poolDenials); ok {
 				selectCtx = maskedCtx
@@ -348,6 +352,19 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 					respondCompositePoolAttemptPolicyFailure(c, compositePoolAttemptPolicyFailure{QuotaErr: quotaErr}, streamAwareWrite)
 					return
 				}
+			}
+		}
+		geminiKey := !switchedGroup && service.GeminiOpenAITextAccount(selectCtx, account)
+		if schedAPIKey.Group != nil && schedAPIKey.Group.Platform == service.PlatformGemini && account.Platform == service.PlatformOpenAI {
+			// Recheck the hydrated account before sending any payload or using a slot.
+			if !geminiKey || h.rejectCompositePoolCyberSessionBlocked(c, apiKey, body, reqModel, cyberBlockFormatResponses) {
+				releaseCompositePoolSelection(selection)
+				h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
+				if geminiKey {
+					return
+				}
+				fs.FailedAccountIDs[account.ID] = struct{}{}
+				continue
 			}
 		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
@@ -533,13 +550,17 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			}
 			setActualUpstreamEndpoint(c, EndpointAntigravityGenerateContent)
 			result, err = h.antigravityGatewayService.ForwardAsResponses(attemptCtx, c, account, forwardBody, parsedReq)
-		} else if compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) && compositePoolAccountDelegatesResponsesToOpenAI(account) {
+		} else if geminiKey || (compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) && compositePoolAccountDelegatesResponsesToOpenAI(account)) {
+			forwardAccount := account
+			if geminiKey {
+				forwardAccount = account.GeminiOpenAIForwardAccount()
+			}
 			// 纯 OpenAI 族 / 原生 Responses 账号在池激活时委派 OpenAI 网关 Responses
 			// 链：入站同族优先（零或近零转换），响应写回与 failover 错误信封都由该
 			// 链完成，错误信封已是 OpenAI Responses 风格，不再二次包装。
 			// promptCacheKey 由链内从 body 派生（与 OpenAI handler Responses 路径一致）。
 			setOpenAIClientTransportHTTP(c)
-			openAIResult, delegateErr := h.openAIGatewayService.Forward(attemptCtx, c, account, forwardBody)
+			openAIResult, delegateErr := h.openAIGatewayService.Forward(attemptCtx, c, forwardAccount, forwardBody)
 			delegated = true
 			delegatedResult = openAIResult
 			result = adaptOpenAIForwardResultToForwardResult(openAIResult)

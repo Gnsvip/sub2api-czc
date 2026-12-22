@@ -163,6 +163,36 @@ func TestAdminService_UpdateAccountAllowsCompositeGroupAssignment(t *testing.T) 
 	require.ElementsMatch(t, []int64{99}, accountRepo.bindGroupsByAccount[7])
 }
 
+func TestGeminiCompatibleModelsMatchPublicAndAdminLists(t *testing.T) {
+	key := Account{
+		ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, GroupIDs: []int64{99},
+		Credentials: map[string]any{
+			"base_url":      "https://relay.example/v1",
+			"model_mapping": map[string]any{"gemini-relay-custom": "gemini-3-flash", "gpt-other": "gpt-5"},
+		},
+		Extra: map[string]any{"openai_display_provider": "gemini"},
+	}
+	ordinary := key
+	ordinary.ID, ordinary.Extra = 2, nil
+	ordinary.Credentials = map[string]any{
+		"base_url":      "https://other.example/v1",
+		"model_mapping": map[string]any{"gemini-unmarked": "gemini-3-flash"},
+	}
+	group := &Group{ID: 99, Platform: PlatformGemini}
+	repo := &accountRepoStubForCompositeModelsList{accounts: []Account{key, ordinary}}
+	admin := &adminServiceImpl{accountRepo: repo, groupRepo: &groupRepoStubForAdmin{getByIDByID: map[int64]*Group{99: group}}}
+	ctx := context.Background()
+	candidates, err := admin.GetGroupModelsListCandidates(ctx, group.ID, group.Platform)
+	require.NoError(t, err)
+	gateway := &GatewayService{accountRepo: repo, cfg: testConfig()}
+	public := gateway.GetAvailableModels(ctx, &group.ID, group.Platform)
+	for _, models := range [][]string{candidates, public} {
+		require.Contains(t, models, "gemini-relay-custom")
+		require.NotContains(t, models, "gpt-other")
+		require.NotContains(t, models, "gemini-unmarked")
+	}
+}
+
 func TestAdminService_CompositeModelsListCandidatesIncludeConcreteAccountMappings(t *testing.T) {
 	accountRepo := &accountRepoStubForCompositeModelsList{
 		accounts: []Account{

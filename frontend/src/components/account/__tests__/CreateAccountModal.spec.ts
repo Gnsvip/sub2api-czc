@@ -320,6 +320,25 @@ describe('Codex automatic authorization and remembered settings', () => {
     expect(readAccountCreationDefaults(7, 'openai', 'oauth')).toEqual({ remember: true })
   })
 
+  it('keeps compatible Gemini group preferences separate from ordinary OpenAI keys', async () => {
+    const groups = [
+      { id: 66, name: 'Images', platform: 'openai', status: 'active' },
+      { id: 99, name: 'Gemini', platform: 'gemini', status: 'active' }
+    ]
+    const prefs = { group_ids: [66], proxy_ids: [], concurrency: 4, priority: 1 }
+    writeAccountCreationDefaults(7, 'openai', 'apikey', true, prefs)
+    for (const expected of [[], [99]]) {
+      const wrapper = mountModal(groups)
+      await selectButtonByText(wrapper, 'Gemini')
+      await wrapper.get('[data-testid="gemini-openai-compatible"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.getComponent(GroupSelectorStub).props('modelValue')).toEqual(expected)
+      wrapper.unmount()
+      writeAccountCreationDefaults(7, 'gemini-openai', 'apikey', true, { ...prefs, group_ids: [99] })
+    }
+    expect(readAccountCreationDefaults(7, 'openai', 'apikey').settings?.group_ids).toEqual([66])
+  })
+
   it('restores available groups after asynchronous loading and honors clearing', async () => {
     writeAccountCreationDefaults(7, 'openai', 'oauth', true, { group_ids: [1, 2, 3, 404], proxy_ids: [8, 9], concurrency: 27, priority: 4 })
     // Keep computed visibility live in jsdom while v-show toggles the settings.

@@ -229,6 +229,9 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		//（候选池 immutable，mask 只叠加在当前请求 ctx 之上）；无 deny 时
 		// 返回原 ctx，非池请求不经此分支，选号 ctx 与原行为一致。
 		selectCtx := c.Request.Context()
+		if h.openAIGatewayService != nil && schedAPIKey.Group != nil && schedAPIKey.Group.ID == derefGroupID(schedAPIKey.GroupID) {
+			selectCtx = service.WithGeminiOpenAIText(selectCtx, schedAPIKey.Group, reqModel)
+		}
 		if isPoolRequest {
 			if maskedCtx, ok := compositePoolSelectionRetryContext(selectCtx, poolDenials); ok {
 				selectCtx = maskedCtx
@@ -304,6 +307,19 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 					respondCompositePoolAttemptPolicyFailure(c, compositePoolAttemptPolicyFailure{QuotaErr: quotaErr}, streamAwareWrite)
 					return
 				}
+			}
+		}
+		geminiKey := !switchedGroup && service.GeminiOpenAITextAccount(selectCtx, account)
+		if schedAPIKey.Group != nil && schedAPIKey.Group.Platform == service.PlatformGemini && account.Platform == service.PlatformOpenAI {
+			// Recheck the hydrated account before sending any payload or using a slot.
+			if !geminiKey || h.rejectCompositePoolCyberSessionBlocked(c, apiKey, body, reqModel, cyberBlockFormatChat) {
+				releaseCompositePoolSelection(selection)
+				h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
+				if geminiKey {
+					return
+				}
+				fs.FailedAccountIDs[account.ID] = struct{}{}
+				continue
 			}
 		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
@@ -399,7 +415,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 		accountReleaseFunc = wrapReleaseOnDone(slotCtx, accountReleaseFunc)
 
-		if groupPlatform == service.PlatformGemini && account.Platform != service.PlatformGemini {
+		if groupPlatform == service.PlatformGemini && account.Platform != service.PlatformGemini && !geminiKey {
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
 			}
@@ -472,13 +488,18 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			}
 			setActualUpstreamEndpoint(c, EndpointAntigravityGenerateContent)
 			result, err = h.antigravityGatewayService.ForwardAsChatCompletions(attemptCtx, c, account, forwardBody, parsedReq)
-		} else if compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) && compositePoolAccountDelegatesChatCompletionsToOpenAI(account) {
+		} else if geminiKey || (compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) && compositePoolAccountDelegatesChatCompletionsToOpenAI(account)) {
+			forwardAccount := account
+			if geminiKey {
+				forwardAccount = account.GeminiOpenAIForwardAccount()
+				poolPromptCacheKey = h.openAIGatewayService.ExtractSessionID(c, body)
+			}
 			// OpenAI 兼容族账号在池激活时委派 OpenAI 网关 CC 链：入站同族优先
 			//（零转换，adaptive 账号由该链直转供应商原生 CC 端点），响应写回与
 			// failover 错误信封都由该链完成，错误信封已是 OpenAI CC 风格，不再二次
 			// 包装。defaultMappedModel 传 ""，与 OpenAI handler CC 路径一致。
 			openAIResult, delegateErr := h.openAIGatewayService.ForwardAsChatCompletions(
-				attemptCtx, c, account, forwardBody, poolPromptCacheKey, "")
+				attemptCtx, c, forwardAccount, forwardBody, poolPromptCacheKey, "")
 			delegated = true
 			delegatedResult = openAIResult
 			result = adaptOpenAIForwardResultToForwardResult(openAIResult)

@@ -1051,7 +1051,54 @@ func (s *GatewayService) resolvePlatform(ctx context.Context, groupID *int64, gr
 	return ctx, PlatformAnthropic, false, nil
 }
 
+type geminiOpenAIGroupKey struct{}
+
+// WithGeminiOpenAIText is only set by OpenAI text handlers. Native Google
+// requests, forced routes and composite routing retain their original pools.
+func WithGeminiOpenAIText(ctx context.Context, group *Group, model string) context.Context {
+	if group == nil || group.ID <= 0 || group.Platform != PlatformGemini || !isAntigravityGeminiModel(model) {
+		return ctx
+	}
+	if forced, _ := ctx.Value(ctxkey.ForcePlatform).(string); forced != "" || GenericCompositePoolActive(ctx) {
+		return ctx
+	}
+	if _, resolved := ResolvedTargetPlatformFromContext(ctx); resolved {
+		return ctx
+	}
+	return context.WithValue(ctx, geminiOpenAIGroupKey{}, group.ID)
+}
+
+// GeminiOpenAITextAccount is shared by snapshot, sticky and post-hydration checks.
+func GeminiOpenAITextAccount(ctx context.Context, account *Account) bool {
+	id, ok := ctx.Value(geminiOpenAIGroupKey{}).(int64)
+	return ok && account.geminiOpenAIKeyInGroup(&id)
+}
+
 func (s *GatewayService) listSchedulableAccountsWithMode(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, bool, error) {
+	accounts, mixed, err := s.listPlatformAccountsWithMode(ctx, groupID, platform, hasForcePlatform)
+	if err != nil || !mixed || platform != PlatformGemini || hasForcePlatform || groupID == nil || ctx.Value(geminiOpenAIGroupKey{}) != *groupID {
+		return accounts, mixed, err
+	}
+	// Read the existing group-scoped OpenAI bucket. Never add these candidates
+	// to the shared native snapshot or mutate a slice returned by the cache.
+	keys, keyErr := s.listSchedulableAccountsSinglePlatform(ctx, groupID, PlatformOpenAI, false)
+	if keyErr != nil {
+		if len(accounts) == 0 {
+			return nil, mixed, keyErr
+		}
+		slog.Warn("gemini_compatible_bucket_failed", "group_id", *groupID, "error", keyErr)
+		return accounts, mixed, nil
+	}
+	accounts = accounts[:len(accounts):len(accounts)]
+	for i := range keys {
+		if GeminiOpenAITextAccount(ctx, &keys[i]) {
+			accounts = append(accounts, keys[i])
+		}
+	}
+	return accounts, mixed, nil
+}
+
+func (s *GatewayService) listPlatformAccountsWithMode(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, bool, error) {
 	// composite account_pool：跨候选平台逐平台查询合并去重（镜像 OpenAI 族
 	// listSchedulableAccountsForCompositePool）。池请求不走 composite 哨兵平台的
 	// snapshot/repo 查询（该桶不存在）；池请求不做混合调度展开，候选平台各自的
@@ -1259,6 +1306,9 @@ func (s *GatewayService) isAccountAllowedForPlatform(account *Account, platform 
 func (s *GatewayService) gatewaySchedulingPlatformMatchesAccount(ctx context.Context, account *Account, platform string, useMixed bool) bool {
 	if GenericCompositePoolActive(ctx) {
 		return genericCompositePoolAllowsAccount(ctx, account)
+	}
+	if useMixed && platform == PlatformGemini && GeminiOpenAITextAccount(ctx, account) {
+		return true
 	}
 	return s.isAccountAllowedForPlatform(account, platform, useMixed)
 }
@@ -2317,8 +2367,16 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 	return selected, nil
 }
 
-// selectAccountWithMixedScheduling 选择账户（支持混合调度）
-// 查询原生平台账户 + 启用 mixed_scheduling 的 antigravity 账户
+// Legacy candidate lists can also contain custom mixed providers. Keep those
+// rules intact outside Gemini, where native clients must never use a relay key.
+func (s *GatewayService) legacyMixedCandidateAllowed(ctx context.Context, acc *Account, platform string) bool {
+	if platform == PlatformGemini {
+		return s.gatewaySchedulingPlatformMatchesAccount(ctx, acc, platform, true)
+	}
+	return acc.Platform != PlatformAntigravity || acc.IsMixedSchedulingEnabled()
+}
+
+// selectAccountWithMixedScheduling 选择原生账号或当前请求允许的混合调度账号。
 func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, groupID *int64, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, nativePlatform string) (*Account, error) {
 	preferOAuth := nativePlatform == PlatformGemini
 	routingAccountIDs := s.routingAccountIDsForRequest(ctx, groupID, requestedModel, nativePlatform)
@@ -2351,7 +2409,7 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 							_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
 						}
 						if !clearSticky && s.isGatewayAccountProfitEligible(ctx, account) && s.isAccountInGroup(account, groupID) && (requestedModel == "" || s.isModelSupportedByAccountWithContext(ctx, account, requestedModel)) && s.isAccountSchedulableForModelSelection(ctx, account, requestedModel) && s.isAccountSchedulableForQuota(account) && s.isAccountSchedulableForWindowCost(ctx, account, true) && s.isAccountSchedulableForRPM(ctx, account, true) {
-							if account.Platform == nativePlatform || (account.Platform == PlatformAntigravity && account.IsMixedSchedulingEnabled()) {
+							if s.gatewaySchedulingPlatformMatchesAccount(ctx, account, nativePlatform, true) {
 								if s.debugModelRoutingEnabled() {
 									logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] legacy mixed routed sticky hit: group_id=%v model=%s session=%s account=%d", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), accountID)
 								}
@@ -2405,8 +2463,7 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 					fmt.Sprintf("Privacy not set, required by group [%s]", schedGroup.Name))
 				continue
 			}
-			// 过滤：原生平台直接通过，antigravity 需要启用混合调度
-			if acc.Platform == PlatformAntigravity && !acc.IsMixedSchedulingEnabled() {
+			if !s.legacyMixedCandidateAllowed(ctx, acc, nativePlatform) {
 				continue
 			}
 			if requestedModel != "" && !s.isModelSupportedByAccountWithContext(ctx, acc, requestedModel) {
@@ -2475,7 +2532,7 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 						_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
 					}
 					if !clearSticky && s.isGatewayAccountProfitEligible(ctx, account) && s.isAccountInGroup(account, groupID) && (requestedModel == "" || s.isModelSupportedByAccountWithContext(ctx, account, requestedModel)) && s.isAccountSchedulableForModelSelection(ctx, account, requestedModel) && s.isAccountSchedulableForQuota(account) && s.isAccountSchedulableForWindowCost(ctx, account, true) && s.isAccountSchedulableForRPM(ctx, account, true) && !s.isStickyAccountUpstreamRestricted(ctx, groupID, account, requestedModel) {
-						if account.Platform == nativePlatform || (account.Platform == PlatformAntigravity && account.IsMixedSchedulingEnabled()) {
+						if s.gatewaySchedulingPlatformMatchesAccount(ctx, account, nativePlatform, true) {
 							return account, nil
 						}
 					}
@@ -2520,8 +2577,7 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 				fmt.Sprintf("Privacy not set, required by group [%s]", schedGroup.Name))
 			continue
 		}
-		// 过滤：原生平台直接通过，antigravity 需要启用混合调度
-		if acc.Platform == PlatformAntigravity && !acc.IsMixedSchedulingEnabled() {
+		if !s.legacyMixedCandidateAllowed(ctx, acc, nativePlatform) {
 			continue
 		}
 		if requestedModel != "" && !s.isModelSupportedByAccountWithContext(ctx, acc, requestedModel) {

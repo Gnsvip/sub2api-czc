@@ -32,6 +32,18 @@
     <template #cell-status="{ value }">
       <OrderStatusBadge :status="value" />
     </template>
+    <template #cell-order_content="{ value, row }">
+      <button
+        type="button"
+        class="inline-flex max-w-48 items-center gap-1 text-sm font-medium text-primary-700 hover:underline dark:text-primary-400"
+        :title="value || DEFAULT_ORDER_CONTENT"
+        :aria-label="t('payment.orders.viewDetail', { id: row.id, name: value || DEFAULT_ORDER_CONTENT })"
+        @click="emit('detail', row)"
+      >
+        <span class="truncate">{{ value || DEFAULT_ORDER_CONTENT }}</span>
+        <Icon name="chevronRight" size="xs" class="shrink-0" />
+      </button>
+    </template>
     <template #cell-created_at="{ value }">
       <span class="text-xs text-gray-500 dark:text-gray-400">{{ formatDate(value) }}</span>
     </template>
@@ -47,10 +59,13 @@ import { useI18n } from 'vue-i18n'
 import type { PaymentOrder } from '@/types/payment'
 import type { Column } from '@/components/common/types'
 import DataTable from '@/components/common/DataTable.vue'
+import Icon from '@/components/icons/Icon.vue'
+import { DEFAULT_ORDER_CONTENT } from './orderUtils'
 import OrderStatusBadge from '@/components/payment/OrderStatusBadge.vue'
 import { currencySymbol } from '@/components/payment/currency'
 
 const { t } = useI18n()
+const emit = defineEmits<{ detail: [order: PaymentOrder] }>()
 
 const props = defineProps<{
   orders: PaymentOrder[]
@@ -78,7 +93,8 @@ const columns = computed((): Column[] => {
     { key: 'pay_amount', label: t('payment.orders.payAmount') },
     { key: 'payment_type', label: t('payment.orders.paymentMethod') },
     { key: 'status', label: t('payment.orders.status') },
-    { key: 'created_at', label: t('payment.orders.createdAt') },
+    { key: 'order_content', label: t('payment.admin.orderDetail') },
+    { key: 'created_at', label: t('payment.orders.orderTime') },
     { key: 'actions', label: t('common.actions') },
   )
   return cols

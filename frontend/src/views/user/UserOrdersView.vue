@@ -16,9 +16,13 @@
       </div>
 
       <!-- Table -->
-      <OrderTable :orders="orders" :loading="loading">
+      <OrderTable :orders="orders" :loading="loading" @detail="openDetail">
         <template #actions="{ row }">
           <div class="flex items-center gap-2">
+            <button type="button" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary-700 hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-dark-600" @click="openDetail(row)">
+              <Icon name="eye" size="sm" />
+              {{ t('common.view') }}
+            </button>
             <button v-if="row.status === 'PENDING'" @click="handleCancel(row.id)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-yellow-600 hover:bg-yellow-50 dark:text-yellow-400 dark:hover:bg-yellow-900/20">
               <Icon name="x" size="sm" />
               <span>{{ t('payment.orders.cancel') }}</span>
@@ -41,6 +45,11 @@
         @update:pageSize="handlePageSizeChange"
       />
     </div>
+
+    <BaseDialog :show="detailId !== null" :title="t('payment.admin.orderDetail')" @close="closeDetail">
+      <OrderReceipt v-if="detailOrder" :order="detailOrder" />
+      <p v-else class="py-8 text-center text-sm text-gray-500" role="status">{{ t('common.loading') }}</p>
+    </BaseDialog>
 
     <!-- Cancel Confirm Dialog -->
     <BaseDialog :show="!!cancelTargetId" :title="t('payment.orders.cancel')" width="narrow" @close="cancelTargetId = null">
@@ -96,6 +105,7 @@ import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import InvoiceManagement from '@/components/payment/InvoiceManagement.vue'
 import OrderTable from '@/components/payment/OrderTable.vue'
+import OrderReceipt from '@/components/payment/OrderReceipt.vue'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -104,6 +114,33 @@ const appStore = useAppStore()
 const loading = ref(false)
 const actionLoading = ref(false)
 const orders = ref<PaymentOrder[]>([])
+const detailId = ref<number | null>(null)
+const detailOrder = ref<PaymentOrder | null>(null)
+let detailRequest = 0
+
+function closeDetail() {
+  detailRequest++
+  detailId.value = null
+  detailOrder.value = null
+}
+
+async function openDetail(row: PaymentOrder) {
+  const request = ++detailRequest
+  detailId.value = row.id
+  detailOrder.value = null
+  try {
+    const { data } = await paymentAPI.getOrderDetail(row.id)
+    if (request !== detailRequest) return
+    detailOrder.value = data
+    const index = orders.value.findIndex(item => item.id === row.id)
+    if (index >= 0) orders.value[index] = data
+  } catch (err) {
+    if (request !== detailRequest) return
+    closeDetail()
+    appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
+  }
+}
+
 const refundEligibleProviders = ref<Set<string>>(new Set())
 const currentFilter = ref('')
 const cancelTargetId = ref<number | null>(null)

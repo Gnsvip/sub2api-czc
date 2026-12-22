@@ -1,37 +1,44 @@
 <template>
   <AppLayout>
-    <div class="space-y-6">
-      <!-- Header with Day Switcher -->
-      <div class="flex flex-wrap items-center justify-between gap-2">
+    <div class="mb-4 flex justify-end">
+      <div class="inline-flex items-center gap-0.5 rounded-xl border border-gray-200 bg-white p-1 shadow-sm dark:border-dark-600 dark:bg-dark-800">
+        <button
+          v-for="d in DAYS_OPTIONS"
+          :key="d"
+          type="button"
+          class="btn btn-sm h-9 whitespace-nowrap px-2 sm:px-3"
+          :class="days === d
+            ? 'bg-primary-600 text-white'
+            : 'btn-ghost'"
+          :aria-pressed="days === d"
+          @click="days = d"
+        >
+          {{ d }}{{ t('payment.admin.daySuffix') }}
+        </button>
+        <span class="mx-1 h-5 w-px bg-gray-200 dark:bg-dark-600" aria-hidden="true"></span>
         <button
           type="button"
-          class="btn btn-secondary btn-sm gap-1.5"
+          class="btn btn-ghost h-9 w-9 rounded-lg p-0"
+          :title="amountToggleLabel"
+          :aria-label="amountToggleLabel"
           @click="toggleAllAmounts"
         >
-          <Icon :name="allHidden ? 'eye' : 'eyeOff'" size="sm" aria-hidden="true" />
-          {{ t(allHidden ? 'payment.admin.showAllAmounts' : 'payment.admin.hideAllAmounts') }}
+          <Icon :name="allHidden ? 'eyeOff' : 'eye'" size="md" aria-hidden="true" />
         </button>
-        <div class="ml-auto flex items-center gap-2">
-          <div class="flex rounded-lg border border-gray-200 dark:border-dark-600">
-            <button
-              v-for="d in DAYS_OPTIONS"
-              :key="d"
-              type="button"
-              class="px-3 py-1.5 text-xs font-medium transition-colors first:rounded-l-lg last:rounded-r-lg"
-              :class="days === d
-                ? 'bg-primary-600 text-white'
-                : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700'"
-              @click="days = d"
-            >
-              {{ d }}{{ t('payment.admin.daySuffix') }}
-            </button>
-          </div>
-          <button @click="loadDashboard" :disabled="loading" class="btn btn-secondary" :title="t('common.refresh')">
-            <Icon name="refresh" size="md" :class="loading ? 'animate-spin' : ''" />
-          </button>
-        </div>
+        <button
+          type="button"
+          class="btn btn-ghost h-9 w-9 rounded-lg p-0"
+          :disabled="loading"
+          :title="t('common.refresh')"
+          :aria-label="t('common.refresh')"
+          @click="loadDashboard"
+        >
+          <Icon name="refresh" size="md" :class="loading ? 'animate-spin' : ''" aria-hidden="true" />
+        </button>
       </div>
+    </div>
 
+    <div class="space-y-6">
       <!-- Dashboard Content -->
       <div v-if="loading" class="flex items-center justify-center py-12">
         <LoadingSpinner />
@@ -129,6 +136,7 @@ const hidden = useLocalStorage<AmountPreferences>(
   { mergeDefaults: true, writeDefaults: false, listenToStorageChanges: false }
 )
 const allHidden = computed(() => amountSections.every(section => hidden.value[section]))
+const amountToggleLabel = computed(() => t(allHidden.value ? 'payment.admin.showAllAmounts' : 'payment.admin.hideAllAmounts'))
 
 function toggleAllAmounts() {
   const mask = !allHidden.value

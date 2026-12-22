@@ -6,6 +6,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -852,6 +854,72 @@ func TestPaymentOrderQueryReferenceUsesOutTradeNoForOfficialProviders(t *testing
 	require.Equal(t, "sub2_out_trade_no", paymentOrderQueryReference(order, paymentFulfillmentTestProvider{
 		key: payment.TypeWxpay,
 	}))
+}
+
+func TestOrderContentSettings(t *testing.T) {
+	ctx := context.Background()
+	cfg := NewPaymentConfigService(nil, &paymentConfigSettingRepoStub{}, nil)
+	initial, err := cfg.GetPaymentConfig(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "模型服务", initial.OrderContent)
+	custom := "  自定义 AI 服务  "
+	require.NoError(t, cfg.UpdatePaymentConfig(ctx, UpdatePaymentConfigRequest{OrderContent: &custom}))
+	for _, invalid := range []string{" ", "foo\nbar", "\u202E", strings.Repeat("字", 41)} {
+		require.Error(t, cfg.UpdatePaymentConfig(ctx, UpdatePaymentConfigRequest{OrderContent: &invalid}))
+	}
+	saved, err := cfg.GetPaymentConfig(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "自定义 AI 服务", saved.OrderContent)
+}
+
+func TestScopedPaymentOrderContentPostgres(t *testing.T) {
+	_, db := scopedAdminAccountTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for _, name := range []string{
+		"092_payment_orders", "093_payment_audit_logs", "096_payment_provider_instances",
+		"102_add_out_trade_no_to_payment_orders", "112_add_payment_order_provider_key_snapshot",
+		"117_add_payment_order_provider_snapshot", "263_add_payment_order_bonus_amount", "292_payment_order_contents",
+	} {
+		migration, err := os.ReadFile("../../migrations/" + name + ".sql")
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, string(migration))
+		require.NoError(t, err)
+	}
+	_, err := db.ExecContext(ctx, "CREATE UNIQUE INDEX order_action ON payment_audit_logs(order_id, action)")
+	require.NoError(t, err)
+	svc := &PaymentService{entClient: dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))}
+	create := func(content string) *dbent.PaymentOrder {
+		t.Helper()
+		req := CreateOrderRequest{UserID: 1, OrderType: payment.OrderTypeBalance, PaymentType: payment.TypeAlipay}
+		order, err := svc.createOrderInTx(ctx, req, &User{ID: 1}, nil, &PaymentConfig{OrderContent: content}, 100, 90, 0, 90, 10, nil)
+		require.NoError(t, err)
+		return order
+	}
+	first, second := create("模型服务"), create("AI 算力")
+	names, err := svc.OrderContents(ctx, first, second)
+	require.NoError(t, err)
+	require.Equal(t, map[int64]string{first.ID: "模型服务", second.ID: "AI 算力"}, names)
+
+	_, err = svc.UpdateOrderContent(ctx, first.ID, 9, "模型服务", "自定义服务")
+	require.NoError(t, err)
+	_, err = svc.UpdateOrderContent(ctx, first.ID, 9, "模型服务", "过期修改")
+	require.Error(t, err)
+	_, err = svc.UpdateOrderContent(ctx, first.ID, 9, "自定义服务", "API 调用额度")
+	require.NoError(t, err)
+	logs, err := svc.GetOrderAuditLogs(ctx, first.ID)
+	require.NoError(t, err)
+	require.Len(t, logs, 2)
+	require.Equal(t, "admin:9", logs[0].Operator)
+	names, err = svc.OrderContents(ctx, first, second)
+	require.NoError(t, err)
+	require.Equal(t, map[int64]string{first.ID: "API 调用额度", second.ID: "AI 算力"}, names)
+	after, err := svc.GetOrder(ctx, first.ID, 1)
+	require.NoError(t, err)
+	require.Equal(t, first.Amount, after.Amount)
+	require.Equal(t, first.PayAmount, after.PayAmount)
+	require.Equal(t, first.Status, after.Status)
+	require.Equal(t, first.OutTradeNo, after.OutTradeNo)
 }
 
 func newPaymentOrderLifecycleTestClient(t *testing.T) *dbent.Client {

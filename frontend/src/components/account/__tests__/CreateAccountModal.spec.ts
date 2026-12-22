@@ -866,6 +866,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(url.element.value).toBe('')
     const models = wrapper.getComponent(ModelWhitelistSelectorStub)
     expect(models.props('platform')).toBe('gemini')
+    expect(models.props('modelValue')).toContain('gemini-3-flash')
     expect(models.props('syncCredentials')).toBeUndefined()
     await wrapper.get('form#create-account-form').trigger('submit.prevent')
     await flushPromises()
@@ -882,7 +883,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
       extra: { openai_display_provider: 'gemini' }
     })
     expect(payload.extra).not.toHaveProperty('openai_compatible_provider')
-    expect(Object.keys(payload.credentials.model_mapping)).toContain('gemini-3-flash')
+    expect(payload.credentials.model_mapping).toMatchObject({ 'gemini-3-flash': 'gemini-3-flash' })
   })
 
   it('clears compatibility, the custom endpoint and key on switching to native Gemini or OpenAI', async () => {
@@ -898,6 +899,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
       expect(wrapper.get<HTMLInputElement>('form#create-account-form input[type="password"]').element.value).toBe('')
     }
     expect(wrapper.find('[data-testid="openai-provider-preset-custom"]').exists()).toBe(true)
+    expect(wrapper.getComponent(ModelWhitelistSelectorStub).props('modelValue')).not.toContain('gemini-3-flash')
   })
 
   it('sends true explicitly for normal OpenAI account creation by default', async () => {

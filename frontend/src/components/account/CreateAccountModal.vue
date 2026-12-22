@@ -4758,6 +4758,8 @@ function selectOpenAIPlatform() {
     apiKeyValue.value = ''
     upstreamModelsPreviewed.value = false
     modelMappings.value = []
+    // Both choices use platform=openai, so the platform watcher won't run here.
+    allowedModels.value = modelRestrictionMode.value === 'whitelist' ? [...getModelsByPlatform('openai')] : []
   }
   form.platform = 'openai'
 }
@@ -5765,7 +5767,7 @@ const handleSelectGeminiOAuthType = (oauthType: 'code_assist' | 'google_one' | '
 
 // Auto-fill related models when switching to whitelist mode or changing platform
 watch(
-  [modelRestrictionMode, () => form.platform, geminiCompatible],
+  [modelRestrictionMode, () => form.platform],
   ([newMode]) => {
     if (newMode === 'whitelist') {
       allowedModels.value = [...getModelsByPlatform(modelPlatform.value)]

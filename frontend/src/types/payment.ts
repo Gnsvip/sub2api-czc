@@ -97,6 +97,8 @@ export interface CheckoutInfoResponse {
 
 export interface PaymentOrder {
   id: number
+  order_content?: string
+  subscription_days?: number
   user_id: number
   amount: number
   pay_amount: number

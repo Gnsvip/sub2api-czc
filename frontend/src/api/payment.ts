@@ -59,6 +59,10 @@ export const paymentAPI = {
     return apiClient.get<PaymentOrder>(`/payment/orders/${id}`)
   },
 
+  getOrderDetail(id: number) {
+    return apiClient.get<PaymentOrder>(`/payment/orders/${id}`, { params: { include_content: true } })
+  },
+
   /** Cancel a pending order */
   cancelOrder(id: number) {
     return apiClient.post(`/payment/orders/${id}/cancel`)

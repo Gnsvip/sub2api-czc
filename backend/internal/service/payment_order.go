@@ -229,6 +229,12 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 	if err != nil {
 		return nil, fmt.Errorf("set recharge code: %w", err)
 	}
+	// Freeze the display name in the order transaction, independent of provider metadata.
+	if content := defaultOrderContent(cfg.OrderContent); content != originalOrderContent {
+		if _, err = tx.Client().ExecContext(ctx, "INSERT INTO payment_order_contents (order_id, content) VALUES ($1, $2)", order.ID, content); err != nil {
+			return nil, fmt.Errorf("save order content: %w", err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit order transaction: %w", err)
 	}

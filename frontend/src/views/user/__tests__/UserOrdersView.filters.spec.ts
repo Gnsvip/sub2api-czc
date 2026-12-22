@@ -3,8 +3,10 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import UserOrdersView from '../UserOrdersView.vue'
 import Select from '@/components/common/Select.vue'
 import Pagination from '@/components/common/Pagination.vue'
+import OrderTable from '@/components/payment/OrderTable.vue'
+import * as orderImage from '@/components/payment/orderImage'
 
-const api = vi.hoisted(() => ({ getMyOrders: vi.fn(), getRefundEligibleProviders: vi.fn() }))
+const api = vi.hoisted(() => ({ getMyOrders: vi.fn(), getOrderDetail: vi.fn(), getRefundEligibleProviders: vi.fn() }))
 vi.mock('@/api/payment', () => ({ paymentAPI: api }))
 const invoices = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }))
 vi.mock('@/api/client', () => ({ apiClient: invoices }))
@@ -39,6 +41,39 @@ async function openOrders() {
   await flushPromises()
   return wrapper
 }
+
+describe('order detail images', () => {
+  it('exports only the selected order with its number masked by default', async () => {
+    const order = {
+      id: 5, order_content: 'AI 算力', out_trade_no: 'private-123456',
+      payment_trade_no: 'provider-secret', user_email: 'private@example.invalid',
+      created_at: '2026-08-10T06:05:54Z', status: 'COMPLETED', order_type: 'balance',
+      currency: 'CNY', pay_amount: 90, amount: 100, payment_type: 'alipay',
+    }
+    api.getOrderDetail.mockResolvedValue({ data: order })
+    const canvas = document.createElement('canvas')
+    canvas.toDataURL = () => 'data:image/png;base64,AA=='
+    const render = vi.spyOn(orderImage, 'drawOrderImage').mockReturnValue(canvas)
+    try {
+      const wrapper = await openOrders()
+      wrapper.getComponent(OrderTable).vm.$emit('detail', { id: 5 })
+      await flushPromises()
+      expect(api.getOrderDetail).toHaveBeenCalledWith(5)
+      expect(wrapper.text()).toContain('AI 算力')
+      expect(wrapper.text()).not.toContain('payment.orders.editOne')
+      await wrapper.findAll('button').find(b => b.text() === 'payment.orders.preview')!.trigger('click')
+      const data = render.mock.calls[0][0]
+      expect(data.content).toBe('AI 算力')
+      expect(data.amount).toContain('¥90.00')
+      expect(JSON.stringify(data)).toContain('•••• 123456')
+      expect(JSON.stringify(data)).not.toMatch(/private|provider-secret/)
+      await wrapper.get('input[type="checkbox"]').setValue(true)
+      expect(JSON.stringify(render.mock.calls[1][0])).toContain('private-123456')
+    } finally {
+      render.mockRestore()
+    }
+  })
+})
 
 describe('order status filtering', () => {
   it('loads the first page with the selected status', async () => {

@@ -15,6 +15,7 @@ import type { BasePaginationResponse } from '@/types'
 
 /** Admin-facing payment config returned by GET /admin/payment/config */
 export interface AdminPaymentConfig {
+  order_content?: string
   invoice_enabled?: boolean
   enabled: boolean
   min_amount: number
@@ -36,6 +37,7 @@ export interface AdminPaymentConfig {
 
 /** Fields accepted by PUT /admin/payment/config (all optional via pointer semantics) */
 export interface UpdatePaymentConfigRequest {
+  order_content?: string
   invoice_enabled?: boolean
   enabled?: boolean
   min_amount?: number
@@ -53,6 +55,14 @@ export interface UpdatePaymentConfigRequest {
   product_name_suffix?: string
   help_image_url?: string
   help_text?: string
+}
+
+export interface OrderAuditLog {
+  id: number
+  action: string
+  detail: string | null
+  operator: string | null
+  created_at: string
 }
 
 export interface RefundResult {
@@ -104,7 +114,13 @@ export const adminPaymentAPI = {
 
   /** Get a specific order by ID */
   getOrder(id: number) {
-    return apiClient.get<PaymentOrder>(`/admin/payment/orders/${id}`)
+    return apiClient.get<{ order: PaymentOrder; auditLogs?: OrderAuditLog[]; audit_logs?: OrderAuditLog[] }>(`/admin/payment/orders/${id}`)
+  },
+
+  updateOrderContent(id: number, expected: string, content: string) {
+    return apiClient.put<{ order_content: string }>(`/admin/payment/orders/${id}/content`, {
+      expected_content: expected, order_content: content,
+    })
   },
 
   /** Cancel an order (admin) */

@@ -421,7 +421,11 @@ func (h *PaymentHandler) GetMyOrders(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Paginated(c, sanitizePaymentOrdersForResponse(orders), int64(total), page, pageSize)
+	contents, err := h.paymentService.OrderContents(c.Request.Context(), orders...)
+	if response.ErrorFrom(c, err) {
+		return
+	}
+	response.Paginated(c, sanitizePaymentOrdersForResponse(orders, contents), int64(total), page, pageSize)
 }
 
 // GetOrder returns a single order for the authenticated user.
@@ -443,7 +447,17 @@ func (h *PaymentHandler) GetOrder(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, sanitizePaymentOrderForResponse(order))
+	result := sanitizePaymentOrderForResponse(order)
+	// This endpoint also serves frequent checkout polls. Load the display name
+	// only when opening the order details, after checking ownership above.
+	if c.Query("include_content") == "true" {
+		contents, err := h.paymentService.OrderContents(c.Request.Context(), order)
+		if response.ErrorFrom(c, err) {
+			return
+		}
+		result.OrderContent = contents[order.ID]
+	}
+	response.Success(c, result)
 }
 
 // CancelOrder cancels a pending order for the authenticated user.
@@ -692,6 +706,8 @@ func isMobile(c *gin.Context) bool {
 
 type PaymentOrderResult struct {
 	ID                  int64      `json:"id"`
+	OrderContent        string     `json:"order_content,omitempty"`
+	SubscriptionDays    *int       `json:"subscription_days,omitempty"`
 	UserID              int64      `json:"user_id"`
 	Amount              float64    `json:"amount"`
 	PayAmount           float64    `json:"pay_amount"`
@@ -715,10 +731,11 @@ type PaymentOrderResult struct {
 	ProviderInstanceID  *string    `json:"provider_instance_id,omitempty"`
 }
 
-func sanitizePaymentOrdersForResponse(orders []*dbent.PaymentOrder) []PaymentOrderResult {
+func sanitizePaymentOrdersForResponse(orders []*dbent.PaymentOrder, contents map[int64]string) []PaymentOrderResult {
 	out := make([]PaymentOrderResult, 0, len(orders))
 	for _, order := range orders {
 		if item := sanitizePaymentOrderForResponse(order); item != nil {
+			item.OrderContent = contents[order.ID]
 			out = append(out, *item)
 		}
 	}
@@ -731,6 +748,7 @@ func sanitizePaymentOrderForResponse(order *dbent.PaymentOrder) *PaymentOrderRes
 	}
 	return &PaymentOrderResult{
 		ID:                  order.ID,
+		SubscriptionDays:    order.SubscriptionDays,
 		UserID:              order.UserID,
 		Amount:              order.Amount,
 		PayAmount:           order.PayAmount,

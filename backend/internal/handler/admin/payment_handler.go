@@ -94,7 +94,11 @@ func (h *PaymentHandler) ListOrders(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Paginated(c, sanitizeAdminPaymentOrdersForResponse(orders), int64(total), page, pageSize)
+	contents, err := h.paymentService.OrderContents(c.Request.Context(), orders...)
+	if response.ErrorFrom(c, err) {
+		return
+	}
+	response.Paginated(c, sanitizeAdminPaymentOrdersForResponse(orders, contents), int64(total), page, pageSize)
 }
 
 // GetOrderDetail returns detailed information about a single order.
@@ -109,8 +113,34 @@ func (h *PaymentHandler) GetOrderDetail(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	contents, err := h.paymentService.OrderContents(c.Request.Context(), order)
+	if response.ErrorFrom(c, err) {
+		return
+	}
+	result := sanitizeAdminPaymentOrderForResponse(order)
+	result.OrderContent = contents[order.ID]
 	auditLogs, _ := h.paymentService.GetOrderAuditLogs(c.Request.Context(), orderID)
-	response.Success(c, gin.H{"order": sanitizeAdminPaymentOrderForResponse(order), "auditLogs": auditLogs})
+	response.Success(c, gin.H{"order": result, "auditLogs": auditLogs})
+}
+
+// UpdateOrderContent changes only the display name of one order.
+func (h *PaymentHandler) UpdateOrderContent(c *gin.Context) {
+	id, ok := parseIDParam(c, "id")
+	if !ok {
+		return
+	}
+	var req struct {
+		Expected string `json:"expected_content" binding:"required,max=40"`
+		Content  string `json:"order_content" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid order content")
+		return
+	}
+	content, err := h.paymentService.UpdateOrderContent(c.Request.Context(), id, getAdminIDFromContext(c), req.Expected, req.Content)
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, gin.H{"order_content": content})
+	}
 }
 
 // CancelOrder cancels a pending order (admin).
@@ -144,6 +174,7 @@ func (h *PaymentHandler) RetryFulfillment(c *gin.Context) {
 
 type AdminPaymentOrderResult struct {
 	ID                  int64      `json:"id"`
+	OrderContent        string     `json:"order_content"`
 	UserID              int64      `json:"user_id"`
 	UserEmail           string     `json:"user_email,omitempty"`
 	UserName            string     `json:"user_name,omitempty"`
@@ -186,10 +217,11 @@ type AdminPaymentOrderResult struct {
 	UpdatedAt           time.Time  `json:"updated_at"`
 }
 
-func sanitizeAdminPaymentOrdersForResponse(orders []*dbent.PaymentOrder) []*AdminPaymentOrderResult {
+func sanitizeAdminPaymentOrdersForResponse(orders []*dbent.PaymentOrder, contents map[int64]string) []*AdminPaymentOrderResult {
 	out := make([]*AdminPaymentOrderResult, 0, len(orders))
 	for _, order := range orders {
 		if item := sanitizeAdminPaymentOrderForResponse(order); item != nil {
+			item.OrderContent = contents[order.ID]
 			out = append(out, item)
 		}
 	}

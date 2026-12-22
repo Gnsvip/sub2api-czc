@@ -47,6 +47,17 @@
           :model-value="openAICompatibleProviderSelection"
           @update:model-value="selectOpenAICompatibleProvider"
         />
+        <label
+          v-if="account.platform === 'openai' && !isOpenAICompatibleProviderManaged"
+          class="flex cursor-pointer items-center gap-3 rounded-lg border border-gray-200 p-3 dark:border-dark-600"
+        >
+          <PlatformIcon platform="gemini" size="sm" class="text-blue-500" />
+          <span class="flex-1">
+            <span class="block text-sm font-medium text-gray-900 dark:text-white">{{ t('admin.accounts.gemini.accountType.displayGemini') }}</span>
+            <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.gemini.accountType.displayHint') }}</span>
+          </span>
+          <input v-model="geminiCompatible" type="checkbox" class="h-4 w-4 rounded" data-testid="edit-gemini-openai-compatible" />
+        </label>
         <div v-if="!isCNApiKeyAccount || editApiProtocol !== 'adaptive'">
           <label class="input-label">{{ t('admin.accounts.baseUrl') }}</label>
           <input
@@ -54,6 +65,7 @@
             type="text"
             class="input"
             data-testid="api-key-base-url"
+            :required="geminiCompatible"
             :disabled="isOpenAICompatibleProviderManaged"
             :placeholder="
               account.platform === 'openai'
@@ -398,7 +410,7 @@
               v-show="modelRestrictionMode === 'whitelist'"
               v-model="allowedModels"
               :model-mappings="modelMappings"
-              :platform="account?.platform || 'anthropic'"
+              :platform="modelPlatform"
               :account-id="account?.id"
               :show-sync-button="account.platform !== 'grok' || !account.id"
               @upstream-sync-finished="refreshGrokDiagnostics"
@@ -3703,6 +3715,7 @@ import {
   type OpenAIImageSizeTier
 } from '@/components/account/openaiImageSizeTiers'
 import Toggle from '@/components/common/Toggle.vue'
+import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import Icon from '@/components/icons/Icon.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
 import ProxyAdBanner from '@/components/common/ProxyAdBanner.vue'
@@ -3924,6 +3937,7 @@ onMounted(() => {
 
 // Platform-specific hint for Base URL
 const baseUrlHint = computed(() => {
+  if (geminiCompatible.value) return t('admin.accounts.gemini.accountType.compatibleBaseUrl')
   if (!props.account) return t('admin.accounts.baseUrlHint')
   if (props.account.platform === 'openai') return t('admin.accounts.openai.baseUrlHint')
   if (props.account.platform === 'gemini') return t('admin.accounts.gemini.baseUrlHint')
@@ -4491,6 +4505,7 @@ const openAIImagesUrlToB64JsonEnabled = ref(false)
 const openAIImageSizeTiers = ref<OpenAIImageSizeTier[]>([...OPENAI_IMAGE_SIZE_TIERS])
 const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>(['chat_completions', 'embeddings'])
 const openAICompatibleProviderSelection = ref<OpenAICompatibleProviderSelection>('custom')
+const geminiCompatible = ref(false)
 const isOpenAICompatibleProviderManaged = computed(
   () =>
     props.account?.platform === 'openai' &&
@@ -4786,6 +4801,7 @@ const selectOpenAICompatibleProvider = (selection: OpenAICompatibleProviderSelec
   const preset = getOpenAICompatibleProviderPreset(selection)
   if (!preset) return
 
+  geminiCompatible.value = false
   editBaseUrl.value = preset.baseUrl
   modelRestrictionMode.value = 'mapping'
   allowedModels.value = []
@@ -4834,7 +4850,8 @@ const openAICompactStatusKey = computed(() => {
 })
 
 // Computed: current preset mappings based on platform
-const presetMappings = computed(() => getPresetMappingsByPlatform(props.account?.platform || 'anthropic'))
+const modelPlatform = computed(() => geminiCompatible.value ? 'gemini' : props.account?.platform || 'anthropic')
+const presetMappings = computed(() => getPresetMappingsByPlatform(modelPlatform.value))
 const tempUnschedScopeOptions = computed<Array<{ value: TempUnschedulableScope; label: string; description: string }>>(() => [
   {
     value: 'model',
@@ -5112,6 +5129,8 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   openAIResponsesMode.value = 'auto'
   openAIEndpointCapabilities.value = ['chat_completions', 'embeddings']
   openAICompatibleProviderSelection.value = readOpenAICompatibleProviderSelection(extra)
+  geminiCompatible.value = newAccount.platform === 'openai' && newAccount.type === 'apikey' &&
+    openAICompatibleProviderSelection.value === 'custom' && extra?.openai_display_provider === 'gemini'
   openAICompactModelMappings.value = []
   openaiOAuthResponsesWebSocketV2Mode.value = OPENAI_WS_MODE_OFF
   openaiAPIKeyResponsesWebSocketV2Mode.value = OPENAI_WS_MODE_OFF
@@ -6227,6 +6246,10 @@ const handleSubmit = async () => {
 
     // For apikey type, handle credentials update
     if (props.account.type === 'apikey') {
+      if (geminiCompatible.value && !editBaseUrl.value.trim()) {
+        appStore.showError(t('admin.accounts.gemini.accountType.compatibleBaseUrl'))
+        return
+      }
       const currentCredentials = (props.account.credentials as Record<string, unknown>) || {}
       const newBaseUrl = editBaseUrl.value.trim() || defaultBaseUrl.value
       const shouldApplyModelMapping = !isOpenAIModelRestrictionDisabled.value
@@ -6799,6 +6822,11 @@ const handleSubmit = async () => {
         newExtra,
         props.account.type === 'apikey' ? openAICompatibleProviderSelection.value : 'custom'
       )
+      if (props.account.type === 'apikey' && geminiCompatible.value && !isOpenAICompatibleProviderManaged.value) {
+        newExtra.openai_display_provider = 'gemini'
+      } else if (newExtra.openai_display_provider === 'gemini') {
+        delete newExtra.openai_display_provider
+      }
       if (autoPause5hThreshold.value != null && autoPause5hThreshold.value > 0) {
         newExtra.auto_pause_5h_threshold = autoPause5hThreshold.value / 100
       } else {

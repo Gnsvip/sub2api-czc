@@ -1721,10 +1721,11 @@ export default {
           apiKeyLink: 'Get API Key',
           compatibleTitle: 'OpenAI compatible',
           compatibleDesc: 'Custom URL and API key',
-          compatibleHint: 'Shows the Gemini icon and uses the OpenAI protocol. Select an existing OpenAI or compatible composite group.',
+          compatibleHint: 'Select Gemini, OpenAI or composite groups. In Gemini groups this key only handles Chat Completions and Responses.',
           compatibleBaseUrl: 'Enter the OpenAI-compatible base URL from your provider.',
-          displayGemini: 'Show as Gemini (OpenAI compatible)',
-          displayHint: 'Changes only the icon and platform name in the account list. The API, groups and scheduling stay the same.',
+          displayGemini: 'Gemini (OpenAI compatible)',
+          displayHint: 'Shows the Gemini icon and allows Gemini groups. Native Google endpoints still require native accounts.',
+          removeGroupFirst: 'Deselect Gemini groups before disabling Gemini compatibility.',
           quotaLink: 'Quota guide'
         },
         oauthType: {

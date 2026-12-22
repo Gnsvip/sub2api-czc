@@ -21,6 +21,85 @@ import (
 // 组装手法：池候选 ctx + composite 分组身份 + RunModeSimple 跳过计费，委派链与
 // generic 转换链分别挂 openAIUpstream / gwUpstream 假上游。
 
+func TestGeminiGroupOpenAITextRouting(t *testing.T) {
+	const model = "gemini-3-flash"
+	const groupID = int64(41011)
+	newAccount := func(id, group int64, platform string, priority int) *service.Account {
+		return &service.Account{
+			ID: id, Platform: platform, Type: service.AccountTypeAPIKey, Status: service.StatusActive,
+			Schedulable: true, Priority: priority, Concurrency: 1, GroupIDs: []int64{group},
+			Credentials: map[string]any{
+				"api_key":       "test-key",
+				"base_url":      "https://relay.example/v1",
+				"model_mapping": map[string]any{model: "gemini-3-flash-preview"},
+			},
+		}
+	}
+	for _, path := range []string{"/v1/chat/completions", "/v1/responses"} {
+		t.Run(path, func(t *testing.T) {
+			ordinary := newAccount(1, groupID, service.PlatformOpenAI, 0)
+			foreign := newAccount(2, groupID+1, service.PlatformOpenAI, 0)
+			foreign.Extra = map[string]any{"openai_display_provider": "gemini"}
+			compatible := newAccount(3, groupID, service.PlatformOpenAI, 1)
+			compatible.Extra = map[string]any{"openai_display_provider": "gemini"}
+			native := newAccount(4, groupID, service.PlatformGemini, 10)
+			h := newCompositePoolMessagesHarness(t, []*service.Account{ordinary, foreign, compatible, native})
+			h.group.Platform = service.PlatformGemini
+			h.handler.maxAccountSwitchesGemini = 3
+			h.openAIUpstream.respond = func(compositePoolUpstreamCall, int) *http.Response {
+				return chatCompletionsOKResponse("gemini-3-flash-preview", 11, 7)
+			}
+			body := poolChatCompletionsBody()
+			if path == "/v1/responses" {
+				body = poolResponsesBody()
+			}
+			c, rec := h.newRequest(t, path, strings.ReplaceAll(body, "my-model", model))
+			if path == "/v1/responses" {
+				h.handler.Responses(c)
+			} else {
+				h.handler.ChatCompletions(c)
+			}
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			if path == "/v1/responses" {
+				require.Equal(t, "response", gjson.GetBytes(rec.Body.Bytes(), "object").String())
+			} else {
+				require.Equal(t, "hi from gemini-3-flash-preview", gjson.GetBytes(rec.Body.Bytes(), "choices.0.message.content").String())
+			}
+			calls := h.openAIUpstream.snapshot()
+			require.Len(t, calls, 1)
+			require.Equal(t, compatible.ID, calls[0].AccountID)
+			require.Equal(t, "/v1/chat/completions", calls[0].Path)
+			require.Equal(t, "gemini-3-flash-preview", gjson.GetBytes(calls[0].Body, "model").String())
+			require.Empty(t, h.gwUpstream.snapshot())
+			require.NotContains(t, compatible.Extra, "openai_responses_mode")
+			logs := h.usageRepo.snapshot()
+			require.Len(t, logs, 1)
+			require.Equal(t, compatible.ID, logs[0].AccountID)
+			require.Equal(t, model, logs[0].Model)
+			require.Equal(t, 11, logs[0].InputTokens)
+			require.Equal(t, 7, logs[0].OutputTokens)
+
+			// A Google request has no text marker. With the marker, excluding the
+			// compatible key must leave the native account available for failover.
+			ctx := c.Request.Context()
+			svc := h.handler.gatewayService
+			sel, err := svc.SelectAccountWithLoadAwareness(ctx, &h.group.ID, "", model, nil, "", 0)
+			require.NoError(t, err)
+			require.Equal(t, native.ID, sel.Account.ID)
+			releaseCompositePoolSelection(sel)
+			textCtx := service.WithGeminiOpenAIText(ctx, h.group, model)
+			excluded := map[int64]struct{}{compatible.ID: {}}
+			sel, err = svc.SelectAccountWithLoadAwareness(textCtx, &h.group.ID, "", model, excluded, "", 0)
+			require.NoError(t, err)
+			require.Equal(t, native.ID, sel.Account.ID)
+			releaseCompositePoolSelection(sel)
+			require.False(t, service.GeminiOpenAITextAccount(service.WithGeminiOpenAIText(ctx, h.group, "gpt-5"), compatible))
+			compatible.Extra["openai_responses_mode"] = "force_responses"
+			require.Same(t, compatible, compatible.GeminiOpenAIForwardAccount())
+		})
+	}
+}
+
 func poolResponsesBody() string {
 	return `{"model":"my-model","stream":false,"input":"hello","max_output_tokens":64}`
 }

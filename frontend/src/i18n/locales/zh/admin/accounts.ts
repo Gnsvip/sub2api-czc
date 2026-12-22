@@ -1835,10 +1835,11 @@ export default {
           apiKeyLink: '获取 API Key',
           compatibleTitle: 'OpenAI 兼容',
           compatibleDesc: '自定义地址与密钥',
-          compatibleHint: '显示 Gemini 图标，使用 OpenAI 兼容接口。请选择现有的 OpenAI 或兼容的组合分组。',
+          compatibleHint: '可加入 Gemini、OpenAI 或组合分组。在 Gemini 分组内，兼容账号只接收 Chat Completions 和 Responses 请求。',
           compatibleBaseUrl: '请填写上游提供的 OpenAI 兼容接口地址。',
-          displayGemini: '显示为 Gemini（OpenAI 兼容）',
-          displayHint: '仅更改账号列表的图标和平台名称，保留当前接口、分组和调度。',
+          displayGemini: 'Gemini（OpenAI 兼容）',
+          displayHint: '显示 Gemini 图标，可加入原生 Gemini 分组。Google 原生接口仍使用原生账号。',
+          removeGroupFirst: '关闭 Gemini 兼容前，请先取消勾选 Gemini 分组。',
           quotaLink: '配额说明'
         },
         oauthType: {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"math"
 	"net/url"
 	"reflect"
@@ -1628,6 +1629,32 @@ func (a *Account) IsOpenAIPersonalAccessToken() bool {
 
 func (a *Account) IsOpenAIApiKey() bool {
 	return a.IsOpenAI() && a.Type == AccountTypeAPIKey
+}
+
+// An explicit Gemini designation and an explicit group binding are both required.
+// A name, a model mapping or a generic OpenAI key alone never opts an account in.
+func (a *Account) isGeminiOpenAIKey() bool {
+	return a != nil && a.IsOpenAIApiKey() && !a.IsCredentialShadow() &&
+		a.GetExtraString("openai_display_provider") == PlatformGemini &&
+		a.GetExtraString(openai_compat.ExtraKeyCompatibleProvider) == "" &&
+		strings.TrimSpace(a.GetCredential("base_url")) != "" &&
+		a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityChatCompletions)
+}
+
+func (a *Account) geminiOpenAIKeyInGroup(id *int64) bool {
+	return id != nil && *id > 0 && a.isGeminiOpenAIKey() && a.matchesSchedulingGroup(id)
+}
+
+// GeminiOpenAIForwardAccount defaults an unprobed compatible relay to Chat
+// Completions on this request only. Keep explicit modes and probe results.
+func (a *Account) GeminiOpenAIForwardAccount() *Account {
+	if !a.isGeminiOpenAIKey() || openai_compat.ResolveResponsesSupport(a.Extra) != openai_compat.ResponsesSupportUnknown {
+		return a
+	}
+	local := *a
+	local.Extra = maps.Clone(a.Extra)
+	local.Extra[openai_compat.ExtraKeyResponsesMode] = string(openai_compat.ResponsesSupportModeForceChatCompletions)
+	return &local
 }
 
 // GetOpenAIBaseURL 解析 OpenAI 协议族账号的上游 base_url。

@@ -1124,6 +1124,16 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 		if err != nil {
 			return s.sendErrorAndEnd(c, fmt.Sprintf("Invalid base URL: %s", err.Error()))
 		}
+		// Manual tests for a Gemini group should use the same transport as its
+		// OpenAI text handlers, including an unknown Responses capability.
+		if isAntigravityGeminiModel(modelID) && account.isGeminiOpenAIKey() {
+			for _, group := range account.Groups {
+				if group != nil && group.Platform == PlatformGemini && account.matchesSchedulingGroup(&group.ID) {
+					account = account.GeminiOpenAIForwardAccount()
+					break
+				}
+			}
+		}
 		if !openai_compat.ShouldUseResponsesAPI(account.Extra) {
 			return s.testOpenAIChatCompletionsConnection(c, account, testModelID, prompt, normalizedBaseURL, authToken)
 		}

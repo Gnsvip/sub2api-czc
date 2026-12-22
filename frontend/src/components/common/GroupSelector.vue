@@ -18,7 +18,8 @@
     </div>
     <div
       :class="[
-        'grid max-h-32 grid-cols-2 gap-1 overflow-y-auto p-2',
+        'grid grid-cols-2 gap-1 overflow-y-auto p-2',
+        geminiCompatible ? 'max-h-52' : 'max-h-32',
         isSearchable
           ? 'rounded-b-lg border border-t-0 border-gray-200 bg-gray-50 dark:border-dark-600 dark:bg-dark-800'
           : 'rounded-lg border border-gray-200 bg-gray-50 dark:border-dark-600 dark:bg-dark-800'
@@ -72,6 +73,7 @@ interface Props {
   groups: (Group & { account_count?: number })[]
   platform?: GroupPlatform // Optional platform filter
   mixedScheduling?: boolean // For antigravity accounts: allow anthropic/gemini groups
+  geminiCompatible?: boolean
   searchable?: boolean | 'auto'
 }
 
@@ -100,6 +102,12 @@ const filteredGroups = computed(() => {
       result = result.filter(
         (g) => g.platform === 'antigravity' || g.platform === 'anthropic' || g.platform === 'gemini' || g.platform === 'composite'
       )
+    } else if (props.platform === 'openai' && props.geminiCompatible) {
+      // Keep native Gemini groups above the fold, without changing the order within each platform.
+      result = [
+        ...result.filter(g => g.platform === 'gemini'),
+        ...result.filter(g => g.platform === 'openai' || g.platform === 'composite')
+      ]
     } else {
       // 默认：只能选择同 platform 的分组；composite 分组可接收任意具体平台账号
       result = result.filter((g) => g.platform === props.platform || g.platform === 'composite')

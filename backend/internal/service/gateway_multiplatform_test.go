@@ -19,6 +19,53 @@ func testConfig() *config.Config {
 	return &config.Config{RunMode: config.RunModeStandard}
 }
 
+func TestGeminiGroupLoadAwareKeepsCompatibleStickyOutOfNativeRequests(t *testing.T) {
+	group := &Group{ID: 99, Platform: PlatformGemini, Status: StatusActive, Hydrated: true}
+	cfg := testConfig()
+	cfg.Gateway.Scheduling.LoadBatchEnabled = true
+	compatible := Account{
+		ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, GroupIDs: []int64{99},
+		Status: StatusActive, Schedulable: true, Priority: 1, Concurrency: 4,
+		Credentials: map[string]any{"base_url": "https://relay.example/v1"},
+		Extra:       map[string]any{"openai_display_provider": "gemini"},
+	}
+	native := Account{
+		ID: 2, Platform: PlatformGemini, Type: AccountTypeAPIKey, GroupIDs: []int64{99},
+		Status: StatusActive, Schedulable: true, Priority: 2, Concurrency: 4,
+	}
+	cache := &mockGatewayCacheForPlatform{sessionBindings: map[string]int64{"gemini:sticky": compatible.ID}}
+	concurrency := &mockConcurrencyCache{}
+	svc := &GatewayService{
+		accountRepo: &mockAccountRepoForPlatform{
+			accounts:     []Account{native, compatible},
+			accountsByID: map[int64]*Account{1: &compatible, 2: &native},
+		},
+		groupRepo:          &mockGroupRepoForGateway{groups: map[int64]*Group{99: group}},
+		cfg:                cfg,
+		cache:              cache,
+		concurrencyService: NewConcurrencyService(concurrency),
+	}
+	const model = "gemini-3-flash"
+	ctx := context.WithValue(context.Background(), ctxkey.Group, group)
+	text := WithGeminiOpenAIText(ctx, group, model)
+	selectID := func(ctx context.Context, session string) int64 {
+		t.Helper()
+		sel, err := svc.SelectAccountWithLoadAwareness(ctx, &group.ID, session, model, nil, "", 0)
+		require.NoError(t, err)
+		require.NotNil(t, sel.Account)
+		if sel.ReleaseFunc != nil {
+			sel.ReleaseFunc()
+		}
+		return sel.Account.ID
+	}
+	require.Equal(t, compatible.ID, selectID(text, ""))
+	require.Positive(t, concurrency.loadBatchCalls)
+	require.Equal(t, compatible.ID, selectID(text, "gemini:sticky"))
+	require.Equal(t, native.ID, selectID(ctx, "gemini:sticky"))
+	forced := context.WithValue(ctx, ctxkey.ForcePlatform, PlatformGemini)
+	require.False(t, GeminiOpenAITextAccount(WithGeminiOpenAIText(forced, group, model), &compatible))
+}
+
 // mockAccountRepoForPlatform 单平台测试用的 mock
 type mockAccountRepoForPlatform struct {
 	accounts         []Account

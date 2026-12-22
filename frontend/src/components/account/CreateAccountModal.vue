@@ -4054,6 +4054,7 @@
           v-model="form.group_ids"
           :groups="groups"
           :platform="form.platform"
+          :gemini-compatible="geminiCompatible"
           :mixed-scheduling="mixedScheduling"
           data-tour="account-form-groups"
         />
@@ -8041,8 +8042,9 @@ function selectOpenAICreationMode(mode: 'manual' | 'automatic') {
   automaticSettingsExpanded.value = false
   saveCreationSettings()
 }
+const creationSettingsPlatform = computed(() => geminiCompatible.value ? 'gemini-openai' : form.platform)
 function saveCreationSettings() {
-  writeAccountCreationDefaults(creationAuthStore.user?.id, form.platform, form.type, rememberCreationSettings.value, {
+  writeAccountCreationDefaults(creationAuthStore.user?.id, creationSettingsPlatform.value, form.type, rememberCreationSettings.value, {
     group_ids: pendingCreationGroups ?? form.group_ids, proxy_ids: pendingCreationProxies ?? form.proxy_ids,
     concurrency: form.concurrency, priority: form.priority,
     ...(isOpenAIOAuth.value ? { authorization_mode: openaiCreationMode.value } : {})
@@ -8057,6 +8059,7 @@ function clearCreationSettings() {
 function applySavedCreationGroups(ids: number[]) {
   form.group_ids = ids.filter(id => props.groups.some(group => group.id === id && group.status === 'active'
     && (group.platform === form.platform || (!creationAuthStore.isSimpleMode && group.platform === 'composite')
+      || (geminiCompatible.value && group.platform === 'gemini')
       || (form.platform === 'antigravity' && mixedScheduling.value && ['anthropic', 'gemini'].includes(group.platform)))))
 }
 function applySavedCreationProxies(ids: number[]) {
@@ -8064,7 +8067,7 @@ function applySavedCreationProxies(ids: number[]) {
 }
 function restoreCreationSettings() {
   pendingCreationGroups = undefined; pendingCreationProxies = undefined
-  const saved = readAccountCreationDefaults(creationAuthStore.user?.id, form.platform, form.type)
+  const saved = readAccountCreationDefaults(creationAuthStore.user?.id, creationSettingsPlatform.value, form.type)
   rememberCreationSettings.value = saved.remember
   openaiCreationMode.value = saved.settings?.authorization_mode || 'manual'
   automaticSettingsExpanded.value = false
@@ -8079,7 +8082,7 @@ function restoreCreationSettings() {
   form.priority = saved.settings.priority
 }
 function notifyAccountCreated() { saveCreationSettings(); emit('created') }
-watch([() => form.platform, () => form.type], () => { if (props.show) restoreCreationSettings() }, { flush: 'post' })
+watch([creationSettingsPlatform, () => form.type], () => { if (props.show) restoreCreationSettings() }, { flush: 'post' })
 watch(() => props.groups, () => {
   if (props.show && pendingCreationGroups && props.groups.length) {
     if (!form.group_ids.length && rememberCreationSettings.value) applySavedCreationGroups(pendingCreationGroups)

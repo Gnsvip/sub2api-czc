@@ -3612,6 +3612,7 @@
         v-model="form.group_ids"
         :groups="selectableGroups"
         :platform="account?.platform"
+        :gemini-compatible="geminiCompatible || hasGeminiBinding"
         :mixed-scheduling="mixedScheduling"
         data-tour="account-form-groups"
       />
@@ -4506,6 +4507,8 @@ const openAIImageSizeTiers = ref<OpenAIImageSizeTier[]>([...OPENAI_IMAGE_SIZE_TI
 const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>(['chat_completions', 'embeddings'])
 const openAICompatibleProviderSelection = ref<OpenAICompatibleProviderSelection>('custom')
 const geminiCompatible = ref(false)
+const hasGeminiBinding = computed(() => props.account?.platform === 'openai' && props.account.type === 'apikey' &&
+  selectableGroups.value.some(group => group.platform === 'gemini' && form.group_ids.includes(group.id)))
 const isOpenAICompatibleProviderManaged = computed(
   () =>
     props.account?.platform === 'openai' &&
@@ -6246,6 +6249,10 @@ const handleSubmit = async () => {
 
     // For apikey type, handle credentials update
     if (props.account.type === 'apikey') {
+      if (!geminiCompatible.value && hasGeminiBinding.value) {
+        appStore.showError(t('admin.accounts.gemini.accountType.removeGroupFirst'))
+        return
+      }
       if (geminiCompatible.value && !editBaseUrl.value.trim()) {
         appStore.showError(t('admin.accounts.gemini.accountType.compatibleBaseUrl'))
         return

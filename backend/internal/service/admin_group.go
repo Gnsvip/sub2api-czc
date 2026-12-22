@@ -115,11 +115,14 @@ func (s *adminServiceImpl) GetGroupModelsListCandidates(ctx context.Context, id 
 			if !isConcreteRequestPlatform(acc.Platform) {
 				continue
 			}
-		} else if acc.Platform != platform {
+		} else if acc.Platform != platform && !(platform == PlatformGemini && acc.geminiOpenAIKeyInGroup(&id)) {
 			continue
 		}
 		for model := range acc.GetModelMapping() {
 			model = strings.TrimSpace(model)
+			if platform == PlatformGemini && acc.Platform != platform && !mixedListingModelAllowed(platform, model) {
+				continue
+			}
 			if model == "" {
 				continue
 			}

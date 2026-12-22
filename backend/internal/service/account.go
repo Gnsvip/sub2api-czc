@@ -1641,6 +1641,10 @@ func (a *Account) isGeminiOpenAIKey() bool {
 		a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityChatCompletions)
 }
 
+func (a *Account) geminiOpenAIKeyInGroup(id *int64) bool {
+	return id != nil && *id > 0 && a.isGeminiOpenAIKey() && a.matchesSchedulingGroup(id)
+}
+
 // GeminiOpenAIForwardAccount defaults an unprobed compatible relay to Chat
 // Completions on this request only. Keep explicit modes and probe results.
 func (a *Account) GeminiOpenAIForwardAccount() *Account {

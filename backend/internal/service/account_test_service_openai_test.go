@@ -762,6 +762,30 @@ func TestAccountTestService_CustomOpenAIAPIKeyResponsesUsesCodexProbeHeaders(t *
 	requireOpenAICodexProbeHeaders(t, req.Header)
 }
 
+func TestGeminiGroupCompatibleKeyManualTestUsesChat(t *testing.T) {
+	ctx, recorder := newTestContext()
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")),
+	}}
+	svc := &AccountTestService{
+		httpUpstream: upstream,
+		cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{Enabled: false}}},
+	}
+	account := &Account{
+		ID: 91, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Concurrency: 1,
+		GroupIDs:    []int64{99},
+		Groups:      []*Group{{ID: 99, Platform: PlatformGemini}},
+		Credentials: map[string]any{"api_key": "test-key", "base_url": "https://relay.example/v1"},
+		Extra:       map[string]any{"openai_display_provider": "gemini"},
+	}
+	require.NoError(t, svc.testOpenAIAccountConnection(ctx, account, "gemini-3-flash", "hello", ""))
+	require.Equal(t, "https://relay.example/v1/chat/completions", upstream.lastReq.URL.String())
+	require.Contains(t, recorder.Body.String(), `"success":true`)
+	require.NotContains(t, account.Extra, openai_compat.ExtraKeyResponsesMode)
+}
+
 func TestAccountTestService_OpenAIAPIKeyResponsesUnsupportedUsesChatCompletionsPath(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx, recorder := newTestContext()

@@ -1071,7 +1071,7 @@ func WithGeminiOpenAIText(ctx context.Context, group *Group, model string) conte
 // GeminiOpenAITextAccount is shared by snapshot, sticky and post-hydration checks.
 func GeminiOpenAITextAccount(ctx context.Context, account *Account) bool {
 	id, ok := ctx.Value(geminiOpenAIGroupKey{}).(int64)
-	return ok && account.isGeminiOpenAIKey() && account.matchesSchedulingGroup(&id)
+	return ok && account.geminiOpenAIKeyInGroup(&id)
 }
 
 func (s *GatewayService) listSchedulableAccountsWithMode(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, bool, error) {

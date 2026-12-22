@@ -1833,6 +1833,12 @@ export default {
           apiKeyDesc: '最快接入方式，使用 AIza API Key。',
           apiKeyNote: '适合轻量测试。免费层限流严格，数据可能用于训练。',
           apiKeyLink: '获取 API Key',
+          compatibleTitle: 'OpenAI 兼容',
+          compatibleDesc: '自定义地址与密钥',
+          compatibleHint: '显示 Gemini 图标，使用 OpenAI 兼容接口。请选择现有的 OpenAI 或兼容的组合分组。',
+          compatibleBaseUrl: '请填写上游提供的 OpenAI 兼容接口地址。',
+          displayGemini: '显示为 Gemini（OpenAI 兼容）',
+          displayHint: '仅更改账号列表的图标和平台名称，保留当前接口、分组和调度。',
           quotaLink: '配额说明'
         },
         oauthType: {

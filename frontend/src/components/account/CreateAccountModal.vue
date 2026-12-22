@@ -109,10 +109,10 @@
         <div class="mt-2 flex flex-wrap rounded-lg bg-gray-100 p-1 dark:bg-dark-700" data-tour="account-form-platform">
           <button
             type="button"
-            @click="form.platform = 'openai'"
+            @click="selectOpenAIPlatform"
             :class="[
               'flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium transition-all',
-              form.platform === 'openai'
+              form.platform === 'openai' && !geminiCompatible
                 ? 'bg-white text-green-600 shadow-sm dark:bg-dark-600 dark:text-green-400'
                 : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
             ]"
@@ -147,10 +147,10 @@
           </button>
           <button
             type="button"
-            @click="form.platform = 'gemini'"
+            @click="!geminiCompatible && (form.platform = 'gemini')"
             :class="[
               'flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium transition-all',
-              form.platform === 'gemini'
+              form.platform === 'gemini' || geminiCompatible
                 ? 'bg-white text-blue-600 shadow-sm dark:bg-dark-600 dark:text-blue-400'
                 : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
             ]"
@@ -445,7 +445,7 @@
       </div>
 
       <!-- Account Type Selection (OpenAI) -->
-      <div v-if="form.platform === 'openai'">
+      <div v-if="form.platform === 'openai' && !geminiCompatible">
         <label class="input-label">{{ t('admin.accounts.accountType') }}</label>
         <div class="mt-2 grid grid-cols-2 gap-3" data-tour="account-form-type">
           <button
@@ -891,7 +891,7 @@
       </div>
 
       <!-- Account Type Selection (Gemini) -->
-      <div v-if="form.platform === 'gemini'">
+      <div v-if="form.platform === 'gemini' || geminiCompatible">
         <div class="flex items-center justify-between">
           <label class="input-label">{{ t('admin.accounts.accountType') }}</label>
           <button
@@ -905,10 +905,10 @@
             {{ t('admin.accounts.gemini.helpButton') }}
           </button>
         </div>
-        <div class="mt-2 grid grid-cols-3 gap-3" data-tour="account-form-type">
+        <div class="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4" data-tour="account-form-type">
           <button
             type="button"
-            @click="accountCategory = 'oauth-based'"
+            @click="selectGeminiType('oauth-based')"
             :class="[
               'flex items-center gap-3 rounded-lg border-2 p-3 text-left transition-all',
               accountCategory === 'oauth-based'
@@ -938,10 +938,10 @@
 
           <button
             type="button"
-            @click="accountCategory = 'apikey'"
+            @click="selectGeminiType('apikey')"
             :class="[
               'flex items-center gap-3 rounded-lg border-2 p-3 text-left transition-all',
-              accountCategory === 'apikey'
+              accountCategory === 'apikey' && !geminiCompatible
                 ? 'border-purple-500 bg-purple-50 dark:bg-purple-900/20'
                 : 'border-gray-200 hover:border-purple-300 dark:border-dark-600 dark:hover:border-purple-700'
             ]"
@@ -949,7 +949,7 @@
             <div
               :class="[
                 'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg',
-                accountCategory === 'apikey'
+                accountCategory === 'apikey' && !geminiCompatible
                   ? 'bg-purple-500 text-white'
                   : 'bg-gray-100 text-gray-500 dark:bg-dark-600 dark:text-gray-400'
               ]"
@@ -980,7 +980,7 @@
 
           <button
             type="button"
-            @click="accountCategory = 'service_account'"
+            @click="selectGeminiType('service_account')"
             :class="[
               'flex items-center gap-3 rounded-lg border-2 p-3 text-left transition-all',
               accountCategory === 'service_account'
@@ -1007,10 +1007,32 @@
               </span>
             </div>
           </button>
+          <button
+            type="button"
+            data-testid="gemini-openai-compatible"
+            :aria-pressed="geminiCompatible"
+            @click="selectGeminiType('openai-compatible')"
+            class="flex items-center gap-3 rounded-lg border-2 p-3 text-left transition-all"
+            :class="geminiCompatible
+              ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20'
+              : 'border-gray-200 hover:border-blue-300 dark:border-dark-600 dark:hover:border-blue-700'"
+          >
+            <span
+              class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
+              :class="geminiCompatible ? 'bg-blue-500 text-white' : 'bg-gray-100 text-gray-500 dark:bg-dark-600 dark:text-gray-400'"
+            >
+              <PlatformIcon platform="gemini" size="sm" />
+            </span>
+            <span>
+              <span class="block text-sm font-medium text-gray-900 dark:text-white">{{ t('admin.accounts.gemini.accountType.compatibleTitle') }}</span>
+              <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.gemini.accountType.compatibleDesc') }}</span>
+            </span>
+          </button>
         </div>
 
+        <p v-if="geminiCompatible" class="input-hint mt-2">{{ t('admin.accounts.gemini.accountType.compatibleHint') }}</p>
         <div
-          v-if="accountCategory === 'apikey'"
+          v-else-if="accountCategory === 'apikey'"
           class="mt-3 rounded-lg border border-purple-200 bg-purple-50 px-3 py-2 text-xs text-purple-800 dark:border-purple-800/40 dark:bg-purple-900/20 dark:text-purple-200"
         >
           <p>{{ t('admin.accounts.gemini.accountType.apiKeyNote') }}</p>
@@ -1594,7 +1616,7 @@
       <!-- API Key input (only for apikey type, excluding Antigravity which has its own fields) -->
       <div v-if="form.type === 'apikey' && form.platform !== 'antigravity'" class="space-y-4">
         <OpenAICompatibleProviderPresetSelector
-          v-if="form.platform === 'openai'"
+          v-if="form.platform === 'openai' && !geminiCompatible"
           :model-value="openAICompatibleProviderSelection"
           @update:model-value="selectOpenAICompatibleProvider"
         />
@@ -1605,6 +1627,7 @@
             type="text"
             class="input"
             data-testid="api-key-base-url"
+            :required="geminiCompatible"
             :disabled="isOpenAICompatibleProviderManaged"
             :placeholder="apiKeyBaseUrlPlaceholder"
           />
@@ -1763,7 +1786,7 @@
               <ModelWhitelistSelector
                 v-model="allowedModels"
                 :model-mappings="modelMappings"
-                :platform="form.platform"
+                :platform="modelPlatform"
                 :sync-credentials="syncPreviewCredentials"
                 @upstream-synced="upstreamModelsPreviewed = true"
               />
@@ -4571,6 +4594,7 @@ const withUpstreamRequestIdHeader = <T extends Record<string, unknown> | undefin
 }
 
 const baseUrlHint = computed(() => {
+  if (geminiCompatible.value) return t('admin.accounts.gemini.accountType.compatibleBaseUrl')
   if (form.platform === 'openai') return t('admin.accounts.openai.baseUrlHint')
   if (form.platform === 'gemini') return t('admin.accounts.gemini.baseUrlHint')
   if (form.platform === 'grok') return ''
@@ -4578,6 +4602,7 @@ const baseUrlHint = computed(() => {
 })
 
 const apiKeyHint = computed(() => {
+  if (geminiCompatible.value) return ''
   if (form.platform === 'openai') return t('admin.accounts.openai.apiKeyHint')
   if (form.platform === 'gemini') return t('admin.accounts.gemini.apiKeyHint')
   // Grok 与多协议供应商没有对应的说明文案；通用文案指 Claude Console Key。
@@ -4587,6 +4612,7 @@ const apiKeyHint = computed(() => {
 
 // Base URL / API Key 占位符：国产供应商随账号类型变化。
 const apiKeyBaseUrlPlaceholder = computed(() => {
+  if (geminiCompatible.value) return 'https://api.example.com/v1'
   if (isMultiProtocolPlatform.value) {
     return defaultCNBaseUrl(form.platform, currentOpenCodeOrCNMode(), apiProtocol.value) || 'https://api.example.com'
   }
@@ -4603,6 +4629,7 @@ const apiKeyBaseUrlPlaceholder = computed(() => {
 })
 
 const apiKeyValuePlaceholder = computed(() => {
+  if (geminiCompatible.value) return 'API Key'
   switch (form.platform) {
     case 'openai':
       return 'sk-proj-...'
@@ -4710,6 +4737,32 @@ const accountCategory = ref<'oauth-based' | 'apikey' | 'bedrock' | 'service_acco
 const addMethod = ref<AddMethod>('oauth') // For oauth-based: 'oauth' or 'setup-token'
 const apiKeyBaseUrl = ref('https://api.openai.com')
 const apiKeyValue = ref('')
+// The Gemini shortcut is presentation only. Group selection, model mapping and routing
+// must continue to use the real OpenAI API key platform.
+const geminiCompatible = ref(false)
+function selectGeminiType(type: 'oauth-based' | 'apikey' | 'service_account' | 'openai-compatible') {
+  if (type === 'openai-compatible') {
+    geminiCompatible.value = true
+    form.platform = 'openai'
+    accountCategory.value = 'apikey'
+  } else {
+    form.platform = 'gemini'
+    accountCategory.value = type
+  }
+}
+
+function selectOpenAIPlatform() {
+  if (geminiCompatible.value) {
+    geminiCompatible.value = false
+    apiKeyBaseUrl.value = 'https://api.openai.com'
+    apiKeyValue.value = ''
+    upstreamModelsPreviewed.value = false
+    modelMappings.value = []
+    // Both choices use platform=openai, so the platform watcher won't run here.
+    allowedModels.value = modelRestrictionMode.value === 'whitelist' ? [...getModelsByPlatform('openai')] : []
+  }
+  form.platform = 'openai'
+}
 const upstreamGroupSyncEnabled = ref(false)
 function setUpstreamGroupSync(enabled: boolean) {
   upstreamGroupSyncEnabled.value = enabled
@@ -4986,7 +5039,7 @@ const upstreamGroupSource = computed(() => {
 })
 
 const syncPreviewCredentials = computed(() => {
-  if (!apiKeyValue.value) return undefined
+  if (!apiKeyValue.value || (geminiCompatible.value && !previewBaseUrl.value)) return undefined
   const modelMapping = buildModelMappingObject(
     modelRestrictionMode.value,
     allowedModels.value,
@@ -5394,7 +5447,8 @@ const geminiHelpLinks = {
 }
 
 // Computed: current preset mappings based on platform
-const presetMappings = computed(() => getPresetMappingsByPlatform(form.platform))
+const modelPlatform = computed(() => geminiCompatible.value ? 'gemini' : form.platform)
+const presetMappings = computed(() => getPresetMappingsByPlatform(modelPlatform.value))
 const tempUnschedScopeOptions = computed<Array<{ value: TempUnschedulableScope; label: string; description: string }>>(() => [
   {
     value: 'model',
@@ -5555,6 +5609,11 @@ watch(
 watch(
   () => form.platform,
   (newPlatform) => {
+    // Never carry a key across the native and compatible upstream URLs.
+    if (geminiCompatible.value) {
+      apiKeyValue.value = ''
+      if (newPlatform !== 'openai') geminiCompatible.value = false
+    }
     openAICompatibleProviderSelection.value = 'custom'
     // Reset base URL based on platform
     if (isMultiProtocolApiKeyPlatform(newPlatform)) {
@@ -5562,7 +5621,7 @@ watch(
     } else {
       apiKeyBaseUrl.value =
         (newPlatform === 'openai')
-          ? 'https://api.openai.com'
+          ? (geminiCompatible.value ? '' : 'https://api.openai.com')
           : newPlatform === 'gemini'
             ? 'https://generativelanguage.googleapis.com'
             : newPlatform === 'grok'
@@ -5711,7 +5770,7 @@ watch(
   [modelRestrictionMode, () => form.platform],
   ([newMode]) => {
     if (newMode === 'whitelist') {
-      allowedModels.value = [...getModelsByPlatform(form.platform)]
+      allowedModels.value = [...getModelsByPlatform(modelPlatform.value)]
     }
   }
 )
@@ -6036,6 +6095,7 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
 
 // Methods
 const resetForm = () => {
+  geminiCompatible.value = false
   openaiCreationMode.value = 'manual'
   automaticSettingsExpanded.value = false
   openaiOAuthFlow.value = 'openai'
@@ -6289,6 +6349,9 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
     extra,
     accountCategory.value === 'apikey' ? openAICompatibleProviderSelection.value : 'custom'
   )
+  if (geminiCompatible.value && accountCategory.value === 'apikey') {
+    extra.openai_display_provider = 'gemini'
+  }
   if (accountCategory.value === 'apikey' && openAIImagesUrlToB64JsonEnabled.value) {
     extra.images_url_to_b64_json = true
   } else {
@@ -6571,6 +6634,10 @@ const handleSubmit = async () => {
   }
 
   // For apikey type, create directly
+  if (geminiCompatible.value && !apiKeyBaseUrl.value.trim()) {
+    appStore.showError(t('admin.accounts.gemini.accountType.compatibleBaseUrl'))
+    return
+  }
   if (!apiKeyValue.value.trim()) {
     appStore.showError(t('admin.accounts.pleaseEnterApiKey'))
     return
@@ -8037,7 +8104,7 @@ watch(
         .then(profiles => { tlsFingerprintProfiles.value = profiles.map(p => ({ id: p.id, name: p.name })) })
         .catch(() => { tlsFingerprintProfiles.value = [] })
       // Modal opened - fill related models
-      allowedModels.value = [...getModelsByPlatform(form.platform)]
+      allowedModels.value = [...getModelsByPlatform(modelPlatform.value)]
       // Antigravity: 默认使用映射模式并填充默认映射
       if (form.platform === 'antigravity') {
         antigravityModelRestrictionMode.value = 'mapping'

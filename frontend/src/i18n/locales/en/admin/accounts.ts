@@ -1719,6 +1719,12 @@ export default {
           apiKeyNote:
             'Best for light testing. Free tier has strict rate limits and data may be used for training.',
           apiKeyLink: 'Get API Key',
+          compatibleTitle: 'OpenAI compatible',
+          compatibleDesc: 'Custom URL and API key',
+          compatibleHint: 'Shows the Gemini icon and uses the OpenAI protocol. Select an existing OpenAI or compatible composite group.',
+          compatibleBaseUrl: 'Enter the OpenAI-compatible base URL from your provider.',
+          displayGemini: 'Show as Gemini (OpenAI compatible)',
+          displayHint: 'Changes only the icon and platform name in the account list. The API, groups and scheduling stay the same.',
           quotaLink: 'Quota guide'
         },
         oauthType: {

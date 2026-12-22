@@ -2367,8 +2367,16 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 	return selected, nil
 }
 
-// selectAccountWithMixedScheduling 选择账户（支持混合调度）
-// 查询原生平台账户 + 启用 mixed_scheduling 的 antigravity 账户
+// Legacy candidate lists can also contain custom mixed providers. Keep those
+// rules intact outside Gemini, where native clients must never use a relay key.
+func (s *GatewayService) legacyMixedCandidateAllowed(ctx context.Context, acc *Account, platform string) bool {
+	if platform == PlatformGemini {
+		return s.gatewaySchedulingPlatformMatchesAccount(ctx, acc, platform, true)
+	}
+	return acc.Platform != PlatformAntigravity || acc.IsMixedSchedulingEnabled()
+}
+
+// selectAccountWithMixedScheduling 选择原生账号或当前请求允许的混合调度账号。
 func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, groupID *int64, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, nativePlatform string) (*Account, error) {
 	preferOAuth := nativePlatform == PlatformGemini
 	routingAccountIDs := s.routingAccountIDsForRequest(ctx, groupID, requestedModel, nativePlatform)
@@ -2455,7 +2463,7 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 					fmt.Sprintf("Privacy not set, required by group [%s]", schedGroup.Name))
 				continue
 			}
-			if !s.gatewaySchedulingPlatformMatchesAccount(ctx, acc, nativePlatform, true) {
+			if !s.legacyMixedCandidateAllowed(ctx, acc, nativePlatform) {
 				continue
 			}
 			if requestedModel != "" && !s.isModelSupportedByAccountWithContext(ctx, acc, requestedModel) {
@@ -2569,7 +2577,7 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 				fmt.Sprintf("Privacy not set, required by group [%s]", schedGroup.Name))
 			continue
 		}
-		if !s.gatewaySchedulingPlatformMatchesAccount(ctx, acc, nativePlatform, true) {
+		if !s.legacyMixedCandidateAllowed(ctx, acc, nativePlatform) {
 			continue
 		}
 		if requestedModel != "" && !s.isModelSupportedByAccountWithContext(ctx, acc, requestedModel) {

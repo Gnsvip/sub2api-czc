@@ -4,7 +4,7 @@
       ref="trigger" type="button" :aria-label="t('appearance.title')" :aria-expanded="open"
       class="flex h-9 w-9 items-center justify-center rounded-lg text-gray-600 hover:bg-gray-100 dark:text-dark-300 dark:hover:bg-dark-800"
       :class="{ 'bg-primary-100 dark:bg-primary-900': open }"
-      @click="open = !open"
+      @click="toggleMenu"
     >
       <Icon name="sun" size="md" />
     </button>
@@ -59,6 +59,10 @@ const trigger = ref<HTMLButtonElement>()
 const container = ref<HTMLElement>()
 const prefs = ref(readAppearance())
 const swatches = { teal: 'bg-teal-600', blue: 'bg-blue-600', graphite: 'bg-slate-600' }
+function toggleMenu() {
+  if (!open.value) prefs.value = readAppearance()
+  open.value = !open.value
+}
 function select(mode: Mode, accent: Accent) {
   saveAppearance(mode, accent)
   prefs.value = { mode, accent }

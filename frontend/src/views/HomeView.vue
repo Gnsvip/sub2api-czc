@@ -49,7 +49,7 @@
             <Icon v-else name="moon" size="md" />
           </button>
           <router-link
-            :to="isAuthenticated ? dashboardPath : '/login'"
+            :to="destination"
             class="inline-flex min-h-10 shrink-0 items-center justify-center rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-800 dark:bg-white dark:text-gray-900 dark:hover:bg-gray-200"
           >
             {{ isAuthenticated ? t('home.dashboard') : t('home.login') }}
@@ -68,10 +68,10 @@
         <h1 class="[overflow-wrap:anywhere] text-3xl font-bold md:text-4xl">{{ siteName }}</h1>
         <p class="mt-4 whitespace-pre-wrap [overflow-wrap:anywhere] text-base text-gray-600 dark:text-dark-300">{{ siteSubtitle }}</p>
         <router-link
-          :to="isAuthenticated ? dashboardPath : '/login'"
+          :to="primaryDestination"
           class="mt-8 inline-flex min-h-10 items-center justify-center rounded-lg bg-primary-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-primary-700"
         >
-          {{ isAuthenticated ? t('home.goToDashboard') : t('home.login') }}
+          {{ primaryLabel }}
         </router-link>
       </div>
     </main>
@@ -91,11 +91,18 @@
           <a href="#help">{{ t('home.stage.help') }}</a>
         </nav>
         <div class="actions">
-          <LocaleSwitcher />
-          <button type="button" :aria-label="isDark ? t('home.switchToLight') : t('home.switchToDark')" @click="toggleTheme">
-            <Icon :name="isDark ? 'sun' : 'moon'" size="md" />
-          </button>
-          <router-link class="login" :to="destination">{{ isAuthenticated ? t('home.dashboard') : t('home.login') }}</router-link>
+          <div class="tools">
+            <LocaleSwitcher />
+            <button type="button" :aria-label="isDark ? t('home.switchToLight') : t('home.switchToDark')" @click="toggleTheme">
+              <Icon :name="isDark ? 'sun' : 'moon'" size="md" />
+            </button>
+          </div>
+          <div class="access">
+            <router-link class="login" :class="{ secondary: canRegister }" :to="destination">
+              {{ isAuthenticated ? t('home.dashboard') : t('home.login') }}
+            </router-link>
+            <router-link v-if="canRegister" class="register" to="/register">{{ t('auth.signUp') }}</router-link>
+          </div>
         </div>
       </header>
       <main class="wrap split">
@@ -104,8 +111,8 @@
           <h1>{{ t('home.stage.title') }} <span>{{ t('home.stage.subtitle') }}</span></h1>
           <p>{{ t('home.stage.lead') }}</p>
           <div class="buttons">
-            <router-link class="start" :to="destination">
-              {{ isAuthenticated ? t('home.goToDashboard') : t('home.getStarted') }} <Icon name="arrowRight" />
+            <router-link class="start" :to="primaryDestination">
+              {{ primaryLabel }} <Icon name="arrowRight" />
             </router-link>
             <a :href="docUrl" target="_blank" rel="noopener noreferrer"><Icon name="book" />{{ t('home.docs') }}</a>
           </div>
@@ -216,6 +223,15 @@ const isAuthenticated = computed(() => authStore.isAuthenticated)
 const isAdmin = computed(() => authStore.isAdmin)
 const dashboardPath = computed(() => isAdmin.value ? '/admin/dashboard' : '/dashboard')
 const destination = computed(() => isAuthenticated.value ? dashboardPath.value : '/login')
+const canRegister = computed(() =>
+  !isAuthenticated.value && appStore.publicSettingsLoaded && !appStore.backendModeEnabled &&
+  appStore.cachedPublicSettings?.registration_enabled === true
+)
+const primaryDestination = computed(() => canRegister.value ? '/register' : destination.value)
+const primaryLabel = computed(() => {
+  if (isAuthenticated.value) return t('home.goToDashboard')
+  return canRegister.value ? t('home.registerNow') : t('home.login')
+})
 const brands = [['anthropic', 'Claude'], ['openai', 'ChatGPT'], ['gemini', 'Gemini'], ['grok', 'Grok']]
 const benefits = ['creditRate', 'payAsYouGo', 'noExpiry', 'failover'] as const
 const features = [
@@ -304,8 +320,16 @@ onMounted(() => {
 .landing nav {gap:clamp(14px,2vw,30px);color:var(--quiet);font-size:14px;}
 .landing a:hover,.landing button:hover {color:var(--accent);}
 .actions {gap:12px;flex-shrink:0;font-size:14px;}
-.landing .login {background:var(--ink);color:var(--bg);padding:9px 19px;border-radius:10px;font-weight:600;}
+.tools,.access {display:flex;align-items:center;gap:8px;}
+.tools > button {display:grid;place-items:center;min-width:36px;min-height:40px;}
+.access a {display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 19px;border-radius:10px;font-weight:600;white-space:nowrap;}
+.landing .login {background:var(--ink);color:var(--bg);}
 .landing .login:hover {background:var(--accent);color:var(--on);}
+.landing .login.secondary {padding:0 12px;background:transparent;color:var(--ink);}
+.landing .login.secondary:hover {background:var(--haze);color:var(--accent);}
+.landing .register,.landing .register:hover {background:var(--accent);color:var(--on);box-shadow:0 3px 10px var(--shadow);}
+.landing .register:hover {filter:brightness(1.06);}
+.access a:focus-visible,.buttons a:focus-visible {outline:3px solid var(--accent);outline-offset:3px;}
 .split {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.09fr);gap:22px;align-items:center;}
 .landing main {padding:clamp(22px,3.5vw,64px) 0;}
 .copy,.brands {position:relative;z-index:1;}
@@ -384,7 +408,8 @@ onMounted(() => {
   .brand {font-size:21px;gap:6px;}
   .brand img {width:32px;height:32px;}
   .landing header {gap:9px;padding-top:14px;}
-  .landing .login {padding:9px 12px;}
+  .access a {min-height:44px;padding:0 14px;}
+  .tools > button {min-width:44px;min-height:44px;}
   .actions {gap:8px;}
   .landing nav {font-size:12px;gap:12px;}
   .landing h1 {font-size:clamp(31px,8.5vw,44px);margin:0 0 12px;}
@@ -402,6 +427,13 @@ onMounted(() => {
   .terminal-container pre {font-size:12px;padding:14px;}
 }
 @media(max-width:460px){
+  .landing header {display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"brand access access" "links links tools";row-gap:2px;}
+  .brand {grid-area:brand;}
+  .actions {display:contents;}
+  .access {grid-area:access;justify-self:end;gap:4px;}
+  .landing nav {grid-area:links;justify-content:flex-start;}
+  .landing nav a {display:inline-flex;align-items:center;min-height:40px;}
+  .tools {grid-area:tools;justify-self:end;gap:0;}
   .features {grid-template-columns:minmax(0,1fr);}
   .brands {grid-template-columns:repeat(2,minmax(0,1fr));}
   .landing details {padding:0 15px;}
@@ -409,6 +441,10 @@ onMounted(() => {
   .landing .faq h2 {margin-bottom:22px;}
 }
 @media(max-width:360px){
+  .landing header {column-gap:4px;}
+  .landing nav {gap:6px;}
+  .access a {padding-inline:10px;}
+  .landing .login.secondary {padding-inline:8px;}
   .benefits {column-gap:12px;}
 }
 </style>

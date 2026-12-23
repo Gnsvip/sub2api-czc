@@ -69,6 +69,7 @@ func TestRunScheduledPelicanEnqueuesRandomAnimalPrompt(t *testing.T) {
 	require.Empty(t, repo.enqueued[0].Models, "scheduled tests must use the saved model")
 	prompt := repo.enqueued[0].Prompts["pelican"]
 	require.Contains(t, prompt, "骑自行车的2D动画")
+	require.Contains(t, prompt, `width="1200" height="800" viewBox="0 0 1200 800"`)
 	require.Contains(t, prompt, "不要使用任何skill")
 	require.NotEmpty(t, intelligentJudgeAnimal(prompt), "prompt %q should name a known subject", prompt)
 	require.Regexp(t, `^pelican-slot-\d{12}$`, repo.enqueued[0].IdempotencyKey)

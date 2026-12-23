@@ -7,6 +7,7 @@ const auth = reactive({ isAdmin: true, isSimpleMode: true })
 const app = reactive({
   siteName: 'Demo',
   siteLogo: '',
+  sidebarCollapsed: false,
   sidebarScrollTop: 0,
   publicSettingsLoaded: true,
   cachedPublicSettings: {
@@ -90,8 +91,16 @@ describe('channel navigation', () => {
     app.siteName = 'Demo'
     app.siteLogo = '/custom.png'
     await nextTick()
+    expect(brand.text()).toBe('Demo')
+    expect(brand.get('img').attributes('src')).toBe('/custom.png')
+    app.sidebarCollapsed = true
+    await nextTick()
     expect(brand.text()).toBe('')
+    expect(brand.get('img').attributes('src')).toBe('/custom.png')
+    app.sidebarCollapsed = false
+    await nextTick()
     await brand.get('img').trigger('error')
+    expect(brand.find('img').exists()).toBe(false)
     expect(brand.text()).toBe('Demo')
     app.siteLogo = '/new.png'
     await nextTick()

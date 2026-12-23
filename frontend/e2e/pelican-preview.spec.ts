@@ -42,8 +42,7 @@ const hostileHTML = previewDocument(`<svg xmlns="http://www.w3.org/2000/svg" id=
   <script>document.documentElement.dataset.scriptRan='yes';window.parent.document.documentElement.dataset.artworkEscaped='yes'</script>
 </svg>`)
 
-// The reported 13:30 picture uses a 3:2 SVG inside the fixed 4:3 player,
-// with its background declared on the SVG itself rather than the document.
+// The old 4:3 player added top and bottom bands to this 3:2 picture.
 const borderedHTML = previewDocument(`<style>
 svg { display:block; width:100%; max-width:1100px; height:auto; margin:auto; background:#e9efe4; border-radius:24px }
 </style><svg xmlns="http://www.w3.org/2000/svg" id="bordered" viewBox="0 0 900 600">
@@ -102,11 +101,11 @@ async function mockAPIs(page: Page) {
 }
 
 async function expectUncropped(page: Page, frame: FrameLocator, id: string, ratio: number) {
+  await expect(frame.locator(`#${id}`)).toBeVisible()
   // A desktop -> mobile breakpoint animates AppLayout's sidebar margin for
   // 300ms. Its available width can briefly be zero even though the iframe's
-  // native SVG is visible. Wait for the actual parent/iframe layout first.
-  await expectContainedViewport(page)
-  await expect(frame.locator(`#${id}`)).toBeVisible()
+  // native SVG is visible. Wait for the selected artwork's layout to settle.
+  await expectContainedViewport(page, ratio)
   await expect.poll(() => frame.locator(`#${id}`).evaluate(svg => {
     const bounds = svg.getBoundingClientRect()
     const marker = document.getElementById('bottom-right')!.getBoundingClientRect()
@@ -124,8 +123,8 @@ async function expectUncropped(page: Page, frame: FrameLocator, id: string, rati
   }).toBeCloseTo(ratio, 2)
 }
 
-async function expectContainedViewport(page: Page) {
-  await expect.poll(() => page.getByTestId('pelican-animation-preview').evaluate(preview => {
+async function expectContainedViewport(page: Page, ratio: number) {
+  await expect.poll(() => page.getByTestId('pelican-animation-preview').evaluate((preview, artworkRatio) => {
     // Inspect finite CSS transitions on layout ancestors, not artwork SMIL.
     // This observes the real transition rather than disabling it or sleeping.
     for (let ancestor: Element | null = preview; ancestor; ancestor = ancestor.parentElement) {
@@ -135,12 +134,14 @@ async function expectContainedViewport(page: Page) {
     const outer = preview.getBoundingClientRect()
     const inner = preview.querySelector('iframe[data-preview-state="active"]')?.getBoundingClientRect()
     if (!inner || outer.width <= 0 || outer.height <= 0 || inner.width <= 0 || inner.height <= 0) return false
-    return Math.abs(outer.width / outer.height - 4 / 3) < 0.01 &&
+    const cap = Math.min(window.innerHeight * 0.75, 48 * parseFloat(getComputedStyle(document.documentElement).fontSize))
+    return Math.abs(outer.height - Math.min(outer.width / artworkRatio, cap)) <= 1 &&
+      Math.abs(inner.height - outer.height) <= 1 &&
       inner.left >= outer.left - 1 && inner.top >= outer.top - 1 &&
       inner.right <= outer.right + 1 && inner.bottom <= outer.bottom + 1 &&
       Math.abs(inner.left + inner.width / 2 - outer.left - outer.width / 2) < 1 &&
       Math.abs(inner.top + inner.height / 2 - outer.top - outer.height / 2) < 1
-  })).toBe(true)
+  }, ratio)).toBe(true)
 }
 
 test('鹈鹕预览按画面比例缩放且只运行选中的安全动画', async ({ page }, testInfo) => {
@@ -153,7 +154,6 @@ test('鹈鹕预览按画面比例缩放且只运行选中的安全动画', async
   await expect(iframe).toHaveAttribute('referrerpolicy', 'no-referrer')
   await expect(iframe).toHaveAttribute('srcdoc', wideHTML)
   await expectUncropped(page, frame, 'wide', 1600 / 900)
-  await expectContainedViewport(page)
   await expect(frame.locator('body')).toHaveCSS('margin', '0px')
   await expect(frame.locator('body')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await expect(frame.locator('animate')).toHaveCount(1)
@@ -161,17 +161,15 @@ test('鹈鹕预览按画面比例缩放且只运行选中的安全动画', async
   await expect.poll(async () => Math.abs(await frame.locator('#rider').evaluate(node => (node as SVGCircleElement).cx.animVal.value) - start)).toBeGreaterThan(2)
 
   // The whole native iframe viewport scales, including SVGs without viewBox.
-  // Every selection keeps the same outer dimensions on this narrow screen.
+  // Width stays stable while height follows each selection.
   await page.setViewportSize({ width: 360, height: 800 })
   await expectUncropped(page, frame, 'wide', 1600 / 900)
-  await expectContainedViewport(page)
-  const fixedFrame = await page.getByTestId('pelican-animation-preview').boundingBox()
+  const wideFrame = await page.getByTestId('pelican-animation-preview').boundingBox()
   await page.getByRole('button', { name: /11-15 15:30/ }).click()
   await expectUncropped(page, frame, 'portrait', 900 / 1600)
-  await expectContainedViewport(page)
   const portraitFrame = await page.getByTestId('pelican-animation-preview').boundingBox()
-  expect(portraitFrame!.width).toBeCloseTo(fixedFrame!.width, 2)
-  expect(portraitFrame!.height).toBeCloseTo(fixedFrame!.height, 2)
+  expect(portraitFrame!.width).toBeCloseTo(wideFrame!.width, 2)
+  expect(portraitFrame!.height).toBeGreaterThan(wideFrame!.height)
   await expect(iframe).toHaveCount(1)
   await expect(page.locator('iframe')).toHaveCount(1)
   await expect(frame.locator('#wide')).toHaveCount(0)
@@ -187,16 +185,14 @@ test('鹈鹕预览按画面比例缩放且只运行选中的安全动画', async
 
   await page.getByRole('button', { name: /11-15 15:00/ }).click()
   await expectUncropped(page, frame, 'differing-dimensions', 800 / 600)
-  await expectContainedViewport(page)
   await expect(iframe).toHaveCount(1)
   await expect(page.locator('iframe')).toHaveCount(1)
 
   await page.getByRole('button', { name: /11-15 14:30/ }).click()
   await expectUncropped(page, frame, 'native-coordinates', 1200 / 800)
-  await expectContainedViewport(page)
   const nativeFrame = await page.getByTestId('pelican-animation-preview').boundingBox()
-  expect(nativeFrame!.width).toBeCloseTo(fixedFrame!.width, 2)
-  expect(nativeFrame!.height).toBeCloseTo(fixedFrame!.height, 2)
+  expect(nativeFrame!.width).toBeCloseTo(wideFrame!.width, 2)
+  expect(nativeFrame!.height).toBeGreaterThan(wideFrame!.height)
   await expect(frame.locator('#native-coordinates')).not.toHaveAttribute('viewBox')
 
   await page.getByRole('button', { name: /11-15 14:00/ }).click()
@@ -207,9 +203,16 @@ test('鹈鹕预览按画面比例缩放且只运行选中的安全动画', async
   await expect(frame.locator('html')).not.toHaveAttribute('data-script-ran')
   await expect(frame.locator('html')).not.toHaveAttribute('data-handler-ran')
   await expect(page.locator('html')).not.toHaveAttribute('data-artwork-escaped')
+
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.getByRole('button', { name: /11-15 15:30/ }).click()
+  await expectUncropped(page, frame, 'portrait', 900 / 1600)
+  const capped = await page.getByTestId('pelican-animation-preview').boundingBox()
+  expect(capped!.height).toBeCloseTo(675, 0)
 })
 
-test('切换时间保持旧画面直到加载完成，并用作品背景填充留边', async ({ page }, testInfo) => {
+test('新画面加载完成前保持旧画面和高度，加载后按比例消除上下留边', async ({ page }, testInfo) => {
   await mockAPIs(page)
   let releaseImage!: () => void
   let imageRequested!: () => void
@@ -253,7 +256,8 @@ test('切换时间保持旧画面直到加载完成，并用作品背景填充�
   await expect(active).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   const loadedBox = await preview.boundingBox()
   expect(loadedBox!.width).toBeCloseTo(originalBox!.width, 2)
-  expect(loadedBox!.height).toBeCloseTo(originalBox!.height, 2)
+  expect(loadedBox!.height).toBeGreaterThan(originalBox!.height)
+  expect(Math.abs(loadedBox!.height - loadedBox!.width * 2 / 3)).toBeLessThan(1)
   await page.screenshot({ path: testInfo.outputPath('pelican-matched-background.png'), fullPage: true })
 
   // Rapid selection must settle on the final choice without keeping hidden

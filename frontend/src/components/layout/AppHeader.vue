@@ -4,19 +4,6 @@
       <!-- Left: Mobile Menu Toggle + Page Title -->
       <div class="flex min-w-0 items-center gap-2 sm:gap-4">
         <button
-          type="button"
-          class="btn-ghost btn-icon hidden shrink-0 lg:inline-flex"
-          :aria-label="t(appStore.sidebarCollapsed ? 'nav.expand' : 'nav.collapse')"
-          :title="t(appStore.sidebarCollapsed ? 'nav.expand' : 'nav.collapse')"
-          :aria-expanded="!appStore.sidebarCollapsed"
-          data-test="toggle-sidebar"
-          @click="appStore.toggleSidebar()"
-        >
-          <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-            <rect x="3" y="4" width="18" height="16" rx="3" /><path d="M9 4v16" />
-          </svg>
-        </button>
-        <button
           @click="toggleMobileSidebar"
           class="btn-ghost btn-icon lg:hidden"
           :aria-label="t('common.toggleMenu')"
@@ -37,16 +24,7 @@
       <!-- Right: Announcements + Docs + Language + Subscriptions + Balance + User Dropdown -->
       <div class="flex min-w-0 items-center gap-1 sm:gap-3">
         <!-- Announcement Bell -->
-        <AnnouncementBell v-if="user && authStore.isSimpleMode && authStore.isAdmin" />
-        <router-link
-          v-else-if="user"
-          to="/announcements"
-          :aria-label="t('nav.announcements')"
-          class="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-gray-600 hover:bg-gray-100 dark:text-dark-300 dark:hover:bg-dark-800"
-        >
-          <Icon name="bell" size="md" />
-          <span v-if="announcements.unreadCount" class="absolute right-1 top-1 h-2 w-2 rounded-full bg-primary-600" />
-        </router-link>
+        <AnnouncementBell v-if="user" />
         <AppearanceMenu />
 
         <!-- Docs Link -->
@@ -247,7 +225,6 @@ import { useAdminSettingsStore } from '@/stores/adminSettings'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import SubscriptionProgressMini from '@/components/common/SubscriptionProgressMini.vue'
 import AppearanceMenu from './AppearanceMenu.vue'
-import { useAnnouncementStore } from '@/stores/announcements'
 import AnnouncementBell from '@/components/common/AnnouncementBell.vue'
 import VipBadge from '@/components/common/VipBadge.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -262,7 +239,6 @@ const route = useRoute()
 const { t } = useI18n()
 const appStore = useAppStore()
 const authStore = useAuthStore()
-const announcements = useAnnouncementStore()
 const adminSettingsStore = useAdminSettingsStore()
 const onboardingStore = useOnboardingStore()
 

@@ -127,11 +127,12 @@ describe('model-generated image isolation', () => {
     expect(wrapper.get<HTMLElement>('[data-testid="pelican-animation-preview"]').element.style.backgroundColor).toBe('rgb(255, 238, 221)')
     expect(wrapper.get('iframe').element.style.width).toBe('900px')
     expect(wrapper.get('iframe').element.style.height).toBe('1600px')
-    expect(wrapper.get('[data-testid="pelican-animation-preview"]').classes()).toContain('aspect-[4/3]')
+    expect(wrapper.get<HTMLElement>('[data-testid="pelican-animation-preview"]').element.style.aspectRatio).toBe('900 / 1600')
     expect(wrapper.get('[data-testid="generated-test-image"]').classes()).not.toContain('h-full')
     await wrapper.setProps({ recordId: 2 }); await flushPromises()
     expect(wrapper.get('iframe').element.style.width).toBe('800px')
     expect(wrapper.get('iframe').element.style.height).toBe('600px')
+    expect(wrapper.get<HTMLElement>('[data-testid="pelican-animation-preview"]').element.style.aspectRatio).toBe('800 / 600')
     wrapper.unmount()
   })
 

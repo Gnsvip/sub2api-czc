@@ -23,6 +23,7 @@
       <Transition name="modal-fade">
         <div
           v-if="isModalOpen"
+          role="dialog" aria-modal="true" :aria-label="t('announcements.title')"
           class="fixed inset-0 z-[100] flex items-start justify-center overflow-y-auto bg-gradient-to-br from-black/70 via-black/60 to-black/70 p-4 pt-[8vh] backdrop-blur-md"
           @click="closeModal"
         >

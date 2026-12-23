@@ -237,7 +237,7 @@ describe('PelicanTestView', () => {
     expect(wrapper.find('iframe').attributes('srcdoc')).toContain('id="latest"')
     expect(wrapper.get('iframe').element.style.height).toBe('900px')
     expect(wrapper.get('iframe').element.style.width).toBe('1600px')
-    expect(wrapper.get('[data-testid="pelican-animation-preview"]').classes()).toContain('aspect-[4/3]')
+    expect(wrapper.get<HTMLElement>('[data-testid="pelican-animation-preview"]').element.style.aspectRatio).toBe('1600 / 900')
     expect(wrapper.get('iframe').classes()).not.toContain('bg-white')
     expect(wrapper.get('iframe').element.style.backgroundColor).toBe('transparent')
     expect(wrapper.get<HTMLElement>('[data-testid="pelican-animation-preview"]').element.style.backgroundColor)
@@ -266,7 +266,7 @@ describe('PelicanTestView', () => {
     expect(wrapper.find('iframe').attributes('srcdoc')).toContain('id="older"')
     expect(wrapper.get('iframe').element.style.height).toBe('800px')
     expect(wrapper.get('iframe').element.style.width).toBe('600px')
-    expect(wrapper.get('[data-testid="pelican-animation-preview"]').classes()).toContain('aspect-[4/3]')
+    expect(wrapper.get<HTMLElement>('[data-testid="pelican-animation-preview"]').element.style.aspectRatio).toBe('600 / 800')
     expect(wrapper.text()).toContain('鹈鹕')
     expect(wrapper.text()).not.toContain('开始测试')
     expect(wrapper.text()).not.toContain('重新测试')
@@ -279,8 +279,10 @@ describe('pelican preview frame replacement', () => {
   const second = '<svg viewBox="0 0 600 800" style="background:#fff7e7"></svg>'
   const third = '<svg viewBox="0 0 1200 600" style="background:#123456"></svg>'
 
-  it('keeps the visible frame and its color until the new document has loaded and painted', async () => {
+  it('keeps the visible frame, ratio and color until the new document has loaded and painted', async () => {
     const wrapper = mountPreview(first)
+    const preview = wrapper.get<HTMLElement>('[data-testid="pelican-animation-preview"]').element
+    expect(preview.style.aspectRatio).toBe('900 / 600')
     expect(wrapper.findAll('iframe')).toHaveLength(1)
     expect(wrapper.get('iframe').attributes('data-preview-state')).toBe('pending')
     expect(wrapper.get('iframe').element.style.opacity).toBe('0')
@@ -295,7 +297,8 @@ describe('pelican preview frame replacement', () => {
     expect(active.element.style.width).toBe('900px')
     expect(active.element.style.height).toBe('600px')
     expect(active.element.style.opacity).toBe('1')
-    expect(wrapper.get<HTMLElement>('[data-testid="pelican-animation-preview"]').element.style.backgroundColor).toBe('rgb(233, 239, 228)')
+    expect(preview.style.aspectRatio).toBe('900 / 600')
+    expect(preview.style.backgroundColor).toBe('rgb(233, 239, 228)')
     expect(wrapper.get('iframe[data-preview-state="pending"]').attributes('sandbox')).toBe('')
     expect(wrapper.get('iframe[data-preview-state="pending"]').attributes('aria-hidden')).toBe('true')
     expect(wrapper.get<HTMLIFrameElement>('iframe[data-preview-state="pending"]').element.style.pointerEvents).toBe('none')
@@ -310,7 +313,8 @@ describe('pelican preview frame replacement', () => {
     expect(wrapper.findAll('iframe')).toHaveLength(1)
     expect(wrapper.get('iframe').element).not.toBe(oldFrame)
     expect(wrapper.get('iframe').attributes('srcdoc')).toBe(second)
-    expect(wrapper.get<HTMLElement>('[data-testid="pelican-animation-preview"]').element.style.backgroundColor).toBe('rgb(255, 247, 231)')
+    expect(preview.style.aspectRatio).toBe('600 / 800')
+    expect(preview.style.backgroundColor).toBe('rgb(255, 247, 231)')
     expect(wrapper.get('iframe').attributes('sandbox')).toBe('')
     expect(wrapper.get('iframe').attributes('referrerpolicy')).toBe('no-referrer')
     expect(wrapper.get('iframe').element.style.backgroundColor).toBe('transparent')

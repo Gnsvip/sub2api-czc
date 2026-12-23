@@ -438,7 +438,7 @@ test('login and signup share one visible switch above the form', async ({ page }
 })
 
 test('console switches between single pages and retains appearance and read states', async ({ page, context }, info) => {
-  const settings = { ...publicSettings, site_name: 'Example', backend_mode_enabled: false, payment_enabled: true,
+  const settings = { ...publicSettings, site_name: 'Example', site_logo: '/logo.svg', backend_mode_enabled: false, payment_enabled: true,
     channel_monitor_enabled: true, model_plaza_enabled: true, affiliate_enabled: true, subscription_enabled: false }
   const user = { id: 71, username: 'preview', email: 'preview@example.test', role: 'user', balance: 120, concurrency: 20, status: 'active' }
   await page.addInitScript(({ settings, user }) => {
@@ -474,6 +474,7 @@ test('console switches between single pages and retains appearance and read stat
   }
   await page.goto('/security-records')
   await expect(page.locator('.sidebar-brand')).toHaveText('Example')
+  await expect(page.locator('.sidebar-brand img')).toHaveAttribute('src', '/logo.svg')
   await expect(nav.locator('section h2')).toHaveText(['API 服务', '充值与订单', '接入与检测', '个人中心'])
   await expect(nav.locator('[data-group=billing] a')).toHaveText(['在线充值', '兑换码', '我的订单'])
   await expect(nav.locator('[data-group=access] a')).toHaveText(['接入教程', '渠道状态', '鹈鹕测试'])
@@ -532,7 +533,10 @@ test('console switches between single pages and retains appearance and read stat
     await expect(page.locator('aside.sidebar')).not.toBeInViewport()
   } else {
     await expect(collapse).toHaveAccessibleName('展开')
+    await expect(page.locator('.sidebar-brand-title')).toHaveCount(0)
+    await expect(page.locator('.sidebar-brand img')).toBeVisible()
     await collapse.click()
+    await expect(page.locator('.sidebar-brand-title')).toHaveText('Example')
     await expect(collapse).toHaveAccessibleName('收起')
   }
   await page.getByRole('button', { name: '外观与主题' }).click()

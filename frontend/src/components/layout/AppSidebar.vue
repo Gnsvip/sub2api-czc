@@ -13,18 +13,20 @@
           :to="homePath"
           :aria-label="siteName"
           :title="siteName"
-          class="block transition-opacity hover:opacity-80"
+          class="flex min-w-0 items-center gap-2.5 transition-opacity hover:opacity-80"
+          :class="{ 'justify-center': sidebarCollapsed }"
           @click="handleMenuItemClick(homePath)"
         >
           <img
-            v-if="settingsLoaded && siteLogo && !logoFailed"
+            v-if="showBrandLogo"
             :key="siteLogo"
             :src="siteLogo"
             :alt="siteName"
-            class="h-9 max-w-full object-contain object-left"
+            class="h-9 w-9 shrink-0 object-contain"
             @error="logoFailed = true"
           />
-          <span v-else-if="settingsLoaded" class="sidebar-brand-title font-bold text-gray-900 dark:text-white"
+          <span v-if="settingsLoaded && (!sidebarCollapsed || !showBrandLogo)"
+            class="sidebar-brand-title min-w-0 font-bold text-gray-900 dark:text-white"
             :class="sidebarCollapsed ? 'text-center text-sm' : 'text-xl'">
             {{ sidebarCollapsed ? Array.from(siteName).slice(0, 2).join('') : siteName }}
           </span>
@@ -268,6 +270,7 @@ const siteLogo = computed(() => sanitizeUrl(appStore.siteLogo || '', { allowRela
 const siteVersion = computed(() => appStore.siteVersion)
 const settingsLoaded = computed(() => appStore.publicSettingsLoaded)
 const logoFailed = ref(false)
+const showBrandLogo = computed(() => settingsLoaded.value && !!siteLogo.value && !logoFailed.value)
 watch(siteLogo, () => { logoFailed.value = false })
 
 // SVG Icon Components

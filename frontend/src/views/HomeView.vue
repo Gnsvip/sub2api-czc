@@ -342,6 +342,8 @@ onMounted(() => {
   --bg:#f5fbf9;--paper:#fff;--ink:#113139;--quiet:#496871;--edge:#d8eae6;--accent:#087f72;
   --on:#fff;--glow:#c9f6e7;--shadow:#0f615529;--haze:#e4faf3;
   background:var(--bg);color:var(--ink);overflow:clip;
+  /* A taller translated headline must not scroll the navigation offscreen. */
+  overflow-anchor:none;
 }
 .dark .landing {
   --bg:#0b191d;--paper:#102126;--ink:#eaf8f7;--quiet:#a4bec3;--edge:#263c40;

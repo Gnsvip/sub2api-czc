@@ -284,6 +284,8 @@ test('landing page uses the local guide, loads one scene at a time and respects 
   await showContact.click()
   const dialog = page.getByRole('dialog', { name: '联系方式' })
   await expect(dialog).toContainText(contact)
+  await expect(dialog).toHaveCSS('opacity', '1')
+  await expect(dialog.locator('.modal-content')).toHaveCSS('opacity', '1')
   await page.screenshot({ path: info.outputPath('home-contact.png'), animations: 'disabled' })
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
   await dialog.getByRole('button', { name: '复制' }).click()
@@ -331,7 +333,8 @@ test('landing page uses the local guide, loads one scene at a time and respects 
       await changeLanguage(page, 'en')
       await expect(page.locator('.landing h1')).toContainText('leading AI models')
       await expect(menu.getByRole('link', { name: 'Setup guide' })).toHaveAttribute('href', '/guide')
-      await expect(menu.getByRole('button', { name: 'Contact' })).toBeInViewport()
+      await expect(menu.getByRole('button', { name: 'Contact' })).toBeInViewport({ ratio: 1 })
+      await page.screenshot({ path: info.outputPath('home-english.png'), animations: 'disabled' })
       await expect(stage).toHaveAttribute('data-character', 'claude')
       await changeLanguage(page, 'zh')
       await expect(stage).toHaveAttribute('data-character', 'claude')
@@ -572,19 +575,26 @@ test('console switches between single pages and retains appearance and read stat
       const panel = button.closest('aside')!
       button.click()
       await Promise.resolve()
+      const content = panel.nextElementSibling!
       const resize = panel.getAnimations().find(a => a instanceof CSSTransition && a.transitionProperty === 'width')
-      if (!resize) throw new Error('Missing sidebar width transition')
-      resize.pause()
-      resize.currentTime = Number(resize.effect!.getTiming().duration) * 0.3
-      return panel.getBoundingClientRect().width
+      const offset = content.getAnimations().find(a => a instanceof CSSTransition && a.transitionProperty === 'margin-left')
+      if (!resize || !offset) throw new Error('Missing sidebar or layout transition')
+      for (const animation of [resize, offset]) {
+        animation.pause()
+        animation.currentTime = Number(animation.effect!.getTiming().duration) * 0.3
+      }
+      return { width: panel.getBoundingClientRect().width, offset: content.getBoundingClientRect().left }
     })
-    expect(intermediate).toBeGreaterThan(72)
-    expect(intermediate).toBeLessThan(256)
+    expect(intermediate.width).toBeGreaterThan(72)
+    expect(intermediate.width).toBeLessThan(256)
+    expect(Math.abs(intermediate.width - intermediate.offset)).toBeLessThan(1)
     await expect(labels).toHaveCount(0)
     await expect(summary).toHaveCount(0)
     await expect(collapse).toBeInViewport()
     await page.screenshot({ path: info.outputPath('sidebar-expanding.png'), animations: 'allow' })
-    await sidebar.evaluate(panel => panel.getAnimations().forEach(a => a.play()))
+    await sidebar.evaluate(panel => {
+      for (const el of [panel, panel.nextElementSibling!]) el.getAnimations().forEach(a => a.play())
+    })
     await expect(sidebar).toHaveCSS('width', '256px')
     await expect(sidebar.locator('.sidebar-brand-title')).toHaveText('Example')
     await expect(summary).toBeVisible()

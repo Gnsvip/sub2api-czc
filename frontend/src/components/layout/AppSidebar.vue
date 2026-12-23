@@ -972,6 +972,11 @@ onBeforeUnmount(() => {
   @apply mt-2 border-t border-gray-200 pt-2 dark:border-dark-700;
 }
 
+@media (min-width: 1024px) and (max-height: 920px) {
+  .sidebar-nav { @apply py-3; }
+  .self-nav section + section { @apply mt-1.5 pt-1.5; }
+}
+
 .self-nav .sidebar-link {
   @apply min-h-8 rounded-[10px] px-3 py-1.5 font-normal;
 }

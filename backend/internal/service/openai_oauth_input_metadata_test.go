@@ -248,10 +248,13 @@ func TestOAuthPromptCacheBreakpoint(t *testing.T) {
 			out, _, err := tt.normalize([]byte(body))
 			require.NoError(t, err)
 			require.True(t, gjson.ValidBytes(out))
-			require.Equal(t, !tt.strip, gjson.GetBytes(out, "prompt_cache_breakpoint").Exists())
-			require.Equal(t, !tt.strip, gjson.GetBytes(out, "input.0.content.0.prompt_cache_breakpoint").Exists())
-			require.Equal(t, !tt.strip, gjson.GetBytes(out, "input.0.content.1.prompt_cache_breakpoint").Exists())
-			require.Equal(t, !tt.strip, gjson.GetBytes(out, "input.1.prompt_cache_breakpoint").Exists())
+			// Codex rejects platform-specific breakpoints even on native
+			// transports that retain their own message metadata.
+			keepBreakpoint := tt.name == "API key websocket"
+			require.Equal(t, keepBreakpoint, gjson.GetBytes(out, "prompt_cache_breakpoint").Exists())
+			require.Equal(t, keepBreakpoint, gjson.GetBytes(out, "input.0.content.0.prompt_cache_breakpoint").Exists())
+			require.Equal(t, keepBreakpoint, gjson.GetBytes(out, "input.0.content.1.prompt_cache_breakpoint").Exists())
+			require.Equal(t, keepBreakpoint, gjson.GetBytes(out, "input.1.prompt_cache_breakpoint").Exists())
 			require.Equal(t, "sys-1", gjson.GetBytes(out, "input.0.content.0.text").String())
 			require.Equal(t, "sys-2", gjson.GetBytes(out, "input.0.content.1.text").String())
 			require.Equal(t, "mention prompt_cache_breakpoint", gjson.GetBytes(out, "input.1.content.0.text").String())

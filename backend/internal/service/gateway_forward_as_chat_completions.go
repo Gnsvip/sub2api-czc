@@ -229,10 +229,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		if account != nil && account.IsBedrock() && isBedrockContentFilterError(resp.StatusCode, respBody) && upstreamMsg != "" {
 			statusCode, message = http.StatusBadRequest, upstreamMsg
 		}
-		errType := "server_error"
-		if statusCode == http.StatusBadRequest && GetOpsCyberPolicy(c) != nil {
-			errType = "invalid_request_error"
-		}
+		errType := convertedUpstreamErrorCode(statusCode)
 		writeGatewayCCError(c, statusCode, errType, message)
 		return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 	}

@@ -34,7 +34,7 @@ func TestResponsesHeaderPromptCacheKey(t *testing.T) {
 		_, err := svc.Forward(context.Background(), c, account, body)
 		require.NoError(t, err)
 		require.NotNil(t, upstream.lastReq)
-		return gjson.GetBytes(upstream.lastBody, "prompt_cache_key").String(), upstream.lastReq.Header.Get("session_id")
+		return gjson.GetBytes(upstream.lastBody, "prompt_cache_key").String(), upstream.lastReq.Header.Get("session-id")
 	}
 	key, session := forward(7, "acct", "X-Session-Id", "session-a", "", false)
 	require.NotEmpty(t, key)

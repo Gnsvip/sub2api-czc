@@ -285,7 +285,7 @@ func TestAdminService_OllamaCloudAllowedModelsListCandidates(t *testing.T) {
 	}
 }
 
-func TestAdminService_TypeSafeAllowedModelsListCandidates(t *testing.T) {
+func TestAdminService_RetiredTypeSafeDoesNotExposeModels(t *testing.T) {
 	accountRepo := &accountRepoStubForCompositeModelsList{
 		accounts: []Account{
 			{
@@ -317,7 +317,7 @@ func TestAdminService_TypeSafeAllowedModelsListCandidates(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			candidates, err := svc.GetGroupModelsListCandidates(context.Background(), tc.groupID, tc.platform)
 			require.NoError(t, err)
-			require.Contains(t, candidates, "clef-2")
+			require.NotContains(t, candidates, "clef-2")
 		})
 	}
 }

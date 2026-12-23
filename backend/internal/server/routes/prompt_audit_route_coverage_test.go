@@ -21,7 +21,7 @@ import (
 func TestEveryGatewayPOSTRouteIsClassifiedForContentModerationCoverage(t *testing.T) {
 	routeSource, err := os.ReadFile("gateway.go")
 	require.NoError(t, err)
-	pattern := regexp.MustCompile(`(?:gateway|r|codexDirect)\.POST\("([^"]+)"`)
+	pattern := regexp.MustCompile(`(?:gateway|r|codexDirect|gemini|antigravityV1Beta)\.POST\("([^"]+)"`)
 	matches := pattern.FindAllStringSubmatch(string(routeSource), -1)
 	actual := map[string]struct{}{}
 	for _, match := range matches {

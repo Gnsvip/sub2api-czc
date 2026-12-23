@@ -265,12 +265,8 @@ func TestBuildRequest_OAuthSanitizesThirdPartyDesktopMarkers(t *testing.T) {
 				require.NotContains(t, cache.lastSet.UserAgent, "claude-desktop-3p")
 
 				billingText := gjson.GetBytes(wireBody, "system.0.text").String()
-				if disableFP {
-					require.Contains(t, billingText, "cc_version=2.1.330.abc;")
-				} else {
-					ver := ExtractCLIVersion(gotUA)
-					require.Contains(t, billingText, "cc_version="+ver+"."+computeClaudeCodeFingerprint(wireBody, ver)+";")
-				}
+				ver := ExtractCLIVersion(gotUA)
+				require.Contains(t, billingText, "cc_version="+ver+"."+computeClaudeCodeFingerprint(wireBody, ver)+";")
 				require.Contains(t, billingText, "cc_entrypoint=cli;")
 				require.NotContains(t, billingText, "claude-desktop-3p")
 				require.Equal(t, "Keep claude-desktop-3p in prompt", gjson.GetBytes(wireBody, "system.1.text").String())

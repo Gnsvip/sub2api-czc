@@ -3299,6 +3299,7 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 	buffered := c.Request != nil && intelligentContext(c.Request.Context()) != nil
 	var text strings.Builder
 	var completedOutput intelligentCompletedOutput
+	var doneText, doneItem strings.Builder
 	terminalError := func(data map[string]any, eventType string) error {
 		response, _ := data["response"].(map[string]any)
 		for _, value := range []any{response["error"], data["error"]} {
@@ -3345,25 +3346,55 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 							s.sendEvent(c, TestEvent{Type: "content", Text: delta})
 						}
 					}
+				case "response.output_text.done", "response.output_item.done":
+					// Compatibility providers may omit item IDs, roles and indices.
+					// Keep this fallback out of the stricter scoring capture.
+					if !buffered {
+						target := &doneText
+						part, _ := data["text"].(string)
+						if eventType == "response.output_item.done" {
+							target = &doneItem
+							item, _ := data["item"].(map[string]any)
+							if item["type"] != "message" || (item["role"] != nil && item["role"] != "assistant") || (item["status"] != nil && item["status"] != "completed") {
+								continue
+							}
+							part, _ = intelligentResponsesTerminalText(map[string]any{"response": map[string]any{"output": []any{item}}})
+						}
+						if len(part) > intelligentCaptureTextLimit-target.Len() {
+							return s.sendErrorAndEnd(c, "Account test output is too large")
+						}
+						target.WriteString(part)
+					}
 				case "response.completed", "response.done":
 					if !intelligentResponsesTerminalSuccessful(data) {
 						return terminalError(data, eventType)
 					}
 					finalText, present, truncated := completedOutput.terminalText(data)
-					if !present {
+					response, _ := data["response"].(map[string]any)
+					output, _ := response["output"].([]any)
+					if finalText == "" && len(output) == 0 && !buffered {
+						if flat, _ := response["output_text"].(string); flat != "" {
+							finalText = flat
+						} else if doneItem.Len() > 0 {
+							finalText = doneItem.String()
+						} else if doneText.Len() > 0 {
+							finalText = doneText.String()
+						}
+					}
+					if !present && finalText == "" {
 						finalText = text.String()
 					}
 					if truncated || len(finalText) > intelligentCaptureTextLimit {
 						return s.sendErrorAndEnd(c, "Account test output is too large")
-					}
-					if strings.TrimSpace(finalText) == "" {
-						return s.sendErrorAndEnd(c, "OpenAI response completed without text output")
 					}
 					if !buffered {
 						// Live TestEvent content is append-only. Emit only the
 						// missing suffix; a conflicting final cannot replace it.
 						if !strings.HasPrefix(finalText, text.String()) {
 							return s.sendErrorAndEnd(c, "OpenAI final output differs from the streamed text")
+						}
+						if strings.TrimSpace(finalText) == "" {
+							return s.sendErrorAndEnd(c, "OpenAI response completed without text output")
 						}
 						finalText = finalText[text.Len():]
 					}

@@ -155,15 +155,14 @@ func TestCompositeAccountClaimStrength(t *testing.T) {
 	require.Equal(t, CompositeClaimNone, CompositeAccountClaimStrength(nil, "gpt-5"))
 }
 
-// System One 空 mapping + extra.allowed_models 清单：清单精确命中（含 TypeSafe
-// 非 jev-* 公开名，如 clef-2）即强声明，清单外无声明。
+// Only active providers can declare models via an allowlist without a mapping.
 func TestCompositeAccountClaimStrength_SystemOneAllowedModels(t *testing.T) {
 	typeSafe := &Account{
 		Platform: PlatformTypeSafe,
 		Type:     AccountTypeAPIKey,
 		Extra:    map[string]any{OllamaCloudAllowedModelsExtraKey: []any{"clef-2"}},
 	}
-	require.Equal(t, CompositeClaimExplicit, CompositeAccountClaimStrength(typeSafe, "clef-2"))
+	require.Equal(t, CompositeClaimNone, CompositeAccountClaimStrength(typeSafe, "clef-2"))
 	require.Equal(t, CompositeClaimNone, CompositeAccountClaimStrength(typeSafe, "jev-latest"))
 	require.Equal(t, CompositeClaimNone, CompositeAccountClaimStrength(typeSafe, "clef-3"))
 

@@ -1012,6 +1012,10 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 			writeChatCompletionsError(c, status, errType, errMsg)
 			return nil, fmt.Errorf("upstream response failed (passthrough): %s", errMsg)
 		}
+		if isOpenAIContextWindowError(message, payload) {
+			WriteChatCompletionsContextLengthExceeded(c, message)
+			return nil, fmt.Errorf("upstream response failed: %s", message)
+		}
 		if isOpenAIStreamDeterministicClientError(payload, message) {
 			clientMsg := s.sanitizeOpenAICompatClientErrorMessage(c, account, message)
 			MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)

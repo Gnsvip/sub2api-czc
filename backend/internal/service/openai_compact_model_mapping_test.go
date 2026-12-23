@@ -209,7 +209,7 @@ func TestOpenAIGatewayService_OAuthPassthrough_IgnoresCompactOnlyModelMapping(t 
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, "gpt-5.4", result.Model)
-	require.Empty(t, result.UpstreamModel, "unchanged passthrough model needs no alias rewrite")
+	require.Equal(t, "gpt-5.4", result.UpstreamModel, "passthrough must record the actual model even without an alias")
 	require.Equal(t, "gpt-5.4", gjson.GetBytes(upstream.lastBody, "model").String())
 	require.Equal(t, "gpt-5.4", gjson.GetBytes(rec.Body.Bytes(), "model").String())
 	opsModel, exists := c.Get(OpsUpstreamModelKey)

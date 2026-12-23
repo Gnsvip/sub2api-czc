@@ -241,10 +241,7 @@ func (s *GatewayService) forwardAsResponsesWithoutHostedWebSearch(
 		if account != nil && account.IsBedrock() && isBedrockContentFilterError(resp.StatusCode, respBody) && upstreamMsg != "" {
 			statusCode, message = http.StatusBadRequest, upstreamMsg
 		}
-		errCode := "server_error"
-		if statusCode == http.StatusBadRequest && GetOpsCyberPolicy(c) != nil {
-			errCode = "invalid_request_error"
-		}
+		errCode := convertedUpstreamErrorCode(statusCode)
 		writeResponsesError(c, statusCode, errCode, message)
 		return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 	}
@@ -962,6 +959,10 @@ func appendRawJSON(existing json.RawMessage, fragment string) json.RawMessage {
 // headers, emit a protocol-compliant response.failed SSE frame.
 func writeResponsesError(c *gin.Context, statusCode int, code, message string) {
 	MarkResponseCommitted(c)
+	if gatewaySSEStarted(c) {
+		writePreOutputResponsesFailedSSE(c, statusCode, code, message)
+		return
+	}
 	writeOpenAIResponsesErrorJSON(c, statusCode, gin.H{
 		"error": gin.H{
 			"code":    code,

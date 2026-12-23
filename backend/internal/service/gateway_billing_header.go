@@ -73,6 +73,10 @@ func effectiveRequestBillingUserAgent(mimicUserAgent, clientUserAgent, tokenType
 	if fingerprint != nil && ExtractCLIVersion(fingerprint.UserAgent) != "" {
 		return fingerprint.UserAgent
 	}
+	if hasClaudeCLIThirdPartyMarker(clientUserAgent) {
+		sanitized, _ := sanitizeClaudeOAuthUserAgentWithFallback(clientUserAgent, mimicUserAgent)
+		return sanitized
+	}
 	if ExtractCLIVersion(clientUserAgent) != "" {
 		return clientUserAgent
 	}

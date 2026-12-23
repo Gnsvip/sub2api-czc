@@ -169,7 +169,7 @@ func TestAutoResetRechecksOptInBeforeConsumption(t *testing.T) {
 func TestResetCreditTargetedSendsStableCreditAndRedeemIDs(t *testing.T) {
 	account := &Account{
 		ID: 203, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true,
-		Extra:       map[string]any{OpenAIAutoResetCreditEnabledExtraKey: true},
+		Extra:       map[string]any{OpenAIAutoResetCreditEnabledExtraKey: true, OpenAIAutoResetCreditOptInVersionExtraKey: openAIAutoResetCreditOptInVersion},
 		Credentials: map[string]any{"chatgpt_account_id": "account-targeted"},
 	}
 	repo := &stubQuotaAccountRepo{accounts: map[int64]*Account{account.ID: account}}

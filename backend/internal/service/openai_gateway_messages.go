@@ -820,6 +820,13 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 			writeAnthropicError(c, status, errType, errMsg)
 			return nil, fmt.Errorf("upstream response failed (passthrough): %s", errMsg)
 		}
+		if isOpenAIContextWindowError(message, payload) {
+			MarkOpsRequestScopedError(c, "invalid_request_error")
+			setOpsUpstreamError(c, http.StatusBadRequest, message, "")
+			MarkResponseCommitted(c)
+			writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", AnthropicPromptTooLongMessage(message))
+			return nil, fmt.Errorf("upstream response failed: %s", message)
+		}
 		if isOpenAIStreamDeterministicClientError(payload, message) {
 			clientMsg := s.sanitizeOpenAICompatClientErrorMessage(c, account, message)
 			MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
@@ -1367,11 +1374,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 					return true
 				}
 				s.handleOpenAIStreamTerminalAccountSideEffects(c, account, payloadBytes, message, resp.Header, upstreamModel)
-				message = s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", payloadBytes, message)
 				errStatus, errType, errMsg := http.StatusBadGateway, "api_error", message
-				if isOpenAIContextWindowError(message, payloadBytes) {
-					errStatus, errType, errMsg = http.StatusBadRequest, "invalid_request_error", AnthropicPromptTooLongMessage(message)
-				}
 				// 统一走语义状态推断 + body 归一化（与 /v1/responses 路径一致），
 				// 使按错误码配置的透传规则可命中。
 				if status, et, em, matched := applyOpenAIStreamFailedErrorPassthroughRule(
@@ -1383,6 +1386,10 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 					}
 					errStatus, errType = status, et
 					MarkResponseCommitted(c)
+				} else if isOpenAIContextWindowError(message, payloadBytes) {
+					errStatus, errType, errMsg = http.StatusBadRequest, "invalid_request_error", AnthropicPromptTooLongMessage(message)
+					MarkOpsRequestScopedError(c, errType)
+					setOpsUpstreamError(c, errStatus, errMsg, "")
 				} else if isOpenAIStreamDeterministicClientError(payloadBytes, message) {
 					errMsg = s.sanitizeOpenAICompatClientErrorMessage(c, account, message)
 					errStatus, errType = http.StatusBadRequest, openAIUpstreamClientErrorFallbackType

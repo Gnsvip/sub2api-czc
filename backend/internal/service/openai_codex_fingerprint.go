@@ -460,7 +460,13 @@ func resolveCodexFingerprintIDsForDecodedBody(c *gin.Context, account *Account, 
 	if decoded != nil {
 		cm = decoded["client_metadata"]
 	}
-	return resolveCodexFingerprintIDsWithEvidence(c, account, clientHeaders, cm, collectCodexTurnEvidenceFromMap(decoded, clientHeaders))
+	ev := collectCodexTurnEvidenceFromMap(decoded, clientHeaders)
+	// Header-only HTTP Responses clients may use the same session aliases as
+	// sticky routing. Never treat a cache hint or request ID as a session.
+	if ev.ClientSessionID == "" && ev.ClientThreadID == "" {
+		ev.ClientSessionID = responsesHeaderSession(c, getAPIKeyIDFromContext(c))
+	}
+	return resolveCodexFingerprintIDsWithEvidence(c, account, clientHeaders, cm, ev)
 }
 
 func resolveCodexFingerprintIDsWithEvidence(c *gin.Context, account *Account, clientHeaders http.Header, rawClientMetadata any, ev codexTurnEvidence) *codexFingerprintIDs {

@@ -2255,12 +2255,16 @@ func (s *OpenAIGatewayService) codexIdentityOverrideUA(account *Account) string 
 
 // Header-only clients can have sticky scheduling without an upstream cache
 // identity. Only use explicit session headers, never a content or request ID.
-func responsesHeaderPromptCacheKey(c *gin.Context, apiKeyID int64) string {
-	if apiKeyID <= 0 || GetOpenAIClientTransport(c) != OpenAIClientTransportHTTP || c.Request == nil || c.Request.URL == nil ||
+func responsesHeaderSession(c *gin.Context, apiKeyID int64) string {
+	if c == nil || apiKeyID <= 0 || GetOpenAIClientTransport(c) != OpenAIClientTransportHTTP || c.Request == nil || c.Request.URL == nil ||
 		!strings.HasSuffix(strings.TrimRight(c.Request.URL.Path, "/"), "/responses") {
 		return ""
 	}
-	session := sanitizeSessionID(explicitOpenAIHeaderSessionID(c))
+	return sanitizeSessionID(explicitOpenAIHeaderSessionID(c))
+}
+
+func responsesHeaderPromptCacheKey(c *gin.Context, apiKeyID int64) string {
+	session := responsesHeaderSession(c, apiKeyID)
 	if session == "" {
 		return ""
 	}

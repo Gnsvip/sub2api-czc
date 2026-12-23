@@ -29,7 +29,11 @@ func TestResponsesHeaderPromptCacheKey(t *testing.T) {
 			Body:       io.NopCloser(strings.NewReader("data: [DONE]\n\n")),
 		}}
 		svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream, toolCorrector: NewCodexToolCorrector()}
-		account := newTestOAuthAccount(1, map[string]any{"openai_oauth_passthrough": passthrough})
+		account := newTestOAuthAccount(1, map[string]any{
+			"openai_oauth_passthrough": passthrough,
+			// Check the explicit-key path without automatic session defaults.
+			codexPromptCacheKeyExtraKey: string(codexPromptCacheKeyCustom),
+		})
 		account.Credentials = map[string]any{"access_token": "test", "chatgpt_account_id": credential}
 		_, err := svc.Forward(context.Background(), c, account, body)
 		require.NoError(t, err)

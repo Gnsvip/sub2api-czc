@@ -377,6 +377,8 @@ func TestOpenAIResponsesHTTPPassthrough_CompositeRouteRecordsUpstreamModelAndMap
 				Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_" + tc.name}},
 				Body:       io.NopCloser(strings.NewReader(sse)),
 			}}
+			extra := astraHandlerExtra("healthy")
+			extra["openai_passthrough"] = true
 			account := service.Account{
 				ID:          77,
 				Name:        "openai-oauth-pass",
@@ -389,7 +391,7 @@ func TestOpenAIResponsesHTTPPassthrough_CompositeRouteRecordsUpstreamModelAndMap
 					"access_token":       "oauth-token",
 					"chatgpt_account_id": "chatgpt-acc",
 				},
-				Extra: map[string]any{"openai_passthrough": true},
+				Extra: extra,
 			}
 			usageRepo := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 1)}
 			cfg := &config.Config{RunMode: config.RunModeSimple}

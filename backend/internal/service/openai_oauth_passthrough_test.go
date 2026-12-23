@@ -3072,7 +3072,7 @@ func TestOpenAIGatewayService_OAuthPassthrough_CompactFallbackUpdatesUpstreamMod
 	failedSSE := "event: response.failed\n" +
 		`data: {"type":"response.failed","response":{"id":"resp_fail","model":"gpt-5.5","status":"failed","error":{"code":"model_not_found","message":"model not found"}}}` + "\n\n"
 	succeededSSE := "event: response.completed\n" +
-		`data: {"type":"response.completed","response":{"id":"resp_ok","model":"gpt-5.4","status":"completed","output":[],"usage":{"input_tokens":8,"output_tokens":3}}}` + "\n\n"
+		`data: {"type":"response.completed","response":{"id":"resp_ok","model":"gpt-5.4","status":"completed","output":[{"type":"compaction","id":"cmp_test","encrypted_content":"fixture"}],"usage":{"input_tokens":8,"output_tokens":3}}}` + "\n\n"
 	upstream := &httpUpstreamRecorder{responses: []*http.Response{
 		{
 			StatusCode: http.StatusOK,

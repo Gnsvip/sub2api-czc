@@ -1013,6 +1013,8 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 			return nil, fmt.Errorf("upstream response failed (passthrough): %s", errMsg)
 		}
 		if isOpenAIContextWindowError(message, payload) {
+			MarkOpsRequestScopedError(c, "invalid_request_error")
+			setOpsUpstreamError(c, http.StatusBadRequest, message, "")
 			WriteChatCompletionsContextLengthExceeded(c, message)
 			return nil, fmt.Errorf("upstream response failed: %s", message)
 		}
@@ -1318,12 +1320,8 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			}
 			MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, payloadBytes, requestID)
 			s.handleOpenAIStreamTerminalAccountSideEffects(c, account, payloadBytes, message, resp.Header, upstreamModel)
-			message = s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", payloadBytes, message)
 			defaultStatus, defaultErrType, defaultMsg := http.StatusBadGateway, "upstream_error", message
 			defaultCode := ""
-			if isOpenAIContextWindowError(message, payloadBytes) {
-				defaultStatus, defaultErrType, defaultCode = http.StatusBadRequest, "invalid_request_error", OpenAIContextLengthExceededCode
-			}
 			// 统一走语义状态推断 + body 归一化（与 /v1/responses 路径一致），
 			// 使按错误码配置的透传规则可命中。
 			if status, errType, errMsg, matched := applyOpenAIStreamFailedErrorPassthroughRule(
@@ -1335,6 +1333,10 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 				}
 				defaultStatus, defaultErrType = status, errType
 				MarkResponseCommitted(c)
+			} else if isOpenAIContextWindowError(message, payloadBytes) {
+				defaultStatus, defaultErrType, defaultCode = http.StatusBadRequest, "invalid_request_error", OpenAIContextLengthExceededCode
+				MarkOpsRequestScopedError(c, defaultErrType)
+				setOpsUpstreamError(c, defaultStatus, defaultMsg, "")
 			} else if isOpenAIStreamDeterministicClientError(payloadBytes, message) {
 				defaultMsg = s.sanitizeOpenAICompatClientErrorMessage(c, account, message)
 				defaultStatus, defaultErrType = http.StatusBadRequest, openAIUpstreamClientErrorFallbackType

@@ -201,6 +201,15 @@ describe('HomeView compact mode', () => {
     expect(wrapper.find('.terminal-container').exists()).toBe(true)
   })
 
+  it.each([false, true])('links directly to the support chapter even with separate docs (compact: %s)', (compact) => {
+    const wrapper = mountHome({ compact_home_enabled: compact, contact_info: '', doc_url: 'https://docs.example.com/setup' })
+    const header = wrapper.get('header')
+    expect(header.find('a[href="https://docs.example.com/setup"]').exists()).toBe(true)
+    expect(header.findAll('a[href="/guide#support"]')).toHaveLength(1)
+    expect(header.find('button[aria-haspopup="dialog"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('links unauthenticated visitors to login', () => {
     expect(compactDestination(mountHome({ compact_home_enabled: true }))).toBe('/login')
   })

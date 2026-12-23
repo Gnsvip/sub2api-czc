@@ -4,6 +4,8 @@ export default {
     viewOnGithub: '在 GitHub 上查看',
     viewDocs: '快速接入',
     docs: '快速接入',
+    tutorial: '接入教程',
+    contact: '联系方式',
     stage: {
       title: '稳定接入',
       subtitle: '全球顶级大模型',

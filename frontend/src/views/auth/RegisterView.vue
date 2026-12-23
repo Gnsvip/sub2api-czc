@@ -1,7 +1,14 @@
 <template>
   <AuthLayout entry-form>
     <div class="space-y-6">
-      <AuthPageNav registering />
+      <div class="text-center">
+        <h2 class="text-2xl font-bold text-gray-900 dark:text-white">
+          {{ t('auth.signUp') }}
+        </h2>
+        <p v-if="settingsLoaded && registrationEnabled" class="mt-2 text-sm text-gray-500 dark:text-dark-400">
+          {{ t('auth.signUpToStart', { siteName }) }}
+        </p>
+      </div>
 
       <!-- Registration Disabled Message -->
       <div
@@ -245,8 +252,8 @@
                 : t('auth.createAccount')
           }}
         </button>
-
       </form>
+      <AuthPageNav registering />
 
       <div v-if="showOAuthLogin" class="space-y-3 pt-1">
         <div class="flex items-center gap-3">

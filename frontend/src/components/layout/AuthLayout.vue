@@ -27,7 +27,7 @@
     <!-- Content Container -->
     <div class="relative z-10 w-full" :class="entryForm ? 'max-w-lg' : 'max-w-md'">
       <!-- Logo/Brand -->
-      <div class="mb-8 text-center">
+      <div class="text-center" :class="entryForm ? 'mb-5' : 'mb-8'">
         <!-- Custom Logo or Default Logo -->
         <template v-if="settingsLoaded">
           <div
@@ -38,7 +38,7 @@
           <h1 class="text-gradient mb-2 text-3xl font-bold">
             {{ siteName }}
           </h1>
-          <p class="text-sm text-gray-500 dark:text-dark-400">
+          <p v-if="!entryForm || appStore.cachedPublicSettings?.site_subtitle" class="text-sm text-gray-500 dark:text-dark-400">
             {{ siteSubtitle }}
           </p>
         </template>

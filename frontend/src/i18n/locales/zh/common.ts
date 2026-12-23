@@ -261,6 +261,7 @@ export default {
     continue: '继续',
     rememberMe: '记住我',
     dontHaveAccount: '还没注册？',
+    goToLogin: '去登录',
     alreadyHaveAccount: '已经注册？',
     registrationDisabled: '注册功能暂时关闭，请联系管理员。',
     emailLabel: '邮箱',

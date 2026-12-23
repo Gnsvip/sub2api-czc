@@ -36,9 +36,18 @@
             target="_blank"
             rel="noopener noreferrer"
             class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 dark:text-dark-400 dark:hover:bg-dark-800"
-            :title="t('home.viewDocs')"
+            :title="t('home.tutorial')"
+            :aria-label="t('home.tutorial')"
           >
             <Icon name="book" size="md" />
+          </a>
+          <a
+            href="/guide#support"
+            class="flex h-10 w-10 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 dark:text-dark-400 dark:hover:bg-dark-800"
+            :title="t('home.contact')"
+            :aria-label="t('home.contact')"
+          >
+            <Icon name="chat" size="md" />
           </a>
           <button
             class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 dark:text-dark-400 dark:hover:bg-dark-800"
@@ -87,8 +96,10 @@
         <div class="brand"><img :src="siteLogo || '/logo.svg'" alt="" />{{ siteName }}</div>
         <nav>
           <a href="#quick">{{ t('home.docs') }}</a>
+          <a :href="docUrl" target="_blank" rel="noopener noreferrer">{{ t('home.tutorial') }}</a>
           <a href="#services">{{ t('home.stage.services') }}</a>
           <a href="#help">{{ t('home.stage.help') }}</a>
+          <a href="/guide#support">{{ t('home.contact') }}</a>
         </nav>
         <div class="actions">
           <div class="tools">
@@ -114,7 +125,7 @@
             <router-link class="start" :to="primaryDestination">
               {{ primaryLabel }} <Icon name="arrowRight" />
             </router-link>
-            <a :href="docUrl" target="_blank" rel="noopener noreferrer"><Icon name="book" />{{ t('home.docs') }}</a>
+            <a :href="docUrl" target="_blank" rel="noopener noreferrer"><Icon name="book" />{{ t('home.tutorial') }}</a>
           </div>
           <ul class="benefits">
             <li v-for="key in benefits" :key="key">
@@ -305,6 +316,8 @@ onMounted(() => {
   --bg:#f5fbf9;--paper:#fff;--ink:#113139;--quiet:#496871;--edge:#d8eae6;--accent:#087f72;
   --on:#fff;--glow:#c9f6e7;--shadow:#0f615529;--haze:#e4faf3;
   background:var(--bg);color:var(--ink);overflow:clip;
+  /* A taller translated headline must not scroll the navigation offscreen. */
+  overflow-anchor:none;
 }
 .dark .landing {
   --bg:#0b191d;--paper:#102126;--ink:#eaf8f7;--quiet:#a4bec3;--edge:#263c40;
@@ -317,7 +330,9 @@ onMounted(() => {
 .landing header {position:relative;z-index:3;padding-top:22px;}
 .brand {gap:10px;font:700 26px/1.15 Georgia,"Times New Roman",serif;letter-spacing:.055em;color:var(--accent);overflow-wrap:anywhere;}
 .brand img {width:38px;height:38px;border-radius:11px;object-fit:contain;box-shadow:0 3px 9px var(--shadow);}
-.landing nav {gap:clamp(14px,2vw,30px);color:var(--quiet);font-size:14px;}
+.landing nav {gap:clamp(14px,2vw,30px);color:var(--quiet);font-size:14px;flex-shrink:0;}
+.landing nav > * {display:inline-flex;align-items:center;min-height:40px;white-space:nowrap;}
+.landing nav > :focus-visible {outline:2px solid var(--accent);outline-offset:2px;border-radius:4px;}
 .landing a:hover,.landing button:hover {color:var(--accent);}
 .actions {gap:12px;flex-shrink:0;font-size:14px;}
 .tools,.access {display:flex;align-items:center;gap:8px;}
@@ -396,7 +411,7 @@ onMounted(() => {
 @media(max-width:1000px){
   .benefits {display:grid;grid-template-columns:repeat(2,max-content);font-size:12px;}
 }
-@media(max-width:950px){
+@media(max-width:1060px){
   .wrap {width:92%;}
   .landing header {flex-wrap:wrap;}
   .landing nav {order:3;justify-content:center;width:100%;flex-wrap:wrap;font-size:13px;}
@@ -427,13 +442,11 @@ onMounted(() => {
   .terminal-container pre {font-size:12px;padding:14px;}
 }
 @media(max-width:460px){
-  .landing header {display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"brand access access" "links links tools";row-gap:2px;}
-  .brand {grid-area:brand;}
-  .actions {display:contents;}
-  .access {grid-area:access;justify-self:end;gap:4px;}
-  .landing nav {grid-area:links;justify-content:flex-start;}
-  .landing nav a {display:inline-flex;align-items:center;min-height:40px;}
-  .tools {grid-area:tools;justify-self:end;gap:0;}
+  .landing header {row-gap:2px;}
+  .brand {min-width:0;font-size:19px;}
+  .actions,.access {gap:4px;}
+  .landing nav {justify-content:space-between;gap:0 8px;}
+  .tools {gap:0;}
   .features {grid-template-columns:minmax(0,1fr);}
   .brands {grid-template-columns:repeat(2,minmax(0,1fr));}
   .landing details {padding:0 15px;}
@@ -442,7 +455,10 @@ onMounted(() => {
 }
 @media(max-width:360px){
   .landing header {column-gap:4px;}
-  .landing nav {gap:6px;}
+  .landing nav {column-gap:6px;}
+  .brand {font-size:16px;gap:4px;}
+  .brand img {width:27px;height:27px;}
+  .tools > button {min-width:36px;}
   .access a {padding-inline:10px;}
   .landing .login.secondary {padding-inline:8px;}
   .benefits {column-gap:12px;}

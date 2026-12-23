@@ -261,6 +261,7 @@ export default {
     continue: 'Continue',
     rememberMe: 'Remember me',
     dontHaveAccount: "Don't have an account?",
+    goToLogin: 'Sign in',
     alreadyHaveAccount: 'Already have an account?',
     registrationDisabled: 'Registration is currently disabled. Please contact the administrator.',
     emailLabel: 'Email',

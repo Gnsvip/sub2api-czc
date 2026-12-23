@@ -279,6 +279,7 @@ export default {
       title: 'Select Client',
       description: 'Please select the client type to import to CC-Switch:',
       transportTitle: 'Select Codex Transport',
+      recommended: 'Recommended',
       codexHttp: 'Codex CLI (HTTP)',
       codexHttpDesc: 'Use HTTP streaming',
       codexWebSocket: 'Codex CLI (WebSocket)',

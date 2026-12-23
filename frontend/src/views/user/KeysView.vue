@@ -23,11 +23,16 @@
               @update:model-value="onStatusFilterChange"
             />
           </div>
-          <EndpointPopover
-            v-if="showDefaultEndpoint || (publicSettings?.custom_endpoints?.length ?? 0) > 0"
-            :api-base-url="displayApiEndpoint"
-            :custom-endpoints="publicSettings?.custom_endpoints || []"
-          />
+          <div class="flex flex-wrap items-center gap-3">
+            <EndpointPopover
+              v-if="showDefaultEndpoint || (publicSettings?.custom_endpoints?.length ?? 0) > 0"
+              :api-base-url="displayApiEndpoint"
+              :custom-endpoints="publicSettings?.custom_endpoints || []"
+            />
+            <router-link to="/connect" class="inline-flex items-center gap-1 text-sm font-medium text-primary-700 hover:underline dark:text-primary-300">
+              <Icon name="book" size="sm" />{{ t('nav.connect') }}
+            </router-link>
+          </div>
           <div v-if="selectedIds.length" class="flex flex-wrap items-center gap-3 text-sm">
             <span class="text-gray-600 dark:text-gray-300">
               {{ t('keys.bulkEdit.selectedCount', { count: selectedIds.length }) }}

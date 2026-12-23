@@ -246,6 +246,34 @@ func setContentModerationDeepSeekConfidence(item *service.ContentModerationLog, 
 	item.DeepSeekConfidenceValue = &value
 }
 
+// Use the user/time index. Do not read archives or include shadow checks,
+// successful requests, overturned decisions or internal review failures.
+func (r *contentModerationRepository) ListUserSecurityRecords(ctx context.Context, userID int64, limit, offset int) ([]service.ContentModerationLog, error) {
+	rows, err := r.db.QueryContext(ctx, `
+SELECT user_id, created_at, model, input_excerpt, disposition_target, disposition_transitioned
+FROM content_moderation_logs
+WHERE user_id = $1 AND NOT overturned
+  AND (action = 'restricted_block' OR (flagged AND action IN (
+    'block', 'keyword_block', 'hash_block', 'second_layer_block', 'cache_block',
+    'cyber_policy', 'usage_policy', 'image_safety', 'openai_safety', 'claude_safeguard'
+  )))
+ORDER BY created_at DESC, id DESC
+LIMIT $2 OFFSET $3`, userID, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var result []service.ContentModerationLog
+	for rows.Next() {
+		var row service.ContentModerationLog
+		if err := rows.Scan(&row.UserID, &row.CreatedAt, &row.Model, &row.InputExcerpt, &row.DispositionTarget, &row.DispositionTransitioned); err != nil {
+			return nil, err
+		}
+		result = append(result, row)
+	}
+	return result, rows.Err()
+}
+
 func (r *contentModerationRepository) ListLogs(ctx context.Context, filter service.ContentModerationLogFilter) ([]service.ContentModerationLog, *pagination.PaginationResult, error) {
 	where, args := buildContentModerationLogWhere(filter)
 	whereSQL := "WHERE " + strings.Join(where, " AND ")

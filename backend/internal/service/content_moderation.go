@@ -602,6 +602,55 @@ type contentModerationEmailDeliveryOutcome struct {
 	StateErr           error
 }
 
+// UserSecurityRecord deliberately excludes internal policies, credentials,
+// archive references, staff decisions and unredacted request bodies.
+type UserSecurityRecord struct {
+	CreatedAt time.Time `json:"created_at"`
+	Model     string    `json:"model"`
+	Excerpt   string    `json:"excerpt"`
+	KeyPaused bool      `json:"key_paused"`
+}
+
+type UserSecurityPage struct {
+	Items   []UserSecurityRecord `json:"items"`
+	HasMore bool                 `json:"has_more"`
+}
+
+type UserSecurityRecordReader interface {
+	ListUserSecurityRecords(ctx context.Context, userID int64, limit, offset int) ([]ContentModerationLog, error)
+}
+
+func (s *ContentModerationService) ListMySecurityRecords(ctx context.Context, userID int64, page int) (*UserSecurityPage, error) {
+	const pageSize = 20
+	if s == nil || userID <= 0 || page < 1 || page > 10000 {
+		return nil, fmt.Errorf("invalid security record request")
+	}
+	reader, ok := s.repo.(UserSecurityRecordReader)
+	if !ok {
+		return nil, fmt.Errorf("security records unavailable")
+	}
+	rows, err := reader.ListUserSecurityRecords(ctx, userID, pageSize+1, (page-1)*pageSize)
+	if err != nil {
+		return nil, err
+	}
+	result := &UserSecurityPage{Items: make([]UserSecurityRecord, 0, pageSize), HasMore: len(rows) > pageSize && page < 10000}
+	for _, row := range rows {
+		if row.UserID == nil || *row.UserID != userID {
+			return nil, fmt.Errorf("unexpected security record owner")
+		}
+		if len(result.Items) == pageSize {
+			break
+		}
+		result.Items = append(result.Items, UserSecurityRecord{
+			CreatedAt: row.CreatedAt,
+			Model:     redactContentModerationSecrets(row.Model),
+			Excerpt:   redactContentModerationAuditReason(row.InputExcerpt),
+			KeyPaused: row.DispositionTransitioned && row.DispositionTarget == "api_key",
+		})
+	}
+	return result, nil
+}
+
 type ContentModerationLogFilter struct {
 	Pagination     pagination.PaginationParams
 	LogID          *int64

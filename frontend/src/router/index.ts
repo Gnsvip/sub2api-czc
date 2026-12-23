@@ -202,6 +202,24 @@ const routes: RouteRecordRaw[] = [
     redirect: '/home'
   },
   {
+    path: '/connect',
+    name: 'ConsoleGuide',
+    component: () => import('@/views/user/ConsoleGuideView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Connection guide', titleKey: 'nav.connect' }
+  },
+  {
+    path: '/security-records',
+    name: 'SecurityRecords',
+    component: () => import('@/views/user/SecurityRecordsView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Security records', titleKey: 'nav.securityRecords' }
+  },
+  {
+    path: '/announcements',
+    name: 'UserAnnouncements',
+    component: () => import('@/views/user/UserAnnouncementsView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Announcements', titleKey: 'nav.announcements' }
+  },
+  {
     path: '/pelican-test',
     name: 'PelicanTest',
     component: () => import('@/views/user/PelicanTestView.vue'),

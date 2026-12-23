@@ -414,6 +414,74 @@ test('price cards show one group in CNY and stay off the homepage', async ({ pag
   await expect(table.locator('.savings')).toHaveCount(0)
 })
 
+test('console switches between single pages and retains appearance and read states', async ({ page, context }, info) => {
+  const settings = { ...publicSettings, site_name: 'Example', backend_mode_enabled: false, payment_enabled: true,
+    channel_monitor_enabled: true, model_plaza_enabled: true, affiliate_enabled: true, subscription_enabled: false }
+  const user = { id: 71, username: 'preview', email: 'preview@example.test', role: 'user', balance: 120, concurrency: 20, status: 'active' }
+  await page.addInitScript(({ settings, user }) => {
+    localStorage.setItem('auth_token', 'browser-test-token')
+    localStorage.setItem('auth_user', JSON.stringify(user))
+    localStorage.setItem('user_guide_71_user_v4_interactive', 'true')
+    localStorage.setItem('sub2api_locale', 'zh')
+    Object.defineProperty(window, '__APP_CONFIG__', { value: settings, writable: true, configurable: true })
+  }, { settings, user })
+  let reads = 0
+  await page.route('**/*', route => {
+    const { hostname, pathname } = new URL(route.request().url())
+    if (hostname !== '127.0.0.1' && hostname !== 'localhost') return route.abort()
+    if (pathname.endsWith('/setup/status')) return json(route, { code: 0, data: { needs_setup: false } })
+    if (!pathname.startsWith('/api/v1/')) return route.continue()
+    if (pathname.endsWith('/announcements/8/read')) reads++
+    const data: Record<string, unknown> = {
+      'auth/me': { ...user, run_mode: 'standard' }, 'settings/public': settings,
+      'announcements': [{ id: 8, title: '测试公告', content: '**演示内容**', created_at: '2026-12-18T12:01:00Z' }],
+      'user/security-records': { items: [{ model: 'demo', excerpt: '脱敏摘要', created_at: '2026-12-18T12:01:00Z' }], has_more: false },
+      'pelican-tests/visibility': { visible: true }, 'subscriptions/active': [],
+      'usage/stats': { total_actual_cost: 5.49 }, 'keys': { items: [], total: 0 }, 'groups/available': []
+    }
+    return json(route, { code: 0, data: data[pathname.slice('/api/v1/'.length)] ?? {} })
+  })
+  const nav = page.locator('.self-nav')
+  async function go(path: string) {
+    if (page.viewportSize()!.width < 1024) await page.getByRole('button', { name: '切换菜单' }).click()
+    await nav.locator('a[href="' + path + '"]').click()
+    await expect(page).toHaveURL(new RegExp(path + '$'))
+    await expect(nav.locator('.sidebar-link-active')).toHaveCount(1)
+    await expect(nav.locator('.sidebar-link-active')).toHaveAttribute('href', path)
+  }
+  await page.goto('/security-records')
+  await expect(page.locator('.sidebar-brand')).toHaveText('Example')
+  await expect(nav.locator('section h2')).toHaveText(['API 服务', '充值与订单', '接入与检测', '个人中心'])
+  await expect(nav.locator('[data-group=billing] a')).toHaveText(['在线充值', '兑换码', '我的订单'])
+  await expect(nav.locator('[data-group=access] a')).toHaveText(['接入教程', '渠道状态', '鹈鹕测试'])
+  await page.locator('main summary').click()
+  await expect(page.locator('main')).toContainText('脱敏摘要')
+  await go('/connect')
+  await expect(page.locator('main details')).toHaveCount(1)
+  await expect(page.locator('main')).not.toContainText('脱敏摘要')
+  await page.screenshot({ path: info.outputPath('console-guide.png'), animations: 'disabled' })
+  await page.locator('main').getByRole('button', { name: '返回' }).click()
+  await expect(page).toHaveURL(/\/security-records$/)
+  await go('/connect')
+  await page.locator('main a[href="/keys"]').click()
+  await expect(page).toHaveURL(/\/keys$/)
+  await expect(page.locator('.console-guide')).toHaveCount(0)
+  await go('/announcements')
+  await page.locator('main summary').click()
+  await expect(page.locator('main strong')).toHaveText('演示内容')
+  await expect.poll(() => reads).toBe(1)
+  await page.getByRole('button', { name: '外观与主题' }).click()
+  await page.locator('[data-accent-choice=blue]').click()
+  await page.locator('[data-mode=dark]').click()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('[data-test=appearance]')).toHaveCount(0)
+  await go('/connect')
+  await expect(page.locator('html')).toHaveClass(/dark/)
+  await expect(page.locator('html')).toHaveAttribute('data-accent', 'blue')
+  expect(context.pages()).toHaveLength(1)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})
+
 test('dashboard prices and redemption keep tiered rows and long histories compact', async ({ page }, info) => {
   const settings = {
     ...publicSettings, backend_mode_enabled: false, model_plaza_enabled: true, payment_enabled: true,
@@ -503,7 +571,7 @@ test('dashboard prices and redemption keep tiered rows and long histories compac
   } else {
     await page.getByRole('button', { name: '收起', exact: true }).click()
     await expect(summary).toHaveCount(0)
-    await page.locator('.sidebar button[title="展开"]').click()
+    await page.getByRole('button', { name: '展开', exact: true }).click()
     await expect(summary.locator('dd')).toHaveText(['$120.00', '$3.46'])
   }
   await changeLanguage(page, 'en')

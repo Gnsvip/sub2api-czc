@@ -80,7 +80,7 @@ function mountLogin() {
         LinuxDoOAuthSection: true,
         LoginAgreementPrompt: true,
         OidcOAuthSection: true,
-        RouterLink: { template: '<a><slot /></a>' },
+        RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
         TotpLoginModal: true,
         TurnstileWidget: true,
         WechatOAuthSection: true,
@@ -97,22 +97,31 @@ describe('LoginView registration entry', () => {
     getPublicSettingsMock.mockResolvedValue(publicSettings)
   })
 
-  it('shows the registration entry when registration is enabled', async () => {
+  it('places a direct registration link above the form after settings load', async () => {
     const wrapper = mountLogin()
+    expect(wrapper.find('nav').exists()).toBe(false)
     await flushPromises()
 
-    expect(wrapper.text()).toContain('auth.signUp')
+    expect(wrapper.get('nav [aria-current="page"]').text()).toBe('auth.signIn')
+    expect(wrapper.get('nav a[href="/register"]').text()).toBe('auth.signUp')
+    expect(wrapper.find('nav + form').exists()).toBe(true)
+    expect(wrapper.findAll('a[href="/register"]')).toHaveLength(1)
   })
 
-  it('hides the registration entry when registration is disabled', async () => {
+  it.each([
+    { registration_enabled: false, backend_mode_enabled: false },
+    { registration_enabled: true, backend_mode_enabled: true }
+  ])('keeps login only when public signup is unavailable: %o', async (settings) => {
     getPublicSettingsMock.mockResolvedValueOnce({
       ...publicSettings,
-      registration_enabled: false
+      ...settings
     })
 
     const wrapper = mountLogin()
     await flushPromises()
 
     expect(wrapper.text()).not.toContain('auth.signUp')
+    expect(wrapper.find('nav').exists()).toBe(false)
+    expect(wrapper.find('form').exists()).toBe(true)
   })
 })

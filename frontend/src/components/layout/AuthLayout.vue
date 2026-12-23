@@ -25,7 +25,7 @@
     </div>
 
     <!-- Content Container -->
-    <div class="relative z-10 w-full max-w-md">
+    <div class="relative z-10 w-full" :class="entryForm ? 'max-w-lg' : 'max-w-md'">
       <!-- Logo/Brand -->
       <div class="mb-8 text-center">
         <!-- Custom Logo or Default Logo -->
@@ -45,12 +45,15 @@
       </div>
 
       <!-- Card Container -->
-      <div class="card-glass rounded-2xl p-8 shadow-glass">
+      <div
+        class="card-glass rounded-2xl shadow-glass"
+        :class="entryForm ? 'entry-form p-5 sm:p-8' : 'p-8'"
+      >
         <slot />
       </div>
 
       <!-- Footer Links -->
-      <div class="mt-6 text-center text-sm">
+      <div v-if="$slots.footer" class="mt-6 text-center text-sm">
         <slot name="footer" />
       </div>
 
@@ -67,6 +70,8 @@ import { computed, onMounted } from 'vue'
 import { useAppStore } from '@/stores'
 import { sanitizeUrl } from '@/utils/url'
 
+defineProps<{ entryForm?: boolean }>()
+
 const appStore = useAppStore()
 
 const siteName = computed(() => appStore.siteName || 'Sub2API')
@@ -82,6 +87,19 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.entry-form :deep(.input),
+.entry-form :deep(button[type='submit']) {
+  @apply min-h-12 text-base;
+}
+
+.entry-form :deep(.input-label) {
+  @apply text-[15px];
+}
+
+.entry-form :deep(button[type='submit']) {
+  @apply font-semibold;
+}
+
 .text-gradient {
   @apply bg-gradient-to-r from-primary-600 to-primary-500 bg-clip-text text-transparent;
 }

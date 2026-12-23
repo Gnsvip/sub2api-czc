@@ -1,7 +1,8 @@
 <template>
   <div
     ref="frame"
-    class="relative max-h-[min(75vh,48rem)] w-full overflow-hidden bg-gray-100 motion-safe:transition-[aspect-ratio] motion-safe:duration-200 dark:bg-dark-900"
+    class="w-full overflow-hidden bg-gray-100 dark:bg-dark-900"
+    :class="fillContainer ? 'absolute inset-0' : 'relative max-h-[min(75vh,48rem)] motion-safe:transition-[aspect-ratio] motion-safe:duration-200'"
     :style="frameStyle"
     :aria-busy="pending !== null"
     data-testid="pelican-animation-preview"
@@ -54,7 +55,7 @@ interface PreviewFrame {
   background: string | undefined
 }
 
-const props = defineProps<{ html: string; title: string }>()
+const props = defineProps<{ html: string; title: string; fillContainer?: boolean }>()
 const { t } = useI18n()
 const frame = ref<HTMLElement>()
 const size = ref({ width: 0, height: 0 })
@@ -68,7 +69,7 @@ const frameStyle = computed(() => {
   const preview = active.value ?? pending.value
   const viewport = preview?.viewport
   return {
-    aspectRatio: viewport ? `${viewport.width} / ${viewport.height}` : '3 / 2',
+    aspectRatio: props.fillContainer ? undefined : viewport ? `${viewport.width} / ${viewport.height}` : '3 / 2',
     backgroundColor: preview?.background,
   }
 })
@@ -94,7 +95,9 @@ function queuePreview(html: string) {
   cancelPendingPaint()
   clearLoadTimers()
   loadTimedOut.value = false
-  if (active.value?.html === html) {
+  // An empty source during a detail request cancels an obsolete pending
+  // document without interrupting the animation already on screen.
+  if (!html || active.value?.html === html) {
     pending.value = null
     return
   }

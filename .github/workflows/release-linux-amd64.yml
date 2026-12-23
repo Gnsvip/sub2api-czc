@@ -51,6 +51,24 @@ jobs:
           assert set(changed) <= allowed, 'Application source changed after validation: '+repr(set(changed)-allowed)
           assert subprocess.check_output(['git','rev-list','-n','1',tag],text=True).strip() == os.environ['GITHUB_SHA']
           print(f'Validated application source: {verified}; run: {run_id}; tag: {tag}')
+          # The first three components track the upstream version actually
+          # merged into this release. Reset the local revision on a new base.
+          def git(*args):
+              return subprocess.check_output(['git', *args], text=True).strip()
+          version_path = 'backend/cmd/server/VERSION'
+          upstream_commit = git('merge-base', 'HEAD', 'refs/remotes/origin/main')
+          upstream = git('show', f'{upstream_commit}:{version_path}')
+          previous_tag = git('describe', '--tags', '--first-parent', '--match', 'czc-*', '--abbrev=0', 'HEAD^')
+          previous = git('show', f'{previous_tag}:{version_path}')
+          assert re.fullmatch(r'\d+\.\d+\.\d+', upstream), upstream
+          assert re.fullmatch(r'\d+\.\d+\.\d+\.\d+', previous), previous
+          base, revision = previous.rsplit('.', 1)
+          expected = upstream + '.' + str(int(revision) + 1 if base == upstream else 1)
+          actual = git('show', f'HEAD:{version_path}')
+          assert actual == expected, f'Expected Sub2API {expected}, got {actual}'
+          with open(f'.github/releases/{tag}.md', encoding='utf-8') as notes:
+              assert notes.readline().strip() == f'# {tag} ({expected})'
+          print(f'Upstream {upstream}, previous {previous}, verified custom release {actual}')
           PY
       - uses: pnpm/action-setup@v6
         with:

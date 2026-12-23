@@ -377,8 +377,8 @@ func TestUpdateServicePerformUpdateRejectsUnverifiedBinaryAndPreservesCurrent(t 
 		},
 	}
 
-	svc := NewUpdateService(&updateServiceCacheStub{}, gh, "0.1.0", "release")
-	svc.executablePathFn = func() (string, error) { return exePath, nil }
+	svc := NewUpdateService(&updateServiceCacheStub{}, gh, "0.1.0", "aabbccdd", "release")
+	svc.executablePath = func() (string, error) { return exePath, nil }
 	// Use real production verifier: badPayload is neither ELF/Mach-O/PE nor runnable.
 	err := svc.PerformUpdate(context.Background())
 	require.ErrorContains(t, err, "binary verification failed")
@@ -399,7 +399,7 @@ func TestUpdateServicePerformUpdateAndImmediateRollbackUsesCanonicalExePath(t *t
 
 	dir := t.TempDir()
 	exePath := filepath.Join(dir, "sub2api")
-	require.NoError(t, os.WriteFile(exePath, validExeBytes, 0o755))
+	require.NoError(t, os.WriteFile(exePath, []byte("prior-binary"), 0o755))
 
 	archiveName := fmt.Sprintf("sub2api_0.2.0_%s_%s.zip", runtime.GOOS, runtime.GOARCH)
 	archiveBytes := buildZipWithBinary(t, "sub2api", validExeBytes)
@@ -418,8 +418,8 @@ func TestUpdateServicePerformUpdateAndImmediateRollbackUsesCanonicalExePath(t *t
 		},
 	}
 
-	svc := NewUpdateService(&updateServiceCacheStub{}, gh, "0.1.0", "release")
-	svc.executablePathFn = func() (string, error) { return exePath, nil }
+	svc := NewUpdateService(&updateServiceCacheStub{}, gh, "0.1.0", "aabbccdd", "release")
+	svc.executablePath = func() (string, error) { return exePath, nil }
 	svc.verifyBinaryFn = func(_ context.Context, path string) error {
 		// Verify real platform header check passes on extracted binary.
 		info, statErr := os.Stat(path)
@@ -430,13 +430,11 @@ func TestUpdateServicePerformUpdateAndImmediateRollbackUsesCanonicalExePath(t *t
 	}
 
 	require.NoError(t, svc.PerformUpdate(context.Background()))
-	_, err = os.Stat(exePath + ".backup")
-	require.NoError(t, err, "backup binary must exist right after update")
-
-	// Immediate rollback before process restart must find exePath.backup cleanly.
-	require.NoError(t, svc.Rollback())
-	_, err = os.Stat(exePath)
+	installed, err := os.ReadFile(exePath)
 	require.NoError(t, err)
-	_, err = os.Stat(exePath + ".backup")
-	require.True(t, os.IsNotExist(err))
+	require.Equal(t, validExeBytes, installed)
+	require.NoError(t, svc.Rollback())
+	previous, err := os.ReadFile(exePath)
+	require.NoError(t, err)
+	require.Equal(t, []byte("prior-binary"), previous)
 }

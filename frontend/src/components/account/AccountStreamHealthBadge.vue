@@ -33,9 +33,13 @@
       <div :class="{ 'text-amber-300': health.mismatches > 0 }">
         {{ t('admin.accounts.streamHealth.audit', { known: health.known_models, mismatch: health.mismatches, unknown: health.requests - health.known_models }) }}
       </div>
+      <div v-if="health.timed" class="text-gray-300">
+        {{ t('admin.accounts.streamHealth.waits', { slow: health.slow_first, n: health.timed }) }}
+        <span v-if="health.long_timed">{{ t('admin.accounts.streamHealth.longWaits', { slow: health.long_slow_first, n: health.long_timed }) }}</span>
+      </div>
       <template v-if="health.samples">
         <div class="mt-2 border-t border-gray-600 pt-2 font-medium">
-          {{ [health.model, health.effort, health.tier, health.transport].filter(Boolean).join(' · ') }}
+          {{ [health.group_id ? `#${health.group_id}` : null, health.model, health.effort, health.tier, health.transport].filter(Boolean).join(' · ') }}
         </div>
         <div class="text-gray-300">{{ t('admin.accounts.streamHealth.band', { input: health.input_band, output: health.output_band }) }}</div>
         <div class="mt-1 grid grid-cols-[1fr_auto_auto] gap-x-3 text-right tabular-nums">

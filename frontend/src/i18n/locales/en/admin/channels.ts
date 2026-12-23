@@ -554,6 +554,7 @@ export default {
       unbanUser: 'Unban',
       unbanSuccess: 'User has been unbanned',
       unbanFailed: 'Failed to unban user',
+      inputDetailUpstreamError: 'Upstream rejection detail',
       inputDetailTitle: 'Moderation Evidence Detail',
       inputDetailContent: 'Evidence Sent for Review',
       evidenceWindowSummary: '{windows} evidence windows · {matches} keyword matches',

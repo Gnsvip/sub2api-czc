@@ -552,6 +552,7 @@ export default {
       unbanUser: '解封',
       unbanSuccess: '用户已解封',
       unbanFailed: '解封用户失败',
+      inputDetailUpstreamError: '上游拦截详情',
       inputDetailTitle: '审核证据详情',
       inputDetailContent: '实际送审证据',
       evidenceWindowSummary: '{windows} 个证据片段 · {matches} 处关键词命中',

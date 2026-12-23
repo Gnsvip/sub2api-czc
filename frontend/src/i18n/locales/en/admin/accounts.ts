@@ -1985,7 +1985,9 @@ export default {
         samples: 'Samples',
         speed: 'Est. tok/s',
         first: 'First token',
-        hint: 'Medians require 20 comparable samples per window. Rates exclude first-token wait and may include reasoning tokens. Yellow means a drop of at least 20%, orange at least 40% (possible throttling). Red means a degraded probe or a model mismatch. With too few samples, dots keep their probe color.'
+        waits: 'First response over 10 s {slow}/{n}',
+        longWaits: ' · ≥100K context {slow}/{n}',
+        hint: 'Compare the same group, model, effort, tier, transport and token bands. Rates require 20 samples per window, at least 128 output tokens and 0.5 s after first response. Estimates may include reasoning tokens. Yellow indicates a 20% drop and orange 40%. Neither proves throttling. Red flags degradation or model mismatch.'
       },
       openaiReferral: {
         available: 'Invites left',

@@ -1581,10 +1581,15 @@ export interface AccountSchedulerGroupScore {
 
 // Account Usage types
 export type AccountStreamAlert =
-  | { status: 'slow' | 'suspected'; model: string; transport: string; tps: number; baseline_tps: number }
+  | { status: 'slow' | 'suspected'; group_id?: number; model: string; transport: string; tps: number; baseline_tps: number }
   | { status: 'mismatch'; mismatches: number }
 
 export interface AccountStreamHealth {
+  group_id?: number
+  timed?: number
+  slow_first?: number
+  long_timed?: number
+  long_slow_first?: number
   status: 'normal' | 'slow' | 'suspected' | 'mismatch' | 'insufficient'
   as_of: string
   requests: number

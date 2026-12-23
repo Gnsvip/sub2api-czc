@@ -2134,3 +2134,5 @@ func accumulateOpenAIUsage(dst *OpenAIUsage, add OpenAIUsage) {
 		dst.cacheCreationInputTokensPresent = true
 	}
 }
+
+func isCodexSparkModel(model string) bool { return normalizeCodexModel(model) == "gpt-5.3-codex-spark" }

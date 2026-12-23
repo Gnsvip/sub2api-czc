@@ -286,6 +286,7 @@ func waitShutdownChan(rt *graceful.Runtime) <-chan graceful.ShutdownSignal {
 //     optionally serves for ShutdownDrainSeconds with /health=503 (for external
 //     load balancers), closes the listener, and waits up to ShutdownTimeoutSeconds.
 func shutdownServer(server *http.Server, cfg config.ServerConfig, sig graceful.ShutdownSignal, onDrainStart func()) {
+	service.BeginGatewayDrain()
 	drain.Begin()
 	// Stop background schedulers/consumers asynchronously so slow in-flight
 	// background jobs never block server.Shutdown (HTTP/2 GOAWAY, listener close)

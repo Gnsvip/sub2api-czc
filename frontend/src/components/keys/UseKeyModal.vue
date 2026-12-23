@@ -1985,7 +1985,11 @@ function generateOpenCodeConfig(platform: string, baseUrl: string, apiKey: strin
     provider[platform].models = geminiModels
   } else if (platform === 'anthropic') {
     provider[platform].npm = '@ai-sdk/anthropic'
-    provider[platform].models = anthropicModels
+    provider[platform].models = {
+      ...anthropicModels,
+      'claude-opus-5-6': { ...anthropicModels['claude-opus-5-5'], name: 'Claude Opus 5.6' },
+      'claude-sonnet-5-6': { ...anthropicModels['claude-opus-5-5'], name: 'Claude Sonnet 5.6' }
+    }
   } else if (platform === 'antigravity-claude') {
     provider[platform].npm = '@ai-sdk/anthropic'
     provider[platform].name = 'Antigravity (Claude)'

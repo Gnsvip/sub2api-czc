@@ -448,7 +448,7 @@ func (r *usageLogRepository) GetAccountStreamHealthBatch(ctx context.Context, ac
 			var alert service.AccountStreamAlert
 			switch h.Status {
 			case "slow", "suspected":
-				alert = service.AccountStreamAlert{Status: h.Status, Model: h.Model, Transport: h.Transport, TPS: h.TPS, BaselineTPS: h.BaselineTPS}
+				alert = service.AccountStreamAlert{Status: h.Status, GroupID: h.GroupID, Model: h.Model, Transport: h.Transport, TPS: h.TPS, BaselineTPS: h.BaselineTPS}
 			case "mismatch":
 				alert = service.AccountStreamAlert{Status: h.Status, Mismatches: h.Mismatches}
 			}
@@ -483,7 +483,7 @@ CROSS JOIN LATERAL (
                COALESCE(u.reasoning_effort, '') AS effort, COALESCE(u.service_tier, '') AS tier,
                CASE WHEN u.request_type = $5 THEN 'WS' ELSE 'HTTP' END AS transport,
                u.input_tokens::bigint + u.cache_read_tokens + u.cache_creation_tokens AS context_tokens,
-               u.output_tokens, u.duration_ms, u.first_token_ms, u.upstream_model_mismatch, u.route_degraded
+               u.group_id, u.output_tokens, u.duration_ms, u.first_token_ms, u.upstream_model_mismatch, u.route_degraded
         FROM usage_logs u
         WHERE u.account_id = a.id AND u.created_at >= p.stamp::timestamptz - interval '75 minutes'
           AND u.created_at < p.stamp::timestamptz
@@ -492,10 +492,14 @@ CROSS JOIN LATERAL (
     ), audit AS (
         SELECT COUNT(*) AS requests, COUNT(upstream_model_mismatch) AS known,
                COUNT(*) FILTER (WHERE upstream_model_mismatch) AS mismatches,
-               COUNT(*) FILTER (WHERE route_degraded) AS degraded
+               COUNT(*) FILTER (WHERE route_degraded) AS degraded,
+               COUNT(*) FILTER (WHERE first_token_ms > 0) AS timed,
+               COUNT(*) FILTER (WHERE first_token_ms > 10000) AS slow_first,
+               COUNT(*) FILTER (WHERE context_tokens >= 100000 AND first_token_ms > 0) AS long_timed,
+               COUNT(*) FILTER (WHERE context_tokens >= 100000 AND first_token_ms > 10000) AS long_slow_first
         FROM streams WHERE recent
     ), cohorts AS (
-        SELECT model, effort, tier, transport,
+        SELECT group_id, model, effort, tier, transport,
                CASE WHEN context_tokens < 32000 THEN '<32k' WHEN context_tokens < 100000 THEN '32k–<100k'
                     WHEN context_tokens < 200000 THEN '100k–<200k' ELSE '≥200k' END AS input_band,
                CASE WHEN output_tokens < 512 THEN '128–511' ELSE '≥512' END AS output_band,
@@ -507,10 +511,12 @@ CROSS JOIN LATERAL (
         FROM (
             SELECT *, (output_tokens - 1) * 1000.0 / NULLIF(duration_ms - first_token_ms, 0) AS tps
             FROM streams
-            WHERE first_token_ms > 0 AND duration_ms > first_token_ms AND output_tokens >= 128
+            -- Sub-second bursts often contain buffered output and reasoning.
+            -- Keep all streams in the audit, only estimate sustained rates.
+            WHERE first_token_ms > 0 AND duration_ms - first_token_ms >= 500 AND output_tokens >= 128
               AND upstream_model_mismatch IS NOT TRUE
         ) valid
-        GROUP BY 1,2,3,4,5,6
+        GROUP BY 1,2,3,4,5,6,7
         HAVING COUNT(*) FILTER (WHERE recent) > 0
            AND ($3 OR (COUNT(*) FILTER (WHERE recent) >= 20 AND COUNT(*) FILTER (WHERE NOT recent) >= 20))
     ), ranked AS (
@@ -521,10 +527,10 @@ CROSS JOIN LATERAL (
         SELECT * FROM ranked
         ORDER BY comparable DESC,
                  CASE WHEN comparable AND ratio <= 0.8 THEN ratio END ASC NULLS LAST,
-                 samples DESC, baseline_count DESC, model, effort, tier, transport, input_band, output_band
+                 samples DESC, baseline_count DESC, model, effort, tier, transport, input_band, output_band, group_id
         LIMIT 1
     )
-    SELECT b.requests, b.known, b.mismatches, b.degraded,
+    SELECT b.requests, b.known, b.mismatches, b.degraded, b.timed, b.slow_first, b.long_timed, b.long_slow_first, c.group_id,
            COALESCE(c.model,''), COALESCE(c.effort,''), COALESCE(c.tier,''), COALESCE(c.transport,''),
            COALESCE(c.input_band,''), COALESCE(c.output_band,''), COALESCE(c.samples,0), COALESCE(c.baseline_count,0),
            c.tps_now, c.tps_base, c.ms_now, c.ms_base,
@@ -550,7 +556,7 @@ CROSS JOIN LATERAL (
 		var index int
 		var probes []byte
 		h := &service.AccountStreamHealth{}
-		if err := rows.Scan(&index, &probes, &h.Requests, &h.KnownModels, &h.Mismatches, &h.Degraded,
+		if err := rows.Scan(&index, &probes, &h.Requests, &h.KnownModels, &h.Mismatches, &h.Degraded, &h.Timed, &h.SlowFirst, &h.LongTimed, &h.LongSlowFirst, &h.GroupID,
 			&h.Model, &h.Effort, &h.Tier, &h.Transport, &h.InputBand, &h.OutputBand,
 			&h.Samples, &h.BaselineCount, &h.TPS, &h.BaselineTPS, &h.FirstTokenMs, &h.BaselineMs, &h.Status); err != nil {
 			return err

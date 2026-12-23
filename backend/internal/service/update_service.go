@@ -58,6 +58,7 @@ type GitHubReleaseClient interface {
 
 // UpdateService handles software updates
 type UpdateService struct {
+	verifyBinaryFn    func(context.Context, string) error
 	cache             UpdateCache
 	githubClient      GitHubReleaseClient
 	currentVersion    string
@@ -83,7 +84,7 @@ func NewUpdateService(cache UpdateCache, githubClient GitHubReleaseClient, versi
 		currentCommit:     commit,
 		buildType:         buildType,
 		currentReleaseURL: currentReleaseURL,
-		executablePath:    resolvedExecutablePath,
+		executablePath:    sysutil.ExecutablePath,
 		now:               time.Now,
 	}
 }
@@ -266,6 +267,13 @@ func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []
 		return fmt.Errorf("chmod failed: %w", err)
 	}
 
+	verify := s.verifyBinaryFn
+	if verify == nil {
+		verify = sysutil.VerifyBinaryRunnable
+	}
+	if err := verify(ctx, newBinaryPath); err != nil {
+		return fmt.Errorf("binary verification failed: %w", err)
+	}
 	archivedID, err := s.archiveCurrentExecutable(ctx, exePath, false)
 	if err != nil {
 		return fmt.Errorf("failed to archive current version: %w", err)

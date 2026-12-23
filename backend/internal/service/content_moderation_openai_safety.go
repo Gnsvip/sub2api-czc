@@ -257,7 +257,7 @@ func (s *ContentModerationService) RecordOpenAISafetyEvent(ctx context.Context, 
 	if !runtimeSnapshot.riskControlEnabled {
 		return
 	}
-	if !runtimeSnapshot.includesGroup(in.GroupID) || !runtimeSnapshot.includesModel(in.Model) {
+	if !runtimeSnapshot.config.includesGroup(in.GroupID) || !runtimeSnapshot.config.includesModel(in.Model) {
 		return
 	}
 	var userID *int64

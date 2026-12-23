@@ -153,6 +153,12 @@ func writeOpenAICompactSSEFailureWithCode(c *gin.Context, statusCode int, code, 
 }
 
 func writeOpenAIResponsesSSEFailure(c *gin.Context, statusCode int, errorBody gin.H) {
+	writeOpenAIResponsesSSEFailureScoped(c, statusCode, errorBody, "")
+}
+func writeOpenAICompactSSERequestScopedFailureEvent(c *gin.Context, statusCode int, opsErrType, code, message string) {
+	writeOpenAIResponsesSSEFailureScoped(c, statusCode, gin.H{"code": code, "message": message}, opsErrType)
+}
+func writeOpenAIResponsesSSEFailureScoped(c *gin.Context, statusCode int, errorBody gin.H, requestErrType string) {
 	if c == nil {
 		return
 	}
@@ -178,7 +184,11 @@ func writeOpenAIResponsesSSEFailure(c *gin.Context, statusCode int, errorBody gi
 		errorBody["message"] = message
 	}
 	MarkResponseCommitted(c)
-	MarkOpsStreamError(c, code, message, statusCode)
+	if requestErrType != "" {
+		MarkOpsStreamErrorValue(c, OpsStreamError{ErrType: requestErrType, Code: code, Message: message, IntendedStatus: statusCode, RequestScoped: true})
+	} else {
+		MarkOpsStreamError(c, code, message, statusCode)
+	}
 	model := ""
 	if c.Request != nil {
 		ctx := c.Request.Context()

@@ -1599,6 +1599,10 @@ watch(() => configForm.auto_ban_enabled, (enabled) => {
   if (!enabled) configForm.cyber_policy_ban_mode = 'log_only'
 })
 
+const inputDetailSecondaryError = computed(() => {
+  const log = selectedLog.value
+  return log?.error && log.input_excerpt && log.error !== log.input_excerpt ? log.error : ''
+})
 const selectedLogMeta = computed(() => {
   const row = selectedLog.value
   if (!row) return []

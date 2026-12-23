@@ -169,6 +169,11 @@ type WindowStats struct {
 }
 
 type AccountStreamHealth struct {
+	GroupID       *int64    `json:"group_id,omitempty"`
+	Timed         int64     `json:"timed"`
+	SlowFirst     int64     `json:"slow_first"`
+	LongTimed     int64     `json:"long_timed"`
+	LongSlowFirst int64     `json:"long_slow_first"`
 	Status        string    `json:"status"`
 	AsOf          time.Time `json:"as_of"`
 	Requests      int64     `json:"requests"`
@@ -193,6 +198,7 @@ type AccountStreamHealth struct {
 }
 
 type AccountStreamAlert struct {
+	GroupID     *int64   `json:"group_id,omitempty"`
 	Status      string   `json:"status"`
 	Model       string   `json:"model,omitempty"`
 	Transport   string   `json:"transport,omitempty"`
@@ -943,6 +949,13 @@ func (s *AccountUsageService) getOpenAIUsageSnapshot(ctx context.Context, accoun
 	return usage, now
 }
 
+// A zero-length secondary window is an upstream placeholder, not 0% usage.
+// Missing duration metadata is common in older snapshots and remains valid.
+func codexFiveHourUnavailable(extra map[string]any) bool {
+	minutes, ok := resolveAccountExtraNumber(extra, "codex_5h_window_minutes")
+	return ok && minutes == 0
+}
+
 func shouldRefreshOpenAICodexSnapshot(account *Account, usage *UsageInfo, now time.Time) bool {
 	if account == nil {
 		return false
@@ -950,7 +963,7 @@ func shouldRefreshOpenAICodexSnapshot(account *Account, usage *UsageInfo, now ti
 	if usage == nil {
 		return true
 	}
-	if usage.FiveHour == nil || usage.SevenDay == nil {
+	if (usage.FiveHour == nil && !codexFiveHourUnavailable(account.Extra)) || usage.SevenDay == nil {
 		return true
 	}
 	if account.IsRateLimited() {
@@ -1215,7 +1228,9 @@ func applyExtraToUsage(usage *UsageInfo, extra map[string]any, now time.Time) {
 			usage.UpdatedAt = &observedAt
 		}
 	}
-	if progress := buildCodexUsageProgressFromExtra(extra, "5h", now); progress != nil {
+	if codexFiveHourUnavailable(extra) {
+		usage.FiveHour = nil
+	} else if progress := buildCodexUsageProgressFromExtra(extra, "5h", now); progress != nil {
 		usage.FiveHour = progress
 	}
 	if progress := buildCodexUsageProgressFromExtra(extra, "7d", now); progress != nil {

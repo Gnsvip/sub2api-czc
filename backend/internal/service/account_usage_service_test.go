@@ -53,6 +53,18 @@ func TestShouldRefreshOpenAICodexSnapshot(t *testing.T) {
 		t.Fatal("expected missing 5h snapshot to require refresh")
 	}
 
+	extra := map[string]any{"codex_5h_window_minutes": 0.0, "codex_5h_used_percent": 0.0, "codex_7d_used_percent": 67.0}
+	snapshot := &UsageInfo{FiveHour: &UsageProgress{}}
+	applyExtraToUsage(snapshot, extra, now)
+	if snapshot.FiveHour != nil || snapshot.SevenDay == nil || snapshot.SevenDay.Utilization != 67 || shouldRefreshOpenAICodexSnapshot(&Account{Extra: extra}, snapshot, now) {
+		t.Fatal("disabled window must be hidden without causing new probes")
+	}
+	extra["codex_5h_window_minutes"] = 300
+	applyExtraToUsage(snapshot, extra, now)
+	if snapshot.FiveHour == nil || snapshot.FiveHour.Utilization != 0 {
+		t.Fatal("a real unused window should still display")
+	}
+
 	staleAt := now.Add(-(openAIProbeCacheTTL + time.Minute)).Format(time.RFC3339)
 	if !shouldRefreshOpenAICodexSnapshot(&Account{
 		Platform: PlatformOpenAI,

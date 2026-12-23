@@ -158,7 +158,7 @@ function slotTitle(slot: ProbeSlot | null) {
   const detail = alert.status === 'mismatch'
     ? `${status} ×${alert.mismatches}`
     : [
-        status, alert.model, alert.transport,
+        status, alert.group_id ? `#${alert.group_id}` : null, alert.model, alert.transport,
         `${alert.baseline_tps.toFixed(1)} → ${alert.tps.toFixed(1)} tok/s ↓${Math.round((1 - alert.tps / alert.baseline_tps) * 100)}%`
       ].filter(Boolean).join(' · ')
   return `${traffic} · ${detail}\nAstra · ${probe}`

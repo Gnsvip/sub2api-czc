@@ -61,6 +61,17 @@ func extractContentModerationInput(protocol string, body []byte, filterReminders
 	return out
 }
 
+func lastJSONArrayElement(arr gjson.Result) (gjson.Result, bool) {
+	var last gjson.Result
+	var found bool
+	arr.ForEach(func(_, item gjson.Result) bool {
+		last = item
+		found = true
+		return true
+	})
+	return last, found
+}
+
 func (collector moderationTextCollector) collectLastRoleMessage(messages gjson.Result, role string, parts *[]string, images *[]string) {
 	if !messages.IsArray() {
 		return

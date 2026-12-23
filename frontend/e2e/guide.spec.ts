@@ -362,10 +362,13 @@ test('landing page uses the local guide, loads one scene at a time and respects 
   await expect(stage.locator('canvas.ready')).toHaveCount(1, { timeout: 15000 })
   await expect(stage).toHaveAttribute('data-character', 'gpt')
   await expect(stage.locator('.figure img')).toHaveCount(0)
+  // On phones the preceding clicks can leave only the character selector
+  // visible. Let Playwright scroll and hit-test the figure before pressing.
+  await figure.scrollIntoViewIfNeeded()
+  await figure.hover()
   const box = (await figure.boundingBox())!
   const cx = box.x + box.width / 2
   const cy = box.y + box.height / 2
-  await page.mouse.move(cx, cy)
   await page.mouse.down()
   await expect(figure).toHaveClass(/holding/)
   await page.mouse.move(cx - 60, cy)

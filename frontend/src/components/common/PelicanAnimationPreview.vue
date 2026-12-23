@@ -1,8 +1,8 @@
 <template>
   <div
     ref="frame"
-    class="relative aspect-[4/3] w-full overflow-hidden bg-gray-100 dark:bg-dark-900"
-    :style="{ backgroundColor: (active ?? pending)?.background }"
+    class="relative max-h-[min(75vh,48rem)] w-full overflow-hidden bg-gray-100 motion-safe:transition-[aspect-ratio] motion-safe:duration-200 dark:bg-dark-900"
+    :style="frameStyle"
     :aria-busy="pending !== null"
     data-testid="pelican-animation-preview"
   >
@@ -63,6 +63,15 @@ const pending = shallowRef<PreviewFrame | null>(null)
 const showLoading = ref(false)
 const loadTimedOut = ref(false)
 const previews = computed(() => [active.value, pending.value].filter((preview): preview is PreviewFrame => preview !== null))
+// Keep the visible artwork's bounds until the replacement is ready to paint.
+const frameStyle = computed(() => {
+  const preview = active.value ?? pending.value
+  const viewport = preview?.viewport
+  return {
+    aspectRatio: viewport ? `${viewport.width} / ${viewport.height}` : '3 / 2',
+    backgroundColor: preview?.background,
+  }
+})
 let nextId = 0
 let paintFrame: number | undefined
 let hintTimer: ReturnType<typeof setTimeout> | undefined

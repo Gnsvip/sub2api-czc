@@ -15,7 +15,8 @@ func randIntN(n int) int {
 
 const intelligentAnimalHTMLPromptTmpl = "创建一个HTML，内容是SVG绘制一个%s骑自行车的2D动画，你不需要任何测试，只靠你自己完成，不要使用任何skill，不要依赖我本地的AGENTS.md"
 
-const IntelligentAnimalAnimationRequirement = "动画和样式都写在 SVG 内，使用 CSS 或 SMIL，不使用 JavaScript；只绘制一个完整的 SVG 画面，HTML 外层只用于容纳这个 SVG。"
+const IntelligentAnimalAnimationRequirement = "动画和样式都写在 SVG 内，使用 CSS 或 SMIL，不使用 JavaScript；只绘制一个完整的 SVG 画面，HTML 外层只用于容纳这个 SVG。" +
+	`画布统一为 1200×800（3:2），根 SVG 设置 width="1200" height="800" viewBox="0 0 1200 800"。背景铺满画布，四周不留白，确保骑手和自行车在整个动画中完整可见。`
 
 // Keep historical subjects recognizable when evaluating saved or custom prompts.
 var intelligentTestAnimals = []string{

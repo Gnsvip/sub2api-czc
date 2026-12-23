@@ -251,6 +251,9 @@ test('landing page uses the local guide, loads one scene at a time and respects 
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/home')
   await expect(page.locator('.landing h1')).toContainText('全球顶级大模型')
+  await expect(page.locator('.landing .access a[href="/login"]')).toHaveText('登录')
+  await expect(page.locator('.landing .access a[href="/register"]')).toHaveText('注册')
+  await expect(page.locator('.landing .start[href="/register"]')).toContainText('立即注册')
   await expect(page.locator('.landing .buttons a[href="/guide"]')).toBeVisible()
   await expect(page.locator('a[href*="model-plaza"]')).toHaveCount(0)
   // CI uses software WebGL. Leave time for the full sequence of screenshots and

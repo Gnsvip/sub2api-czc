@@ -27,6 +27,8 @@ describe('bundled AIFXO guide', () => {
     expect(guide).toContain('Microsoft Store')
     expect(guide).toContain('response.completed')
     expect(snippets).toContain('https://api.aifxo.com/v1/responses')
+    expect(snippets).toContain('compat:{supportsPromptCacheKey:true}')
+    expect(snippets).toContain('supportsPromptCacheKey: true')
     expect(guide).toContain('https://api.aifxo.com/v1/messages')
     expect(snippets).toContain('https://api.aifxo.com/v1/usage')
   })

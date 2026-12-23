@@ -54,6 +54,7 @@ func TestAdminPelicanRunPicksRandomAnimal(t *testing.T) {
 	require.NotNil(t, req.PromptFor)
 	prompt := req.PromptFor(1, "pelican")
 	require.Contains(t, prompt, "骑自行车的2D动画")
+	require.Contains(t, prompt, `width="1200" height="800" viewBox="0 0 1200 800"`)
 	require.NotEmpty(t, intelligentJudgeAnimal(prompt), "prompt %q should name a known subject", prompt)
 	require.Empty(t, req.PromptFor(1, "candy"))
 	kept := svc.withAdminPelicanAnimal(IntelligentTestEnqueue{TestTypes: []string{"pelican"}, Prompts: map[string]string{"pelican": "keep"}})

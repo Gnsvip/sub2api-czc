@@ -13,18 +13,20 @@
           :to="homePath"
           :aria-label="siteName"
           :title="siteName"
-          class="block transition-opacity hover:opacity-80"
+          class="flex min-w-0 items-center gap-2.5 transition-opacity hover:opacity-80"
+          :class="{ 'justify-center': sidebarCollapsed }"
           @click="handleMenuItemClick(homePath)"
         >
           <img
-            v-if="settingsLoaded && siteLogo && !logoFailed"
+            v-if="showBrandLogo"
             :key="siteLogo"
             :src="siteLogo"
             :alt="siteName"
-            class="h-9 max-w-full object-contain object-left"
+            class="h-9 w-9 shrink-0 object-contain"
             @error="logoFailed = true"
           />
-          <span v-else-if="settingsLoaded" class="sidebar-brand-title font-bold text-gray-900 dark:text-white"
+          <span v-if="settingsLoaded && (!sidebarCollapsed || !showBrandLogo)"
+            class="sidebar-brand-title min-w-0 font-bold text-gray-900 dark:text-white"
             :class="sidebarCollapsed ? 'text-center text-sm' : 'text-xl'">
             {{ sidebarCollapsed ? Array.from(siteName).slice(0, 2).join('') : siteName }}
           </span>
@@ -140,6 +142,37 @@
         </section>
       </div>
     </nav>
+
+    <div class="mt-auto shrink-0 border-t border-gray-100 p-3 dark:border-dark-800">
+      <button
+        type="button"
+        data-test="sidebar-theme"
+        class="sidebar-link mb-2 w-full"
+        :class="{ 'sidebar-link-collapsed': sidebarCollapsed }"
+        :aria-label="themeAction"
+        :title="sidebarCollapsed ? themeAction : undefined"
+        @click="toggleTheme"
+      >
+        <Icon :name="isDark ? 'sun' : 'moon'" size="md" class="shrink-0" :class="{ 'text-amber-500': isDark }" />
+        <span v-if="!sidebarCollapsed" class="sidebar-label">{{ themeAction }}</span>
+      </button>
+      <button
+        type="button"
+        data-test="toggle-sidebar"
+        class="sidebar-link w-full"
+        :class="{ 'sidebar-link-collapsed': sidebarCollapsed }"
+        :aria-label="collapseAction"
+        :title="collapseAction"
+        :aria-expanded="!sidebarCollapsed"
+        @click="mobileOpen ? closeMobile() : appStore.toggleSidebar()"
+      >
+        <svg class="h-5 w-5 shrink-0" :class="{ 'rotate-180': sidebarCollapsed }" viewBox="0 0 24 24"
+          fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="m18.75 4.5-7.5 7.5 7.5 7.5m-6-15L5.25 12l7.5 7.5" />
+        </svg>
+        <span v-if="!sidebarCollapsed" class="sidebar-label">{{ collapseAction }}</span>
+      </button>
+    </div>
   </aside>
 
   <!-- Mobile Overlay -->
@@ -156,7 +189,8 @@
 import { redeemShop } from '@/utils/redeemShops'
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useMediaQuery } from '@vueuse/core'
+import { useMediaQuery, useMutationObserver } from '@vueuse/core'
+import { readAppearance, saveAppearance } from '@/utils/appearance'
 import { useAnnouncementStore } from '@/stores/announcements'
 import SidebarUsageSummary from './SidebarUsageSummary.vue'
 import { usePelicanStore } from '@/stores/pelican'
@@ -236,6 +270,7 @@ const siteLogo = computed(() => sanitizeUrl(appStore.siteLogo || '', { allowRela
 const siteVersion = computed(() => appStore.siteVersion)
 const settingsLoaded = computed(() => appStore.publicSettingsLoaded)
 const logoFailed = ref(false)
+const showBrandLogo = computed(() => settingsLoaded.value && !!siteLogo.value && !logoFailed.value)
 watch(siteLogo, () => { logoFailed.value = false })
 
 // SVG Icon Components
@@ -767,6 +802,18 @@ const adminNavItems = computed((): NavItem[] => {
   return visible
 })
 
+const isDark = ref(document.documentElement.classList.contains('dark'))
+const themeAction = computed(() => t(isDark.value ? 'nav.lightMode' : 'nav.darkMode'))
+const collapseAction = computed(() => t(sidebarCollapsed.value ? 'nav.expand' : 'nav.collapse'))
+
+// The header menu and the system preference can also change the active theme.
+useMutationObserver(document.documentElement, () => {
+  isDark.value = document.documentElement.classList.contains('dark')
+}, { attributes: true, attributeFilter: ['class'] })
+
+function toggleTheme() {
+  saveAppearance(isDark.value ? 'light' : 'dark', readAppearance().accent)
+}
 
 function closeMobile() {
   appStore.setMobileOpen(false)

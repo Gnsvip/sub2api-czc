@@ -13,6 +13,7 @@ const { appStore, authStore } = vi.hoisted(() => ({
     siteLogo: '',
     docUrl: '',
     publicSettingsLoaded: true,
+    backendModeEnabled: false,
     fetchPublicSettings: vi.fn(),
   },
   authStore: {
@@ -159,6 +160,8 @@ describe('HomeView compact mode', () => {
     authStore.isAdmin = false
     authStore.user = null
     authStore.checkAuth.mockClear()
+    appStore.publicSettingsLoaded = true
+    appStore.backendModeEnabled = false
     appStore.fetchPublicSettings.mockClear()
     localStorage.clear()
     vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList)
@@ -200,6 +203,39 @@ describe('HomeView compact mode', () => {
 
   it('links unauthenticated visitors to login', () => {
     expect(compactDestination(mountHome({ compact_home_enabled: true }))).toBe('/login')
+  })
+
+  it.each([false, true])('offers direct registration and keeps login (compact: %s)', (compact) => {
+    const wrapper = mountHome({ compact_home_enabled: compact, registration_enabled: true })
+    const header = wrapper.get('header').findAllComponents(RouterLinkStub)
+    expect(header.map(link => link.props('to'))).toEqual(compact ? ['/login'] : ['/login', '/register'])
+    expect(header[0].text()).toBe('home.login')
+    if (!compact) expect(header[1].text()).toBe('auth.signUp')
+    const primary = wrapper.get('main').getComponent(RouterLinkStub)
+    expect(primary.props('to')).toBe('/register')
+    expect(primary.text()).toContain('home.registerNow')
+    expect(appStore.fetchPublicSettings).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { enabled: false, loaded: true, backend: false },
+    { enabled: true, loaded: false, backend: false },
+    { enabled: true, loaded: true, backend: true },
+  ])('hides registration unless explicitly available: %o', ({ enabled, loaded, backend }) => {
+    appStore.publicSettingsLoaded = loaded
+    appStore.backendModeEnabled = backend
+    const wrapper = mountHome({ registration_enabled: enabled })
+    expect(wrapper.findAllComponents(RouterLinkStub).map(link => link.props('to'))).toEqual(['/login', '/login'])
+    expect(wrapper.get('main').getComponent(RouterLinkStub).text()).toContain('home.login')
+  })
+
+  it.each([false, true])('keeps both dashboard links after sign-in (admin: %s)', (admin) => {
+    authStore.isAuthenticated = true
+    authStore.isAdmin = admin
+    const wrapper = mountHome({ registration_enabled: true })
+    const path = admin ? '/admin/dashboard' : '/dashboard'
+    expect(wrapper.findAllComponents(RouterLinkStub).map(link => link.props('to'))).toEqual([path, path])
+    expect(wrapper.get('main').getComponent(RouterLinkStub).text()).toContain('home.goToDashboard')
   })
 
   it('links authenticated users to their dashboard', () => {

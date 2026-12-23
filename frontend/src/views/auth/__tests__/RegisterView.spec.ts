@@ -86,7 +86,7 @@ function mountRegister() {
         LinuxDoOAuthSection: true,
         WechatOAuthSection: true,
         OidcOAuthSection: true,
-        RouterLink: true,
+        RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
         transition: false
       }
     }
@@ -108,6 +108,17 @@ describe('RegisterView', () => {
     getPublicSettingsMock.mockResolvedValue(publicSettings)
     registerMock.mockResolvedValue({})
     validateInvitationCodeMock.mockResolvedValue({ valid: true })
+  })
+
+  it.each([true, false])('keeps a login link above registration (enabled: %s)', async (enabled) => {
+    getPublicSettingsMock.mockResolvedValueOnce({ ...publicSettings, registration_enabled: enabled })
+    const wrapper = mountRegister()
+    await flushPromises()
+
+    expect(wrapper.get('nav [aria-current="page"]').text()).toBe('auth.signUp')
+    expect(wrapper.get('nav a[href="/login"]').text()).toBe('auth.signIn')
+    expect(wrapper.find('form').exists()).toBe(enabled)
+    if (!enabled) expect(wrapper.text()).toContain('auth.registrationDisabled')
   })
 
   it('does not flash the promo-code field before disabled settings finish loading', async () => {

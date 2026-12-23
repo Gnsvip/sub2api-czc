@@ -823,7 +823,7 @@ export default {
         },
         contactInfo: '客服联系方式',
         contactInfoPlaceholder: '例如：QQ: 123456789',
-        contactInfoHint: '客服联系方式会显示在首页、兑换页和个人资料等位置。留空则隐藏首页入口。',
+        contactInfoHint: '填写客服联系方式，将展示在兑换页面、个人资料等位置',
         docUrl: '文档链接',
         docUrlHint: '首页接入教程优先使用这个链接。留空则打开站内完整教程。',
         docUrlPlaceholder: 'https://docs.example.com',

@@ -97,13 +97,13 @@ describe('LoginView registration entry', () => {
     getPublicSettingsMock.mockResolvedValue(publicSettings)
   })
 
-  it('keeps the welcome title and one switch below the complete form after settings load', async () => {
+  it('keeps the welcome title and one switch directly below the login button after settings load', async () => {
     const wrapper = mountLogin()
     expect(wrapper.find('nav').exists()).toBe(false)
     await flushPromises()
 
     expect(wrapper.get('h2').text()).toBe('auth.welcomeBack')
-    const link = wrapper.get('form + nav:last-child a[href="/register"]')
+    const link = wrapper.get('form button[type="submit"] + nav a[href="/register"]')
     expect(link.text()).toContain('auth.dontHaveAccount')
     expect(link.get('strong').text()).toBe('home.registerNow')
     expect(wrapper.findAll('a[href="/register"]')).toHaveLength(1)

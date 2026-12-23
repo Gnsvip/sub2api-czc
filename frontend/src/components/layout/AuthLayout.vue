@@ -47,7 +47,7 @@
       <!-- Card Container -->
       <div
         class="card-glass rounded-2xl shadow-glass"
-        :class="entryForm ? 'entry-form px-5 pt-5 pb-3 sm:px-8 sm:pt-8 sm:pb-4' : 'p-8'"
+        :class="entryForm ? 'entry-form p-5 sm:p-8' : 'p-8'"
       >
         <slot />
       </div>

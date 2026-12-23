@@ -126,6 +126,8 @@
           {{ isLoading ? t('auth.signingIn') : t('auth.signIn') }}
         </button>
 
+        <AuthPageNav v-if="!backendModeEnabled && publicSettingsLoaded && registrationEnabled" />
+
         <LoginAgreementPrompt
           v-if="loginAgreementEnabled"
           :accepted="agreementAccepted"
@@ -193,7 +195,6 @@
           />
         </div>
       </form>
-      <AuthPageNav v-if="!backendModeEnabled && publicSettingsLoaded && registrationEnabled" />
     </div>
   </AuthLayout>
 

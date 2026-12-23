@@ -41,17 +41,14 @@
           >
             <Icon name="book" size="md" />
           </a>
-          <button
-            v-if="contactInfo"
-            type="button"
+          <a
+            href="/guide#support"
             class="flex h-10 w-10 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 dark:text-dark-400 dark:hover:bg-dark-800"
-            aria-haspopup="dialog"
             :title="t('home.contact')"
             :aria-label="t('home.contact')"
-            @click="contactOpen = true"
           >
             <Icon name="chat" size="md" />
-          </button>
+          </a>
           <button
             class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 dark:text-dark-400 dark:hover:bg-dark-800"
             :title="isDark ? t('home.switchToLight') : t('home.switchToDark')"
@@ -102,9 +99,7 @@
           <a :href="docUrl" target="_blank" rel="noopener noreferrer">{{ t('home.tutorial') }}</a>
           <a href="#services">{{ t('home.stage.services') }}</a>
           <a href="#help">{{ t('home.stage.help') }}</a>
-          <button v-if="contactInfo" type="button" aria-haspopup="dialog" @click="contactOpen = true">
-            {{ t('home.contact') }}
-          </button>
+          <a href="/guide#support">{{ t('home.contact') }}</a>
         </nav>
         <div class="actions">
           <div class="tools">
@@ -195,22 +190,6 @@
       <a href="#home-top">{{ t('home.stage.top') }}</a>
     </footer>
   </div>
-
-  <BaseDialog
-    v-if="!hasHomeContent && contactInfo"
-    :show="contactOpen"
-    :title="t('home.contact')"
-    width="narrow"
-    close-on-click-outside
-    @close="contactOpen = false"
-  >
-    <div class="flex items-center gap-3 rounded-xl bg-gray-50 p-4 dark:bg-dark-800">
-      <span class="min-w-0 flex-1 select-text whitespace-pre-wrap text-base font-medium text-gray-900 [overflow-wrap:anywhere] dark:text-white">{{ contactInfo }}</span>
-      <button type="button" class="btn btn-secondary btn-sm shrink-0 gap-1.5" @click="copy(contactValue)">
-        <Icon name="copy" size="sm" />{{ t('common.copy') }}
-      </button>
-    </div>
-  </BaseDialog>
 </template>
 
 <script setup lang="ts">
@@ -221,7 +200,6 @@ import { resolveApiEndpointFromSettings } from '@/utils/apiEndpoint'
 import { useClipboard } from '@/composables/useClipboard'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore, useAppStore } from '@/stores'
-import BaseDialog from '@/components/common/BaseDialog.vue'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { sanitizeUrl } from '@/utils/url'
@@ -238,10 +216,6 @@ const siteDomain = computed(() => siteName.value.trim().toLowerCase() === 'aifxo
 const siteLogo = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.site_logo || appStore.siteLogo || '', { allowRelative: true, allowDataUrl: true }))
 const siteSubtitle = computed(() => appStore.cachedPublicSettings?.site_subtitle || 'AI API Gateway Platform')
 const docUrl = computed(() => resolveDocumentationUrl(appStore.cachedPublicSettings?.doc_url ?? appStore.docUrl))
-const contactOpen = ref(false)
-const contactInfo = computed(() => (appStore.cachedPublicSettings?.contact_info ?? appStore.contactInfo ?? '').trim())
-// For a single labelled contact, copy the identifier ready to paste into the app.
-const contactValue = computed(() => contactInfo.value.match(/^(?:QQ|微信|WeChat)\s*[:：]\s*([\w-]+)$/i)?.[1] ?? contactInfo.value)
 const homeContent = computed(() => appStore.cachedPublicSettings?.home_content || '')
 const hasHomeContent = computed(() => homeContent.value.trim().length > 0)
 const compactHomeEnabled = computed(() => appStore.cachedPublicSettings?.compact_home_enabled === true)

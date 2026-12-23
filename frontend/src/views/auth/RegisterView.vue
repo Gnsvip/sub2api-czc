@@ -252,8 +252,8 @@
                 : t('auth.createAccount')
           }}
         </button>
-
       </form>
+      <AuthPageNav registering />
 
       <div v-if="showOAuthLogin" class="space-y-3 pt-1">
         <div class="flex items-center gap-3">
@@ -296,7 +296,6 @@
           @start="handleOAuthStart"
         />
       </div>
-      <AuthPageNav registering />
     </div>
   </AuthLayout>
 </template>

@@ -831,7 +831,7 @@ export default {
         },
         contactInfo: 'Contact Info',
         contactInfoPlaceholder: 'e.g., QQ: 123456789',
-        contactInfoHint: 'Support details are shown on the public homepage, redemption page, and profile. Leave blank to hide the homepage contact button.',
+        contactInfoHint: 'Customer support contact info, displayed on redeem page, profile, etc.',
         docUrl: 'Documentation URL',
         docUrlPlaceholder: 'https://docs.example.com',
         docUrlHint: 'The homepage guide opens this URL. Leave it blank to use the built-in guide.',

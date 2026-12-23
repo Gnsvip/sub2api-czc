@@ -66,7 +66,7 @@ async function changeLanguage(page: Page, lang: 'en' | 'zh') {
   await expect(page.locator('html')).toHaveAttribute('lang', lang)
 }
 
-async function preparePublicGuide(page: Page, backendMode = true, pricing = false, contact = '') {
+async function preparePublicGuide(page: Page, backendMode = true, pricing = false) {
   await page.addInitScript((settings) => {
     localStorage.clear()
     localStorage.setItem('theme', 'light')
@@ -75,7 +75,7 @@ async function preparePublicGuide(page: Page, backendMode = true, pricing = fals
       writable: true,
       value: settings,
     })
-  }, { ...publicSettings, backend_mode_enabled: backendMode, model_plaza_enabled: pricing, contact_info: contact })
+  }, { ...publicSettings, backend_mode_enabled: backendMode, model_plaza_enabled: pricing })
 
   await page.route('**/setup/status**', (route) => json(route, {
     code: 0,
@@ -242,10 +242,9 @@ test('legacy chapter links still open the corresponding modern section', async (
 })
 
 test('landing page uses the local guide, loads one scene at a time and respects reduced motion', async ({ page }, info) => {
-  const contact = 'QQ：1234567890'
-  await preparePublicGuide(page, false, false, contact)
+  await preparePublicGuide(page, false)
   await page.route('**/settings/public**', route => json(route, {
-    code: 0, data: { ...publicSettings, backend_mode_enabled: false, contact_info: contact }
+    code: 0, data: { ...publicSettings, backend_mode_enabled: false }
   }))
   const models: string[] = []
   page.on('request', req => { if (req.url().includes('.glb')) models.push(req.url()) })
@@ -277,21 +276,9 @@ test('landing page uses the local guide, loads one scene at a time and respects 
   const menu = page.locator('.landing header nav')
   await expect(menu.getByRole('link', { name: '快速接入' })).toHaveAttribute('href', '#quick')
   await expect(menu.getByRole('link', { name: '接入教程' })).toHaveAttribute('href', '/guide')
-  const showContact = menu.getByRole('button', { name: '联系方式' })
-  await expect(showContact).toBeInViewport()
+  await expect(menu.getByRole('link', { name: '联系方式' })).toHaveAttribute('href', '/guide#support')
   expect(await menu.evaluate(el => new Set([...el.children].map(child => child.getBoundingClientRect().top)).size)).toBe(1)
   await page.screenshot({ path: info.outputPath('home-welcome.png'), animations: 'disabled' })
-  await showContact.click()
-  const dialog = page.getByRole('dialog', { name: '联系方式' })
-  await expect(dialog).toContainText(contact)
-  await expect(dialog).toHaveCSS('opacity', '1')
-  await expect(dialog.locator('.modal-content')).toHaveCSS('opacity', '1')
-  await page.screenshot({ path: info.outputPath('home-contact.png'), animations: 'disabled' })
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
-  await dialog.getByRole('button', { name: '复制' }).click()
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('1234567890')
-  await page.keyboard.press('Escape')
-  await expect(dialog).not.toBeVisible()
   await faq.first().locator('summary').click()
   await expect(faq.first().locator('p')).toBeVisible()
   await expect(faq.first()).toContainText('0.25')
@@ -333,7 +320,7 @@ test('landing page uses the local guide, loads one scene at a time and respects 
       await changeLanguage(page, 'en')
       await expect(page.locator('.landing h1')).toContainText('leading AI models')
       await expect(menu.getByRole('link', { name: 'Setup guide' })).toHaveAttribute('href', '/guide')
-      await expect(menu.getByRole('button', { name: 'Contact' })).toBeInViewport({ ratio: 1 })
+      await expect(menu.getByRole('link', { name: 'Contact' })).toBeInViewport({ ratio: 1 })
       await page.screenshot({ path: info.outputPath('home-english.png'), animations: 'disabled' })
       await expect(stage).toHaveAttribute('data-character', 'claude')
       await changeLanguage(page, 'zh')
@@ -438,7 +425,26 @@ test('price cards show one group in CNY and stay off the homepage', async ({ pag
   await expect(table.locator('.savings')).toHaveCount(0)
 })
 
-test('login and signup have one switch inside the card below all sign-in options', async ({ page }, info) => {
+test('public contact link opens the full support chapter in place without a dialog', async ({ page }, info) => {
+  await preparePublicGuide(page, false)
+  await page.route('**/settings/public**', route => json(route, {
+    code: 0, data: { ...publicSettings, backend_mode_enabled: false }
+  }))
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/home')
+  await page.locator('.landing header nav').getByRole('link', { name: '联系方式' }).click()
+  await expect(page).toHaveURL(/\/guide#support$/)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  const support = page.frameLocator('[data-test="aifxo-guide-frame"]').locator('#support.active')
+  await expect(support.locator('h1')).toBeVisible()
+  await expect(support.getByRole('button', { name: '复制 QQ' })).toBeVisible()
+  await expect(support.getByRole('button', { name: '复制群号' })).toBeVisible()
+  await expect(support.locator('[data-code="support"]')).toContainText('客户端')
+  await expect.poll(() => support.locator('#support-qr').evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
+  await page.screenshot({ path: info.outputPath('home-contact.png'), animations: 'disabled' })
+})
+
+test('login and signup place their only switch directly under the primary action before OAuth', async ({ page }, info) => {
   await preparePublicGuide(page, false)
   await page.route('**/settings/public**', route => json(route, {
     code: 0, data: { ...publicSettings, backend_mode_enabled: false, registration_enabled: true, github_oauth_enabled: true }
@@ -448,8 +454,9 @@ test('login and signup have one switch inside the card below all sign-in options
   await expect(card.locator('h2')).toHaveText('欢迎回来')
   await expect(card.locator('form')).toContainText('GitHub')
   await expect(page.locator('a[href="/register"]')).toHaveCount(1)
-  const signup = card.locator('form + nav:last-child a[href="/register"]')
+  const signup = card.locator('form button[type="submit"] + nav a[href="/register"]')
   await expect(signup).toHaveText(/还没注册？\s*立即注册/)
+  await expect(card.locator('form nav ~ div')).toContainText(['GitHub'])
   await page.screenshot({ path: info.outputPath('login-switch.png'), fullPage: true, animations: 'disabled' })
   await signup.click()
   await expect(page).toHaveURL(/\/register$/)
@@ -457,8 +464,9 @@ test('login and signup have one switch inside the card below all sign-in options
   await expect(card.locator('form')).toBeVisible()
   await expect(card).toContainText('GitHub')
   await expect(page.locator('a[href="/login"]')).toHaveCount(1)
-  const signin = card.locator('form ~ nav:last-child a[href="/login"]')
+  const signin = card.locator('form + nav a[href="/login"]')
   await expect(signin).toHaveText(/已经注册？\s*去登录/)
+  await expect(card.locator('form + nav ~ div')).toContainText(['GitHub'])
   await page.screenshot({ path: info.outputPath('register-switch.png'), fullPage: true, animations: 'disabled' })
   await signin.click()
   await expect(page).toHaveURL(/\/login$/)

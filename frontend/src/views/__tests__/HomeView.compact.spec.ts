@@ -201,6 +201,24 @@ describe('HomeView compact mode', () => {
     expect(wrapper.find('.terminal-container').exists()).toBe(true)
   })
 
+  it.each([false, true])('shows the configured tutorial and hides an empty contact (compact: %s)', (compact) => {
+    const wrapper = mountHome({ compact_home_enabled: compact, contact_info: '  ', doc_url: 'https://docs.example.com/setup' })
+    const header = wrapper.get('header')
+    expect(header.find('a[href="https://docs.example.com/setup"]').exists()).toBe(true)
+    expect(header.find('button[aria-haspopup="dialog"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it.each([false, true])('opens the configured contact for visitors (compact: %s)', async (compact) => {
+    const wrapper = mountHome({ compact_home_enabled: compact, contact_info: '  微信：demo-support  ' })
+    try {
+      await wrapper.get('header button[aria-haspopup="dialog"]').trigger('click')
+      expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('微信：demo-support')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('links unauthenticated visitors to login', () => {
     expect(compactDestination(mountHome({ compact_home_enabled: true }))).toBe('/login')
   })

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, mount, RouterLinkStub } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { nextTick, reactive } from 'vue'
 import AppSidebar from '../AppSidebar.vue'
 
@@ -45,7 +45,7 @@ describe('channel navigation', () => {
     auth.isAdmin = true
     auth.isSimpleMode = true
     app.cachedPublicSettings = { available_channels_enabled: true, channel_monitor_enabled: true }
-    vi.stubGlobal('matchMedia', () => ({ matches: false, addListener: vi.fn(), removeListener: vi.fn() }))
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(min-width: 1024px)', addListener: vi.fn(), removeListener: vi.fn() }))
   })
 
   afterEach(() => {
@@ -98,7 +98,8 @@ describe('channel navigation', () => {
     expect(brand.text()).toBe('')
     expect(brand.get('img').attributes('src')).toBe('/custom.png')
     app.sidebarCollapsed = false
-    await nextTick()
+    await flushPromises()
+    expect(brand.text()).toBe('Demo')
     await brand.get('img').trigger('error')
     expect(brand.find('img').exists()).toBe(false)
     expect(brand.text()).toBe('Demo')

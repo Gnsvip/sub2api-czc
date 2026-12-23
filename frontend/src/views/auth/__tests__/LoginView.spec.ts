@@ -97,14 +97,15 @@ describe('LoginView registration entry', () => {
     getPublicSettingsMock.mockResolvedValue(publicSettings)
   })
 
-  it('places a direct registration link above the form after settings load', async () => {
+  it('keeps the welcome title and one switch below the complete form after settings load', async () => {
     const wrapper = mountLogin()
     expect(wrapper.find('nav').exists()).toBe(false)
     await flushPromises()
 
-    expect(wrapper.get('nav [aria-current="page"]').text()).toBe('auth.signIn')
-    expect(wrapper.get('nav a[href="/register"]').text()).toBe('auth.signUp')
-    expect(wrapper.find('nav + form').exists()).toBe(true)
+    expect(wrapper.get('h2').text()).toBe('auth.welcomeBack')
+    const link = wrapper.get('form + nav:last-child a[href="/register"]')
+    expect(link.text()).toContain('auth.dontHaveAccount')
+    expect(link.get('strong').text()).toBe('home.registerNow')
     expect(wrapper.findAll('a[href="/register"]')).toHaveLength(1)
   })
 
@@ -120,7 +121,8 @@ describe('LoginView registration entry', () => {
     const wrapper = mountLogin()
     await flushPromises()
 
-    expect(wrapper.text()).not.toContain('auth.signUp')
+    expect(wrapper.find('a[href="/register"]').exists()).toBe(false)
+    expect(wrapper.get('h2').text()).toBe('auth.welcomeBack')
     expect(wrapper.find('nav').exists()).toBe(false)
     expect(wrapper.find('form').exists()).toBe(true)
   })

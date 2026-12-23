@@ -1,19 +1,16 @@
 <template>
-  <nav class="grid grid-cols-2 items-center gap-2 border-b border-gray-200 dark:border-dark-700">
-    <h2
-      aria-current="page"
-      class="relative flex min-h-14 items-center justify-center gap-2 text-xl font-bold text-gray-900 after:absolute after:bottom-0 after:h-[3px] after:w-12 after:rounded-full after:bg-primary-600 dark:text-white dark:after:bg-primary-400"
-    >
-      <Icon :name="registering ? 'userPlus' : 'user'" size="md" aria-hidden="true" />
-      {{ registering ? t('auth.signUp') : t('auth.signIn') }}
-    </h2>
+  <nav class="border-t border-gray-200 pt-2 dark:border-dark-700">
     <router-link
       :to="registering ? '/login' : '/register'"
-      :class="{ 'order-first': registering }"
-      class="flex min-h-12 items-center justify-center gap-2 rounded-xl bg-primary-50 text-lg font-semibold text-primary-700 transition-colors hover:bg-primary-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-600 dark:bg-primary-900/40 dark:text-primary-300 dark:hover:bg-primary-900/70"
+      class="flex min-h-12 flex-wrap items-center justify-center gap-x-1.5 rounded-xl text-primary-700 transition-colors hover:bg-primary-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-600 dark:text-primary-300 dark:hover:bg-primary-900/40"
     >
-      <Icon :name="registering ? 'user' : 'userPlus'" size="md" aria-hidden="true" />
-      {{ registering ? t('auth.signIn') : t('auth.signUp') }}
+      <span class="text-base text-gray-600 dark:text-dark-300">
+        {{ registering ? t('auth.alreadyHaveAccount') : t('auth.dontHaveAccount') }}
+      </span>
+      <strong class="inline-flex items-center gap-1.5 whitespace-nowrap text-lg">
+        {{ registering ? t('auth.goToLogin') : t('home.registerNow') }}
+        <Icon name="arrowRight" size="md" aria-hidden="true" />
+      </strong>
     </router-link>
   </nav>
 </template>

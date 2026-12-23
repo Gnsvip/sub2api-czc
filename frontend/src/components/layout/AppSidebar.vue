@@ -1,9 +1,10 @@
 <template>
   <aside
+    ref="sidebarRef"
     class="sidebar"
     :class="[
-      sidebarCollapsed ? 'w-[72px]' : 'w-64',
-      { '-translate-x-full lg:translate-x-0': !mobileOpen }
+      collapseTarget ? 'w-[72px]' : 'w-64',
+      { '-translate-x-full lg:translate-x-0': !mobileOpen, 'sidebar-compact': sidebarCollapsed }
     ]"
   >
     <!-- Logo/Brand -->
@@ -143,7 +144,7 @@
       </div>
     </nav>
 
-    <div class="mt-auto shrink-0 border-t border-gray-100 p-3 dark:border-dark-800">
+    <div class="sidebar-controls mt-auto shrink-0 border-t border-gray-100 p-3 dark:border-dark-800">
       <button
         type="button"
         data-test="sidebar-theme"
@@ -163,10 +164,10 @@
         :class="{ 'sidebar-link-collapsed': sidebarCollapsed }"
         :aria-label="collapseAction"
         :title="collapseAction"
-        :aria-expanded="!sidebarCollapsed"
-        @click="mobileOpen ? closeMobile() : appStore.toggleSidebar()"
+        :aria-expanded="!collapseTarget"
+        @click="desktopSidebar ? appStore.toggleSidebar() : closeMobile()"
       >
-        <svg class="h-5 w-5 shrink-0" :class="{ 'rotate-180': sidebarCollapsed }" viewBox="0 0 24 24"
+        <svg class="h-5 w-5 shrink-0" :class="{ 'rotate-180': collapseTarget }" viewBox="0 0 24 24"
           fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
           <path stroke-linecap="round" stroke-linejoin="round" d="m18.75 4.5-7.5 7.5 7.5 7.5m-6-15L5.25 12l7.5 7.5" />
         </svg>
@@ -249,8 +250,31 @@ const authStore = useAuthStore()
 const onboardingStore = useOnboardingStore()
 const adminSettingsStore = useAdminSettingsStore()
 
-const sidebarCollapsed = computed(() => appStore.sidebarCollapsed && !appStore.mobileOpen)
-const mobileOpen = computed(() => appStore.mobileOpen)
+const sidebarRef = ref<HTMLElement | null>(null)
+const desktopSidebar = useMediaQuery('(min-width: 1024px)')
+const mobileOpen = computed(() => !desktopSidebar.value && appStore.mobileOpen)
+const collapseTarget = computed(() => desktopSidebar.value && appStore.sidebarCollapsed)
+const expanding = ref(false)
+const sidebarCollapsed = computed(() => collapseTarget.value || expanding.value)
+
+// Keep the icon rail until the actual width transition finishes. Reversing the
+// transition invalidates the previous completion, including during rapid clicks.
+watch([desktopSidebar, collapseTarget], async ([desktop, collapse], _, onCleanup) => {
+  if (desktop && appStore.mobileOpen) closeMobile()
+  expanding.value = desktop && !collapse
+  if (!expanding.value) return
+
+  let current = true
+  onCleanup(() => { current = false })
+  await nextTick()
+  if (!current) return
+  const resize = sidebarRef.value?.getAnimations?.().find(
+    animation => 'transitionProperty' in animation && animation.transitionProperty === 'width'
+  )
+  // Reduced motion and an already-expanded sidebar have no transition to await.
+  if (resize) await resize.finished.catch(() => undefined)
+  if (current) expanding.value = false
+})
 const isAdmin = computed(() => authStore.isAdmin)
 const sidebarNavRef = ref<HTMLElement | null>(null)
 const announcements = useAnnouncementStore()
@@ -625,7 +649,6 @@ const ChevronDownIcon = {
 // yet. Admin-only flags (not in public settings) stay inline below.
 const flagChannelMonitor = makeSidebarFlag(FeatureFlags.channelMonitor)
 const flagPayment = makeSidebarFlag(FeatureFlags.payment)
-const desktopSidebar = useMediaQuery('(min-width: 1024px)')
 const showUsageSummary = computed(() =>
   !!authStore.user && !authStore.isSimpleMode && !sidebarCollapsed.value && (desktopSidebar.value || mobileOpen.value)
 )
@@ -804,7 +827,7 @@ const adminNavItems = computed((): NavItem[] => {
 
 const isDark = ref(document.documentElement.classList.contains('dark'))
 const themeAction = computed(() => t(isDark.value ? 'nav.lightMode' : 'nav.darkMode'))
-const collapseAction = computed(() => t(sidebarCollapsed.value ? 'nav.expand' : 'nav.collapse'))
+const collapseAction = computed(() => t(collapseTarget.value ? 'nav.expand' : 'nav.collapse'))
 
 // The header menu and the system preference can also change the active theme.
 useMutationObserver(document.documentElement, () => {
@@ -929,6 +952,13 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+/* Anchor icons at the left while the surrounding panel changes width. */
+.sidebar-compact .sidebar-header,
+.sidebar-compact .sidebar-nav,
+.sidebar-compact .sidebar-controls {
+  max-width: 71px;
+}
+
 .sidebar-header-collapsed {
   padding-inline: 1rem;
 }
@@ -950,8 +980,15 @@ onBeforeUnmount(() => {
   @apply bg-primary-100 font-semibold text-primary-800 dark:bg-primary-900/40 dark:text-primary-300;
 }
 
-.self-nav .sidebar-link-collapsed {
-  justify-content: center;
+@media (prefers-reduced-motion: no-preference) {
+  .sidebar:not(.sidebar-compact) :is(.sidebar-brand-title, .sidebar-label, .self-nav) {
+    animation: sidebar-reveal 130ms ease-out;
+  }
+}
+
+@keyframes sidebar-reveal {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 @media (pointer: coarse) {
@@ -966,9 +1003,9 @@ onBeforeUnmount(() => {
 }
 
 .sidebar-link-collapsed {
+  justify-content: center;
   gap: 0;
-  padding-left: 0.875rem;
-  padding-right: 0.875rem;
+  padding-inline: 0;
 }
 
 
@@ -978,10 +1015,6 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  transition:
-    max-width 0.2s ease,
-    opacity 0.12s ease,
-    transform 0.12s ease;
   max-width: 12rem;
 }
 
@@ -993,10 +1026,7 @@ onBeforeUnmount(() => {
 }
 
 .sidebar-label-collapsed {
-  max-width: 0;
-  opacity: 0;
-  transform: translateX(-4px);
-  pointer-events: none;
+  display: none;
 }
 
 /* Custom SVG icon in sidebar: constrain size without overriding uploaded SVG colors */

@@ -66,7 +66,7 @@ async function changeLanguage(page: Page, lang: 'en' | 'zh') {
   await expect(page.locator('html')).toHaveAttribute('lang', lang)
 }
 
-async function preparePublicGuide(page: Page, backendMode = true, pricing = false) {
+async function preparePublicGuide(page: Page, backendMode = true, pricing = false, contact = '') {
   await page.addInitScript((settings) => {
     localStorage.clear()
     localStorage.setItem('theme', 'light')
@@ -75,7 +75,7 @@ async function preparePublicGuide(page: Page, backendMode = true, pricing = fals
       writable: true,
       value: settings,
     })
-  }, { ...publicSettings, backend_mode_enabled: backendMode, model_plaza_enabled: pricing })
+  }, { ...publicSettings, backend_mode_enabled: backendMode, model_plaza_enabled: pricing, contact_info: contact })
 
   await page.route('**/setup/status**', (route) => json(route, {
     code: 0,
@@ -242,9 +242,10 @@ test('legacy chapter links still open the corresponding modern section', async (
 })
 
 test('landing page uses the local guide, loads one scene at a time and respects reduced motion', async ({ page }, info) => {
-  await preparePublicGuide(page, false)
+  const contact = 'QQ：1234567890'
+  await preparePublicGuide(page, false, false, contact)
   await page.route('**/settings/public**', route => json(route, {
-    code: 0, data: { ...publicSettings, backend_mode_enabled: false }
+    code: 0, data: { ...publicSettings, backend_mode_enabled: false, contact_info: contact }
   }))
   const models: string[] = []
   page.on('request', req => { if (req.url().includes('.glb')) models.push(req.url()) })
@@ -273,7 +274,22 @@ test('landing page uses the local guide, loads one scene at a time and respects 
     '价格是怎么计算的？', '使用会影响我自己的账号吗？', '和直接使用官方有什么区别？', '余额会过期吗？',
     '在哪里创建 API 密钥？', '接入地址需要加 /v1 吗？', '为什么有些模型无法使用？'
   ])
+  const menu = page.locator('.landing header nav')
+  await expect(menu.getByRole('link', { name: '快速接入' })).toHaveAttribute('href', '#quick')
+  await expect(menu.getByRole('link', { name: '接入教程' })).toHaveAttribute('href', '/guide')
+  const showContact = menu.getByRole('button', { name: '联系方式' })
+  await expect(showContact).toBeInViewport()
+  expect(await menu.evaluate(el => new Set([...el.children].map(child => child.getBoundingClientRect().top)).size)).toBe(1)
   await page.screenshot({ path: info.outputPath('home-welcome.png'), animations: 'disabled' })
+  await showContact.click()
+  const dialog = page.getByRole('dialog', { name: '联系方式' })
+  await expect(dialog).toContainText(contact)
+  await page.screenshot({ path: info.outputPath('home-contact.png'), animations: 'disabled' })
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  await dialog.getByRole('button', { name: '复制' }).click()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('1234567890')
+  await page.keyboard.press('Escape')
+  await expect(dialog).not.toBeVisible()
   await faq.first().locator('summary').click()
   await expect(faq.first().locator('p')).toBeVisible()
   await expect(faq.first()).toContainText('0.25')
@@ -314,6 +330,8 @@ test('landing page uses the local guide, loads one scene at a time and respects 
       const canvas = await stage.locator('canvas').elementHandle()
       await changeLanguage(page, 'en')
       await expect(page.locator('.landing h1')).toContainText('leading AI models')
+      await expect(menu.getByRole('link', { name: 'Setup guide' })).toHaveAttribute('href', '/guide')
+      await expect(menu.getByRole('button', { name: 'Contact' })).toBeInViewport()
       await expect(stage).toHaveAttribute('data-character', 'claude')
       await changeLanguage(page, 'zh')
       await expect(stage).toHaveAttribute('data-character', 'claude')
@@ -417,23 +435,29 @@ test('price cards show one group in CNY and stay off the homepage', async ({ pag
   await expect(table.locator('.savings')).toHaveCount(0)
 })
 
-test('login and signup share one visible switch above the form', async ({ page }, info) => {
+test('login and signup have one switch inside the card below all sign-in options', async ({ page }, info) => {
   await preparePublicGuide(page, false)
   await page.route('**/settings/public**', route => json(route, {
-    code: 0, data: { ...publicSettings, backend_mode_enabled: false, registration_enabled: true }
+    code: 0, data: { ...publicSettings, backend_mode_enabled: false, registration_enabled: true, github_oauth_enabled: true }
   }))
   await page.goto('/login')
   const card = page.locator('.entry-form')
-  await expect(card.locator('nav + form')).toBeVisible()
+  await expect(card.locator('h2')).toHaveText('欢迎回来')
+  await expect(card.locator('form')).toContainText('GitHub')
   await expect(page.locator('a[href="/register"]')).toHaveCount(1)
-  await expect(card.locator('nav a[href="/register"]')).toBeInViewport()
-  await page.screenshot({ path: info.outputPath('login-switch.png'), animations: 'disabled' })
-  await card.locator('nav a[href="/register"]').click()
+  const signup = card.locator('form + nav:last-child a[href="/register"]')
+  await expect(signup).toHaveText(/还没注册？\s*立即注册/)
+  await page.screenshot({ path: info.outputPath('login-switch.png'), fullPage: true, animations: 'disabled' })
+  await signup.click()
   await expect(page).toHaveURL(/\/register$/)
+  await expect(card.locator('h2')).toHaveText('注册')
   await expect(card.locator('form')).toBeVisible()
-  await expect(card.locator('nav a[href="/login"]')).toBeInViewport()
-  await page.screenshot({ path: info.outputPath('register-switch.png'), animations: 'disabled' })
-  await card.locator('nav a[href="/login"]').click()
+  await expect(card).toContainText('GitHub')
+  await expect(page.locator('a[href="/login"]')).toHaveCount(1)
+  const signin = card.locator('form ~ nav:last-child a[href="/login"]')
+  await expect(signin).toHaveText(/已经注册？\s*去登录/)
+  await page.screenshot({ path: info.outputPath('register-switch.png'), fullPage: true, animations: 'disabled' })
+  await signin.click()
   await expect(page).toHaveURL(/\/login$/)
 })
 
@@ -532,12 +556,73 @@ test('console switches between single pages and retains appearance and read stat
   if (mobile) {
     await expect(page.locator('aside.sidebar')).not.toBeInViewport()
   } else {
+    const sidebar = page.locator('aside.sidebar')
+    const summary = sidebar.locator('[data-test=sidebar-usage]')
+    const labels = sidebar.locator('.sidebar-brand-title, .self-nav h2, .self-nav .truncate, .sidebar-controls .sidebar-label')
     await expect(collapse).toHaveAccessibleName('展开')
-    await expect(page.locator('.sidebar-brand-title')).toHaveCount(0)
-    await expect(page.locator('.sidebar-brand img')).toBeVisible()
-    await collapse.click()
-    await expect(page.locator('.sidebar-brand-title')).toHaveText('Example')
+    await expect(sidebar).toHaveCSS('width', '72px')
+    await expect(labels).toHaveCount(0)
+    await expect(summary).toHaveCount(0)
+    await expect(sidebar.locator('.sidebar-brand img')).toBeVisible()
+    await page.screenshot({ path: info.outputPath('sidebar-collapsed.png') })
+
+    // Pause the real width transition at a reproducible intermediate frame.
+    // Playwright's normal screenshot mode can otherwise skip it entirely.
+    const intermediate = await collapse.evaluate(async button => {
+      const panel = button.closest('aside')!
+      button.click()
+      await Promise.resolve()
+      const resize = panel.getAnimations().find(a => a instanceof CSSTransition && a.transitionProperty === 'width')
+      if (!resize) throw new Error('Missing sidebar width transition')
+      resize.pause()
+      resize.currentTime = Number(resize.effect!.getTiming().duration) * 0.3
+      return panel.getBoundingClientRect().width
+    })
+    expect(intermediate).toBeGreaterThan(72)
+    expect(intermediate).toBeLessThan(256)
+    await expect(labels).toHaveCount(0)
+    await expect(summary).toHaveCount(0)
+    await expect(collapse).toBeInViewport()
+    await page.screenshot({ path: info.outputPath('sidebar-expanding.png'), animations: 'allow' })
+    await sidebar.evaluate(panel => panel.getAnimations().forEach(a => a.play()))
+    await expect(sidebar).toHaveCSS('width', '256px')
+    await expect(sidebar.locator('.sidebar-brand-title')).toHaveText('Example')
+    await expect(summary).toBeVisible()
     await expect(collapse).toHaveAccessibleName('收起')
+
+    // Reverse direction several times before any one transition can finish.
+    const errors = await collapse.evaluate(async button => {
+      const panel = button.closest('aside')!
+      const squeezed: number[] = []
+      for (let i = 0; i < 6; i++) {
+        button.click()
+        for (let frame = 0; frame < 3; frame++) {
+          await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+          const width = panel.getBoundingClientRect().width
+          if (width < 255 && panel.querySelector('[data-test=sidebar-usage], .self-nav h2')) squeezed.push(width)
+        }
+      }
+      return squeezed
+    })
+    expect(errors).toEqual([])
+    await expect(sidebar).toHaveCSS('width', '256px')
+    await expect(summary).toBeVisible()
+    await expect(sidebar.locator('.self-nav h2')).toHaveCount(4)
+    await page.screenshot({ path: info.outputPath('sidebar-expanded.png'), animations: 'disabled' })
+
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await collapse.click()
+    await expect(sidebar).toHaveCSS('width', '72px')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.getByRole('button', { name: '切换菜单' }).click()
+    await expect(sidebar).toHaveCSS('width', '256px')
+    await expect(summary).toBeInViewport()
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await expect(sidebar).toHaveCSS('width', '72px')
+    await expect(labels).toHaveCount(0)
+    await collapse.click()
+    await expect(summary).toBeVisible()
+    await expect(sidebar).toHaveCSS('width', '256px')
   }
   await page.getByRole('button', { name: '外观与主题' }).click()
   await expect(page.locator('[data-mode=light]')).toHaveAttribute('aria-pressed', 'true')

@@ -27,7 +27,7 @@
     <!-- Content Container -->
     <div class="relative z-10 w-full" :class="entryForm ? 'max-w-lg' : 'max-w-md'">
       <!-- Logo/Brand -->
-      <div class="mb-8 text-center">
+      <div class="text-center" :class="entryForm ? 'mb-5' : 'mb-8'">
         <!-- Custom Logo or Default Logo -->
         <template v-if="settingsLoaded">
           <div
@@ -38,7 +38,7 @@
           <h1 class="text-gradient mb-2 text-3xl font-bold">
             {{ siteName }}
           </h1>
-          <p class="text-sm text-gray-500 dark:text-dark-400">
+          <p v-if="!entryForm || appStore.cachedPublicSettings?.site_subtitle" class="text-sm text-gray-500 dark:text-dark-400">
             {{ siteSubtitle }}
           </p>
         </template>
@@ -47,7 +47,7 @@
       <!-- Card Container -->
       <div
         class="card-glass rounded-2xl shadow-glass"
-        :class="entryForm ? 'entry-form p-5 sm:p-8' : 'p-8'"
+        :class="entryForm ? 'entry-form px-5 pt-5 pb-3 sm:px-8 sm:pt-8 sm:pb-4' : 'p-8'"
       >
         <slot />
       </div>

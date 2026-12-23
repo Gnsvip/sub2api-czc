@@ -1,8 +1,7 @@
 <template>
   <AuthLayout entry-form>
     <div class="space-y-6">
-      <AuthPageNav v-if="!backendModeEnabled && publicSettingsLoaded && registrationEnabled" />
-      <div v-else class="text-center">
+      <div class="text-center">
         <h2 class="text-2xl font-bold text-gray-900 dark:text-white">
           {{ t('auth.welcomeBack') }}
         </h2>
@@ -194,6 +193,7 @@
           />
         </div>
       </form>
+      <AuthPageNav v-if="!backendModeEnabled && publicSettingsLoaded && registrationEnabled" />
     </div>
   </AuthLayout>
 

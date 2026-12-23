@@ -29,13 +29,15 @@ func (u *staticOpenAIHTTPUpstream) DoWithTLS(_ *http.Request, _ string, _ int64,
 }
 
 func newTestOpenAIGatewayServiceForHandler(upstream service.HTTPUpstream) *service.OpenAIGatewayService {
-	return service.NewOpenAIGatewayService(
+	svc := service.NewOpenAIGatewayService(
 		nil, nil, nil, nil, nil, nil, nil,
 		&config.Config{},
 		nil, nil, nil, nil, nil,
 		upstream,
 		nil, nil, nil, nil, nil, nil, nil, nil,
 	)
+	svc.DisableOpenAITiboRouteForTest()
+	return svc
 }
 
 func TestShouldReportOpenAIHTTPAccountFailure_SkipsRequestScopedClientErrors(t *testing.T) {

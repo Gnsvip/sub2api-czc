@@ -30,7 +30,8 @@ func TestResponsesHeaderPromptCacheKey(t *testing.T) {
 		}}
 		svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream, toolCorrector: NewCodexToolCorrector()}
 		account := newTestOAuthAccount(1, map[string]any{
-			"openai_oauth_passthrough": passthrough,
+			"openai_oauth_passthrough":      passthrough,
+			OpenAIAstraProbeEnabledExtraKey: false,
 			// Check the explicit-key path without automatic session defaults.
 			codexPromptCacheKeyExtraKey: string(codexPromptCacheKeyCustom),
 		})

@@ -27,7 +27,12 @@ func stageCodexHTTPClientSession(c *gin.Context, account *Account, body []byte) 
 	if ev.ClientSessionID != "" || ev.ClientThreadID != "" || ev.ClientTurnID != "" {
 		return restore
 	}
-	session = strings.TrimSpace(extractClaudeCodeSessionID(c, body))
+	// Honor explicit session aliases on HTTP Responses before generating
+	// an anonymous session. Cache hints alone never establish identity.
+	session = responsesHeaderSession(c, getAPIKeyIDFromContext(c))
+	if session == "" {
+		session = strings.TrimSpace(extractClaudeCodeSessionID(c, body))
+	}
 	if session == "" {
 		session = codexAnonymousRequestSession(c)
 	}

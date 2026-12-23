@@ -3040,7 +3040,7 @@ func TestOpenAIGatewayService_OAuthPassthrough_PopulatesUpstreamModel(t *testing
 					"access_token":       "oauth-token",
 					"chatgpt_account_id": "chatgpt-acc",
 				},
-				Extra:       astraHealthyTestExtra(map[string]any{"openai_passthrough": true}),
+				Extra:       astraHealthyTestExtra(map[string]any{"openai_passthrough": true, OpenAIAstraProbeEnabledExtraKey: false}),
 				Status:      StatusActive,
 				Schedulable: true,
 			}
@@ -3100,7 +3100,7 @@ func TestOpenAIGatewayService_OAuthPassthrough_CompactFallbackUpdatesUpstreamMod
 			"access_token":       "oauth-token",
 			"chatgpt_account_id": "chatgpt-acc",
 		},
-		Extra:       astraHealthyTestExtra(map[string]any{"openai_passthrough": true}),
+		Extra:       astraHealthyTestExtra(map[string]any{"openai_passthrough": true, OpenAIAstraProbeEnabledExtraKey: false}),
 		Status:      StatusActive,
 		Schedulable: true,
 	}

@@ -188,6 +188,9 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 		return nil, errors.New("BPS tool probe cannot fall back to a native route")
 	}
 
+	// Capture only real client headers before the bridge supplies a temporary
+	// session for anonymous requests. That temporary ID is not a cache hint.
+	headerCacheKey := responsesHeaderPromptCacheKey(c, getAPIKeyIDFromContext(c))
 	if !account.isBPSCredential() && !useBPS {
 		if _, err := s.prepareCodexAccountIdentitySource(ctx, c, account); err != nil {
 			return nil, err
@@ -905,8 +908,8 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 		// Stage the fallback before credential scoping so the body and HTTP
 		// session headers use the same seed as an explicit client cache key.
 		if _, provided := decoded["prompt_cache_key"]; !provided && !compatMessagesBridge && account.IsOpenAIOAuth() {
-			if key := responsesHeaderPromptCacheKey(c, apiKeyID); key != "" {
-				decoded["prompt_cache_key"] = key
+			if headerCacheKey != "" {
+				decoded["prompt_cache_key"] = headerCacheKey
 				markDecodedModified()
 			}
 		}

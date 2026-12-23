@@ -20,7 +20,7 @@ func newCodexMaxOutputTokensTestOAuthAccount() *Account {
 	return &Account{
 		ID:          6101,
 		Name:        "openai-codex-oauth",
-		Extra:       astraHealthyTestExtra(nil),
+		Extra:       astraHealthyTestExtra(map[string]any{OpenAIAstraProbeEnabledExtraKey: false}),
 		Platform:    PlatformOpenAI,
 		Type:        AccountTypeOAuth,
 		Concurrency: 1,

@@ -138,6 +138,7 @@ func TestCodexProbeAdminModesUseSharedHTTPWire(t *testing.T) {
 				upstream.resp.Body = io.NopCloser(strings.NewReader("data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"image_generation_call\",\"result\":\"aGVsbG8=\"}]}}\n\n"))
 				require.NoError(t, svc.testOpenAIImageOAuth(c, context.Background(), account, "gpt-image-1", "draw a cat"))
 			default:
+				upstream.resp.Body = io.NopCloser(strings.NewReader("data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"))
 				require.NoError(t, svc.testOpenAIAccountConnection(c, account, "gpt-5.5", "", ""))
 			}
 			body := requireCodexProbeWire(t, upstream)

@@ -119,6 +119,7 @@ func TestPerformanceOptimizationOpenAIUsageBatchSnapshots(t *testing.T) {
 		}})
 		ids = append(ids, int64(i))
 	}
+	accounts[0].Extra["codex_5h_window_minutes"] = float64(0)
 	ids = append(ids, 1, 999)
 	logs := &performanceWindowRepo{}
 	repo := &usageErrorAccountRepo{stubOpenAIAccountRepo: stubOpenAIAccountRepo{accounts: accounts}}
@@ -130,9 +131,13 @@ func TestPerformanceOptimizationOpenAIUsageBatchSnapshots(t *testing.T) {
 	require.Len(t, logs.batches, 1)
 	require.Empty(t, logs.singles)
 	for _, w := range logs.batches[0] {
-		require.Equal(t, now.Add(time.Duration(w.AccountID)*time.Minute-5*time.Hour), w.StartTime)
+		if w.AccountID == 1 {
+			require.Nil(t, usage[w.AccountID].FiveHour, "local stats must not recreate a disabled quota window")
+		} else {
+			require.Equal(t, now.Add(time.Duration(w.AccountID)*time.Minute-5*time.Hour), w.StartTime)
+			require.Equal(t, w.AccountID, usage[w.AccountID].FiveHour.WindowStats.Requests)
+		}
 		require.Equal(t, now.Add(time.Duration(w.AccountID)*time.Hour-7*24*time.Hour), *w.SecondaryStartTime)
-		require.Equal(t, w.AccountID, usage[w.AccountID].FiveHour.WindowStats.Requests)
 		require.Equal(t, w.AccountID+100, usage[w.AccountID].SevenDay.WindowStats.Requests)
 	}
 	require.Zero(t, repo.clearCalls)

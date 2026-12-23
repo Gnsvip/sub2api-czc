@@ -87,11 +87,7 @@ func CompositeAccountClaimStrength(account *Account, model string) CompositeClai
 	}
 	if len(mapping) == 0 {
 		if account.IsOllamaCloud() {
-			// System One 账号（TypeSafe / Ollama Cloud）空 mapping：extra.allowed_models
-			// 是管理员逐名声明的出站白名单（DetectModelPlatform 刻意不识别 ollama，
-			// 受控 native 永不成立）。清单精确命中（IsModelSupported 的运行时白名单）
-			// 即强声明，与 /v1/models 列表同一语义；无清单时 Ollama Cloud 为 deny-all，
-			// TypeSafe 只保留 jev-latest。
+			// Ollama Cloud 没有映射时，只将清单精确命中的模型视为显式声明。
 			if account.IsModelSupported(model) {
 				return CompositeClaimExplicit
 			}

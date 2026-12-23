@@ -991,6 +991,8 @@ func (s *UsageLogRepoSuite) TestAccountStreamHealthBatch() {
 	s.Require().Equal(int64(21), slowFirst.LongTimed)
 	s.Require().Equal(int64(21), slowFirst.LongSlowFirst)
 	s.Require().Equal(int64(21), slowFirst.SlowFirst)
+	s.Require().NotNil(slowFirst.MedianFirstMs)
+	s.Require().Equal(11000.0, *slowFirst.MedianFirstMs)
 	insert("fast", 75, 21, 3400, 241, false)
 	insert("fast", 15, 21, 3400, 241, false)
 	insert("slow", 30, 20, 3400, 241, false)

@@ -1585,6 +1585,7 @@ export type AccountStreamAlert =
   | { status: 'mismatch'; mismatches: number }
 
 export interface AccountStreamHealth {
+  median_first_ms?: number
   group_id?: number
   timed?: number
   slow_first?: number

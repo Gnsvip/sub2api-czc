@@ -75,7 +75,7 @@ func TestOpsErrorLoggerMiddleware_OpenAINonStreamingSSEDeterministic400Attribute
 		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
 		Body:       io.NopCloser(strings.NewReader(sseBody)),
 	}})
-	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil)
 
 	router := gin.New()
 	router.Use(OpsErrorLoggerMiddleware(ops))
@@ -132,7 +132,7 @@ func TestOpsErrorLoggerMiddleware_OpenAIStreamingDeterministic400CodeOnlyAttribu
 		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
 		Body:       io.NopCloser(strings.NewReader(sseBody)),
 	}})
-	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil)
 
 	router := gin.New()
 	router.Use(OpsErrorLoggerMiddleware(ops))

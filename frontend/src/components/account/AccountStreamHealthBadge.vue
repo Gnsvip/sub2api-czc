@@ -14,7 +14,7 @@
     @blur="close"
     @click.stop="toggle"
   >
-    {{ label }}{{ speedSuffix }}
+    {{ health.status === 'insufficient' && medianLabel ? medianLabel : label + speedSuffix }}
   </button>
   <Teleport to="body">
     <div
@@ -34,6 +34,7 @@
         {{ t('admin.accounts.streamHealth.audit', { known: health.known_models, mismatch: health.mismatches, unknown: health.requests - health.known_models }) }}
       </div>
       <div v-if="health.timed" class="text-gray-300">
+        <div v-if="medianLabel">{{ medianLabel }}</div>
         {{ t('admin.accounts.streamHealth.waits', { slow: health.slow_first, n: health.timed }) }}
         <span v-if="health.long_timed">{{ t('admin.accounts.streamHealth.longWaits', { slow: health.long_slow_first, n: health.long_timed }) }}</span>
       </div>
@@ -85,6 +86,10 @@ const speedSuffix = computed(() => {
 })
 const speed = (value: number | null) => value == null ? '—' : value.toFixed(1)
 const seconds = (ms: number | null) => ms == null ? '—' : (ms / 1000).toFixed(2) + 's'
+
+const medianLabel = computed(() => props.health.median_first_ms == null
+  ? ''
+  : t('admin.accounts.streamHealth.median') + ' ' + seconds(props.health.median_first_ms))
 
 const tooltipId = useId()
 const anchor = ref<HTMLElement>()

@@ -735,8 +735,10 @@ func TestNormalizeOpenAIResponsesRejectedFieldRetryBodyRemovesNestedPromptCacheB
 
 		require.NoError(t, err)
 		require.True(t, changed)
-		require.Equal(t, "nested prompt_cache_breakpoint parameter rejection", reason)
-		require.True(t, gjson.GetBytes(retryBody, "input.0.content.0.prompt_cache_breakpoint").Exists())
+		// The customized gateway handles all content breakpoints in one round trip.
+		require.Equal(t, "indexed content prompt_cache_breakpoint parameter rejection", reason)
+		require.False(t, gjson.GetBytes(retryBody, "input.0.content.0.prompt_cache_breakpoint").Exists())
+		require.Equal(t, "keep", gjson.GetBytes(retryBody, "input.0.content.0.text").String())
 		require.False(t, gjson.GetBytes(retryBody, "input.0.content.1.prompt_cache_breakpoint").Exists())
 		require.Equal(t, "remove", gjson.GetBytes(retryBody, "input.0.content.1.text").String())
 	}

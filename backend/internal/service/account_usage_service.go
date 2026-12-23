@@ -169,6 +169,7 @@ type WindowStats struct {
 }
 
 type AccountStreamHealth struct {
+	MedianFirstMs *float64  `json:"median_first_ms,omitempty"`
 	GroupID       *int64    `json:"group_id,omitempty"`
 	Timed         int64     `json:"timed"`
 	SlowFirst     int64     `json:"slow_first"`
@@ -739,7 +740,7 @@ func (s *AccountUsageService) GetUsageBatch(ctx context.Context, accountIDs []in
 			}
 			usageByAccount[id] = usage
 			if !preparedAt.IsZero() {
-				pendingOpenAI = append(pendingOpenAI, openAIUsageWindows{accountID: id, usage: usage, now: preparedAt})
+				pendingOpenAI = append(pendingOpenAI, openAIUsageWindows{accountID: id, usage: usage, now: preparedAt, noFiveHour: codexFiveHourUnavailable(account.Extra)})
 			}
 			return nil
 		})
@@ -895,7 +896,7 @@ func (s *AccountUsageService) syncActiveToPassive(ctx context.Context, account *
 func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Account, force bool) (*UsageInfo, error) {
 	usage, now := s.getOpenAIUsageSnapshot(ctx, account, force)
 	if account != nil {
-		s.addOpenAIWindowStats(ctx, []openAIUsageWindows{{accountID: account.ID, usage: usage, now: now}})
+		s.addOpenAIWindowStats(ctx, []openAIUsageWindows{{accountID: account.ID, usage: usage, now: now, noFiveHour: codexFiveHourUnavailable(account.Extra)}})
 	}
 	return usage, nil
 }

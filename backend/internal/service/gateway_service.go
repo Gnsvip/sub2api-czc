@@ -1822,10 +1822,7 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 				hasAnyMapping = true
 			}
 		} else if acc.IsOllamaCloud() {
-			// System One 账号（TypeSafe / Ollama Cloud）空 mapping：
-			// extra.allowed_models 清单即公开模型列表（空映射下公开名=出站名）；
-			// 无清单账号不贡献任何模型名，与 IsModelSupported 的运行时语义一致
-			// （TypeSafe 由 admin handler 回落到 jev-latest，Ollama Cloud deny-all）。
+			// Ollama Cloud 没有映射时仅公开已配置的模型，与运行时校验一致。
 			if allowed := acc.GetConfiguredAllowedModels(); len(allowed) > 0 {
 				hasAnyMapping = true
 				for _, model := range allowed {

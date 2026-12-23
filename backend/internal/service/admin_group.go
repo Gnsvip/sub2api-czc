@@ -133,7 +133,7 @@ func (s *adminServiceImpl) GetGroupModelsListCandidates(ctx context.Context, id 
 			seen[model] = struct{}{}
 			candidates = append(candidates, model)
 		}
-		// System One accounts (TypeSafe / Ollama Cloud) may declare public models via
+		// Ollama Cloud accounts may declare public models via
 		// extra.allowed_models when model_mapping is empty; expose those configured
 		// models too. Mapping targets are not public names, so this only applies to
 		// empty mappings.

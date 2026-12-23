@@ -493,6 +493,7 @@ CROSS JOIN LATERAL (
         SELECT COUNT(*) AS requests, COUNT(upstream_model_mismatch) AS known,
                COUNT(*) FILTER (WHERE upstream_model_mismatch) AS mismatches,
                COUNT(*) FILTER (WHERE route_degraded) AS degraded,
+               percentile_cont(0.5) WITHIN GROUP (ORDER BY first_token_ms) FILTER (WHERE $3 AND first_token_ms > 0) AS median_first_ms,
                COUNT(*) FILTER (WHERE first_token_ms > 0) AS timed,
                COUNT(*) FILTER (WHERE first_token_ms > 10000) AS slow_first,
                COUNT(*) FILTER (WHERE context_tokens >= 100000 AND first_token_ms > 0) AS long_timed,
@@ -530,7 +531,7 @@ CROSS JOIN LATERAL (
                  samples DESC, baseline_count DESC, model, effort, tier, transport, input_band, output_band, group_id
         LIMIT 1
     )
-    SELECT b.requests, b.known, b.mismatches, b.degraded, b.timed, b.slow_first, b.long_timed, b.long_slow_first, c.group_id,
+    SELECT b.requests, b.known, b.mismatches, b.degraded, b.median_first_ms, b.timed, b.slow_first, b.long_timed, b.long_slow_first, c.group_id,
            COALESCE(c.model,''), COALESCE(c.effort,''), COALESCE(c.tier,''), COALESCE(c.transport,''),
            COALESCE(c.input_band,''), COALESCE(c.output_band,''), COALESCE(c.samples,0), COALESCE(c.baseline_count,0),
            c.tps_now, c.tps_base, c.ms_now, c.ms_base,
@@ -556,7 +557,7 @@ CROSS JOIN LATERAL (
 		var index int
 		var probes []byte
 		h := &service.AccountStreamHealth{}
-		if err := rows.Scan(&index, &probes, &h.Requests, &h.KnownModels, &h.Mismatches, &h.Degraded, &h.Timed, &h.SlowFirst, &h.LongTimed, &h.LongSlowFirst, &h.GroupID,
+		if err := rows.Scan(&index, &probes, &h.Requests, &h.KnownModels, &h.Mismatches, &h.Degraded, &h.MedianFirstMs, &h.Timed, &h.SlowFirst, &h.LongTimed, &h.LongSlowFirst, &h.GroupID,
 			&h.Model, &h.Effort, &h.Tier, &h.Transport, &h.InputBand, &h.OutputBand,
 			&h.Samples, &h.BaselineCount, &h.TPS, &h.BaselineTPS, &h.FirstTokenMs, &h.BaselineMs, &h.Status); err != nil {
 			return err

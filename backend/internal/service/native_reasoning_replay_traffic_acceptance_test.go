@@ -1081,7 +1081,8 @@ func TestNativeReasoningReplayTrafficAcceptance(t *testing.T) {
 			h.sseRejectNext = true
 			h.sseRejectAfterOutput = partial
 			h.mu.Unlock()
-			status := http.StatusBadGateway
+			// A deterministic input rejection before the first output is a client error.
+			status := http.StatusBadRequest
 			if partial {
 				status = http.StatusOK
 			}

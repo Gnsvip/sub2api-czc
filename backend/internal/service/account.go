@@ -1013,14 +1013,7 @@ func (a *Account) isModelMappingSupported(requestedModel string) bool {
 		if a.Platform == PlatformDeepseek {
 			return isDeepseekServableModel(requestedModel)
 		}
-		// System One 平台（TypeSafe / Ollama Cloud）运行时白名单：空映射时
-		// extra.allowed_models 清单就是唯一可出站白名单；空映射下请求的公开
-		// 模型名即出站名（ResolveMappedModel 原样透传），清单项按出站名断言过
-		// 定价，因此对公开名做精确匹配即可；保存期门禁已确保清单不含通配符
-		// （通配符串无法解析到定价，保存即被拒）。
-		// 清单缺失时的行为：Ollama Cloud deny-all（与保存期门禁的「mapping 或
-		// 清单至少其一」语义对齐）；TypeSafe 保持向后兼容的 fail-closed 默认，
-		// 只放行 jev-latest。
+		// Ollama Cloud 没有模型映射时只允许清单中的精确模型名，清单为空则拒绝。
 		if a.IsOllamaCloud() {
 			allowed := a.GetConfiguredAllowedModels()
 			if len(allowed) > 0 {

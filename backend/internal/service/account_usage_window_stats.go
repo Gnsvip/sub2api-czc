@@ -86,9 +86,10 @@ func (s *AccountUsageService) GetAccountWindowStatsForAccounts(ctx context.Conte
 }
 
 type openAIUsageWindows struct {
-	accountID int64
-	usage     *UsageInfo
-	now       time.Time
+	noFiveHour bool
+	accountID  int64
+	usage      *UsageInfo
+	now        time.Time
 }
 
 func (s *AccountUsageService) addOpenAIWindowStats(ctx context.Context, pending []openAIUsageWindows) {
@@ -103,7 +104,7 @@ func (s *AccountUsageService) addOpenAIWindowStats(ctx context.Context, pending 
 	stats := s.GetAccountWindowStatsForAccounts(ctx, windows)
 	for _, item := range pending {
 		value := stats[item.accountID]
-		if value.Primary != nil {
+		if value.Primary != nil && !item.noFiveHour {
 			if item.usage.FiveHour == nil {
 				item.usage.FiveHour = &UsageProgress{UtilizationUnknown: true}
 			}

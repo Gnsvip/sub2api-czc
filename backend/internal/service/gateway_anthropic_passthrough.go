@@ -543,31 +543,15 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 		}
 		keepaliveTimer.Reset(keepaliveInterval)
 	}
-	inPartialEvent := false
 	clientModel := compositeClientModel(ctx, "")
 	var pendingEventLines []string
-	currentEventName := ""
-	currentEventIsError := false
-	currentEventHasErrorData := false
-	currentEventErrorData := ""
-	currentEventIsPing := false
-	resetCurrentEvent := func() {
-		pendingEventLines = pendingEventLines[:0]
-		currentEventName = ""
-		currentEventIsError = false
-		currentEventHasErrorData = false
-		currentEventErrorData = ""
-		currentEventIsPing = false
-		inPartialEvent = false
-	}
 
 	// finalizeInBandError 处理当前缓冲的带内 SSE 错误事件：
 	//   - 无论响应是否已提交给客户端，均对账号执行错误策略（含池模式下的临时不可调度规则）；
 	//   - 若响应尚未提交且语义状态码满足 failover 条件，返回 UpstreamFailoverError 供上层切号；
 	//   - 否则将原始错误事件透传刷出给客户端并标记 ResponseCommitted，防止上层再补写通用 502 帧。
-	finalizeInBandError := func(appendBlankLine bool) *UpstreamFailoverError {
+	finalizeInBandError := func(rawBody []byte, appendBlankLine bool) *UpstreamFailoverError {
 		sawInBandError = true
-		rawBody := []byte(strings.TrimSpace(currentEventErrorData))
 		safeguardHit := MarkClaudeSafeguardError(c, claudeAccountPlatform(account), http.StatusOK, rawBody, usage)
 		if !safeguardHit {
 			semanticStatus := anthropicPassthroughStreamErrorStatus(rawBody)
@@ -607,6 +591,61 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 		return nil
 	}
 
+	// A single SSE event may span multiple data fields. Inspect the joined
+	// payload once, before writing any part of it or recording its usage.
+	dispatch := func(readFailed bool) *UpstreamFailoverError {
+		if len(pendingEventLines) == 0 {
+			return nil
+		}
+		defer func() {
+			clear(pendingEventLines)
+			pendingEventLines = pendingEventLines[:0]
+		}()
+		event := parseAnthropicSSEEvent(pendingEventLines)
+		data := strings.TrimSpace(event.data)
+		dataType := strings.TrimSpace(gjson.Get(data, "type").String())
+		if strings.EqualFold(event.eventName, "error") || strings.EqualFold(dataType, "error") {
+			return finalizeInBandError([]byte(data), !readFailed)
+		}
+		ping := strings.EqualFold(dataType, "ping") || (dataType == "" && strings.EqualFold(event.eventName, "ping"))
+		if readFailed || (isClientUncommitted() && (ping || sseLinesOnlyComments(event.lines))) {
+			return nil
+		}
+		if !ping && data != "" {
+			sawNonPingData = true
+			observer.ObserveAnthropic([]byte(data))
+			parseSSEUsagePassthrough(data, usage)
+			if MarkClaudeRefusalPayload(c, claudeAccountPlatform(account), []byte(data), usage) {
+				UpdateOpsCyberPolicyUsage(c, usage.InputTokens+usage.CacheCreationInputTokens+usage.CacheReadInputTokens, usage.OutputTokens)
+			}
+			if anthropicStreamEventIsTerminal(event.eventName, data) {
+				sawTerminalEvent = true
+			}
+			if firstTokenMs == nil && data != "[DONE]" {
+				ms := int(time.Since(startTime).Milliseconds())
+				firstTokenMs = &ms
+			}
+		}
+		if clientModel != "" && dataType == "message_start" && gjson.Get(data, "message.model").Exists() {
+			if rewritten, err := sjson.Set(data, "message.model", clientModel); err == nil {
+				var compact bytes.Buffer
+				if json.Compact(&compact, []byte(rewritten)) == nil {
+					event.lines = strings.Split(strings.TrimSuffix(event.blockWithData(compact.String()), "\n\n"), "\n")
+				}
+			}
+		}
+		for _, line := range event.lines {
+			writeLineToClient(line)
+		}
+		writeLineToClient("")
+		if !clientDisconnected {
+			flusher.Flush()
+			lastDataAt = time.Now()
+			resetKeepaliveTimer()
+		}
+		return nil
+	}
+
 	for {
 		select {
 		case ev, ok := <-events:
@@ -614,20 +653,8 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				queueBudget.release(len(ev.line))
 			}
 			if !ok {
-				if currentEventIsError {
-					if failoverErr := finalizeInBandError(false); failoverErr != nil {
-						return nil, failoverErr
-					}
-					resetCurrentEvent()
-				} else if len(pendingEventLines) > 0 && (!isClientUncommitted() || (!currentEventIsPing && !sseLinesOnlyComments(pendingEventLines))) {
-					for _, pending := range pendingEventLines {
-						writeLineToClient(pending)
-					}
-					resetCurrentEvent()
-				}
-				if !clientDisconnected && streamCommitted {
-					// 兜底补刷，确保最后一个未以空行结尾的事件也能及时送达客户端。
-					flusher.Flush()
+				if failoverErr := dispatch(false); failoverErr != nil {
+					return nil, failoverErr
 				}
 				if !sawTerminalEvent {
 					if clientDisconnected && streamInterval > 0 {
@@ -666,130 +693,21 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] SSE line too long: account=%d max_size=%d error=%v", account.ID, maxLineSize, ev.err)
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, ev.err
 				}
-				if currentEventIsError {
-					if failoverErr := finalizeInBandError(false); failoverErr != nil {
-						return nil, failoverErr
-					}
-					resetCurrentEvent()
-					if !clientDisconnected && streamCommitted {
-						flusher.Flush()
-					}
+				if failoverErr := dispatch(true); failoverErr != nil {
+					return nil, failoverErr
+				}
+				if !clientDisconnected && streamCommitted {
+					flusher.Flush()
 				}
 				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("stream read error: %w", ev.err)
 			}
-
-			line := ev.line
-			if line == "" {
-				if currentEventIsError {
-					if failoverErr := finalizeInBandError(true); failoverErr != nil {
-						return nil, failoverErr
-					}
-					resetCurrentEvent()
-					continue
-				}
-				if isClientUncommitted() && (len(pendingEventLines) == 0 || currentEventIsPing || sseLinesOnlyComments(pendingEventLines)) {
-					// 首条有效内容到达前的上游 ping / 注释 / 前导空行不提交响应头，保留切号窗口。
-					resetCurrentEvent()
-					continue
-				}
-				for _, pending := range pendingEventLines {
-					writeLineToClient(pending)
-				}
-				resetCurrentEvent()
-				if !clientDisconnected {
-					writeLineToClient("")
-					if !clientDisconnected {
-						// 按 SSE 事件边界刷出，减少每行 flush 带来的 syscall 开销。
-						flusher.Flush()
-						lastDataAt = time.Now()
-						resetKeepaliveTimer()
-					}
-				}
+			if ev.line != "" {
+				pendingEventLines = append(pendingEventLines, ev.line)
 				continue
 			}
-
-			if data, ok := extractAnthropicSSEDataLine(line); ok {
-				trimmed := strings.TrimSpace(data)
-				dataType := ""
-				if trimmed != "" && trimmed != "[DONE]" && strings.HasPrefix(trimmed, "{") {
-					dataType = strings.TrimSpace(gjson.Get(trimmed, "type").String())
-				}
-				if currentEventIsError || strings.EqualFold(dataType, "error") {
-					currentEventIsError = true
-					currentEventHasErrorData = true
-					currentEventIsPing = false
-					if trimmed != "" && len(currentEventErrorData) < tempUnschedBodyMaxBytes {
-						if currentEventErrorData == "" {
-							currentEventErrorData = trimmed
-						} else {
-							currentEventErrorData += "\n" + trimmed
-						}
-					}
-					pendingEventLines = append(pendingEventLines, line)
-					inPartialEvent = true
-					continue
-				}
-				isPingEvent := strings.EqualFold(dataType, "ping") || (dataType == "" && currentEventIsPing)
-				if isClientUncommitted() && isPingEvent {
-					currentEventIsPing = true
-					pendingEventLines = append(pendingEventLines, line)
-					inPartialEvent = true
-					continue
-				}
-
-				if !isPingEvent {
-					currentEventIsPing = false
-					sawNonPingData = true
-				}
-				observer.ObserveAnthropic([]byte(trimmed))
-				parseSSEUsagePassthrough(data, usage)
-				if MarkClaudeRefusalPayload(c, claudeAccountPlatform(account), []byte(trimmed), usage) {
-					UpdateOpsCyberPolicyUsage(c, usage.InputTokens+usage.CacheCreationInputTokens+usage.CacheReadInputTokens, usage.OutputTokens)
-				}
-				if anthropicStreamEventIsTerminal("", trimmed) {
-					sawTerminalEvent = true
-				}
-				if firstTokenMs == nil && trimmed != "" && trimmed != "[DONE]" {
-					ms := int(time.Since(startTime).Milliseconds())
-					firstTokenMs = &ms
-				}
-
-				if clientModel != "" && dataType == "message_start" && gjson.Get(data, "message.model").Exists() {
-					if rewritten, err := sjson.Set(data, "message.model", clientModel); err == nil {
-						line = "data: " + rewritten
-					}
-				}
-
-				for _, pending := range pendingEventLines {
-					writeLineToClient(pending)
-				}
-				pendingEventLines = pendingEventLines[:0]
-				writeLineToClient(line)
-				inPartialEvent = true
-				continue
+			if failoverErr := dispatch(false); failoverErr != nil {
+				return nil, failoverErr
 			}
-
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "event:") {
-				currentEventName = strings.TrimSpace(strings.TrimPrefix(trimmed, "event:"))
-				currentEventIsPing = strings.EqualFold(currentEventName, "ping")
-				currentEventIsError = currentEventHasErrorData || strings.EqualFold(currentEventName, "error")
-				if anthropicStreamEventIsTerminal(currentEventName, "") {
-					sawTerminalEvent = true
-				}
-				pendingEventLines = append(pendingEventLines, line)
-				inPartialEvent = true
-				continue
-			}
-
-			if isClientUncommitted() || currentEventIsError || len(pendingEventLines) > 0 {
-				pendingEventLines = append(pendingEventLines, line)
-				inPartialEvent = true
-				continue
-			}
-
-			writeLineToClient(line)
-			inPartialEvent = true
 
 		case <-intervalCh:
 			lastRead := time.Unix(0, atomic.LoadInt64(&lastReadAt))
@@ -809,7 +727,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 			if clientDisconnected {
 				continue
 			}
-			if inPartialEvent {
+			if len(pendingEventLines) > 0 {
 				resetKeepaliveTimer()
 				continue
 			}
@@ -839,9 +757,7 @@ type anthropicSSEEvent struct {
 }
 
 // parseAnthropicSSEEvent applies the SSE event framing rules to one complete
-// event. The caller must only pass lines terminated by an empty line; an EOF
-// without that delimiter is not a complete event and must not update stream
-// state.
+// event. A clean EOF may terminate the last payload without a blank line.
 func parseAnthropicSSEEvent(lines []string) anthropicSSEEvent {
 	event := anthropicSSEEvent{lines: lines}
 	dataLines := make([]string, 0, 1)

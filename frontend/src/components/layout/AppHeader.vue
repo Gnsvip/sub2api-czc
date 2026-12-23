@@ -2,7 +2,20 @@
   <header class="glass sticky top-0 z-30 border-b border-gray-200/50 dark:border-dark-700/50">
     <div class="flex h-16 items-center justify-between gap-2 px-2 sm:px-4 md:px-6">
       <!-- Left: Mobile Menu Toggle + Page Title -->
-      <div class="flex shrink-0 items-center gap-2 sm:gap-4">
+      <div class="flex min-w-0 items-center gap-2 sm:gap-4">
+        <button
+          type="button"
+          class="btn-ghost btn-icon hidden shrink-0 lg:inline-flex"
+          :aria-label="t(appStore.sidebarCollapsed ? 'nav.expand' : 'nav.collapse')"
+          :title="t(appStore.sidebarCollapsed ? 'nav.expand' : 'nav.collapse')"
+          :aria-expanded="!appStore.sidebarCollapsed"
+          data-test="toggle-sidebar"
+          @click="appStore.toggleSidebar()"
+        >
+          <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="3" /><path d="M9 4v16" />
+          </svg>
+        </button>
         <button
           @click="toggleMobileSidebar"
           class="btn-ghost btn-icon lg:hidden"
@@ -11,11 +24,11 @@
           <Icon name="menu" size="md" />
         </button>
 
-        <div class="hidden lg:block">
-          <h1 class="text-lg font-semibold text-gray-900 dark:text-white">
+        <div class="hidden min-w-0 truncate lg:block">
+          <h1 class="truncate text-lg font-semibold text-gray-900 dark:text-white">
             {{ pageTitle }}
           </h1>
-          <p v-if="pageDescription" class="text-xs text-gray-500 dark:text-dark-400">
+          <p v-if="pageDescription" class="truncate text-xs text-gray-500 dark:text-dark-400">
             {{ pageDescription }}
           </p>
         </div>
@@ -24,13 +37,22 @@
       <!-- Right: Announcements + Docs + Language + Subscriptions + Balance + User Dropdown -->
       <div class="flex min-w-0 items-center gap-1 sm:gap-3">
         <!-- Announcement Bell -->
-        <AnnouncementBell v-if="user" />
+        <AnnouncementBell v-if="user && authStore.isSimpleMode && authStore.isAdmin" />
+        <router-link
+          v-else-if="user"
+          to="/announcements"
+          :aria-label="t('nav.announcements')"
+          class="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-gray-600 hover:bg-gray-100 dark:text-dark-300 dark:hover:bg-dark-800"
+        >
+          <Icon name="bell" size="md" />
+          <span v-if="announcements.unreadCount" class="absolute right-1 top-1 h-2 w-2 rounded-full bg-primary-600" />
+        </router-link>
+        <AppearanceMenu />
 
         <!-- Docs Link -->
         <a
-          v-if="docUrl"
+          v-if="authStore.isAdmin && authStore.isSimpleMode && docUrl"
           :href="docUrl"
-          target="_blank"
           rel="noopener noreferrer"
           class="hidden items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-dark-400 dark:hover:bg-dark-800 dark:hover:text-white sm:flex"
         >
@@ -42,7 +64,7 @@
         <LocaleSwitcher />
 
         <!-- Subscription Progress (for users with active subscriptions; not mounted at all when the feature is off) -->
-        <SubscriptionProgressMini v-if="user && subscriptionFeatureEnabled" />
+        <SubscriptionProgressMini v-if="user && subscriptionFeatureEnabled" class="hidden sm:block" />
 
         <!-- Balance Display -->
         <div
@@ -83,7 +105,7 @@
               >
               <span v-else>{{ userInitials }}</span>
             </div>
-            <div class="hidden text-left md:block">
+            <div class="hidden max-w-32 truncate text-left xl:block">
               <div class="flex items-center gap-1.5">
                 <span class="text-sm font-medium text-gray-900 dark:text-white">
                   {{ displayName }}
@@ -224,6 +246,8 @@ import { useAppStore, useAuthStore, useOnboardingStore } from '@/stores'
 import { useAdminSettingsStore } from '@/stores/adminSettings'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import SubscriptionProgressMini from '@/components/common/SubscriptionProgressMini.vue'
+import AppearanceMenu from './AppearanceMenu.vue'
+import { useAnnouncementStore } from '@/stores/announcements'
 import AnnouncementBell from '@/components/common/AnnouncementBell.vue'
 import VipBadge from '@/components/common/VipBadge.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -238,6 +262,7 @@ const route = useRoute()
 const { t } = useI18n()
 const appStore = useAppStore()
 const authStore = useAuthStore()
+const announcements = useAnnouncementStore()
 const adminSettingsStore = useAdminSettingsStore()
 const onboardingStore = useOnboardingStore()
 

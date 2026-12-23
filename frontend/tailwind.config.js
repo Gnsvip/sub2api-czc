@@ -7,17 +7,17 @@ export default {
       colors: {
         // 主色调 - Teal/Cyan 青色系
         primary: {
-          50: '#f0fdfa',
-          100: '#ccfbf1',
-          200: '#99f6e4',
-          300: '#5eead4',
-          400: '#2dd4bf',
-          500: '#14b8a6',
-          600: '#0d9488',
-          700: '#0f766e',
-          800: '#115e59',
-          900: '#134e4a',
-          950: '#042f2e'
+          50: 'rgb(var(--brand-50, 240 253 250) / <alpha-value>)',
+          100: 'rgb(var(--brand-100, 204 251 241) / <alpha-value>)',
+          200: 'rgb(var(--brand-200, 153 246 228) / <alpha-value>)',
+          300: 'rgb(var(--brand-300, 94 234 212) / <alpha-value>)',
+          400: 'rgb(var(--brand-400, 45 212 191) / <alpha-value>)',
+          500: 'rgb(var(--brand-500, 20 184 166) / <alpha-value>)',
+          600: 'rgb(var(--brand-600, 13 148 136) / <alpha-value>)',
+          700: 'rgb(var(--brand-700, 15 118 110) / <alpha-value>)',
+          800: 'rgb(var(--brand-800, 17 94 89) / <alpha-value>)',
+          900: 'rgb(var(--brand-900, 19 78 74) / <alpha-value>)',
+          950: 'rgb(var(--brand-950, 4 47 46) / <alpha-value>)'
         },
         // 辅助色 - 深蓝灰
         accent: {

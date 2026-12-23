@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -19,6 +20,41 @@ type contentModerationListFilterRepo struct {
 func (r *contentModerationListFilterRepo) ListLogs(_ context.Context, filter ContentModerationLogFilter) ([]ContentModerationLog, *pagination.PaginationResult, error) {
 	r.filter = filter
 	return r.items, &pagination.PaginationResult{Total: int64(len(r.items)), Page: 1, PageSize: filter.Pagination.PageSize}, nil
+}
+
+func (r *contentModerationListFilterRepo) ListUserSecurityRecords(_ context.Context, userID int64, limit, offset int) ([]ContentModerationLog, error) {
+	if userID != 7 || limit != 21 || offset != 20 {
+		return nil, context.Canceled
+	}
+	return r.items, nil
+}
+
+func TestContentModerationMyRecordsIsolatedProjection(t *testing.T) {
+	owner, other := int64(7), int64(8)
+	repo := &contentModerationListFilterRepo{}
+	for i := 0; i < 21; i++ {
+		repo.items = append(repo.items, ContentModerationLog{
+			UserID: &owner, Model: "model-A", InputExcerpt: "me@example.org",
+			UserEmail: "hidden-user", MatchedKeyword: "private-rule", ArchiveID: "staff-only",
+			DispositionTarget: "api_key", DispositionTransitioned: true,
+		})
+	}
+	svc := &ContentModerationService{repo: repo}
+	data, err := svc.ListMySecurityRecords(context.Background(), owner, 2)
+	require.NoError(t, err)
+	require.Len(t, data.Items, 20)
+	require.True(t, data.HasMore)
+	require.True(t, data.Items[0].KeyPaused)
+	require.Equal(t, "model-A", data.Items[0].Model)
+	body, err := json.Marshal(data)
+	require.NoError(t, err)
+	for _, private := range []string{"me@example.org", "hidden-user", "private-rule", "staff-only", "user_id"} {
+		require.NotContains(t, string(body), private)
+	}
+	repo.items[0].UserID = &other
+	data, err = svc.ListMySecurityRecords(context.Background(), owner, 2)
+	require.Error(t, err)
+	require.Nil(t, data)
 }
 
 func TestContentModerationServiceGetLog_ReturnsAnyActionByID(t *testing.T) {

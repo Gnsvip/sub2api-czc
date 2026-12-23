@@ -5,6 +5,8 @@ import AppSidebar from '../AppSidebar.vue'
 
 const auth = reactive({ isAdmin: true, isSimpleMode: true })
 const app = reactive({
+  siteName: 'Demo',
+  siteLogo: '',
   sidebarScrollTop: 0,
   publicSettingsLoaded: true,
   cachedPublicSettings: {
@@ -13,6 +15,7 @@ const app = reactive({
   }
 })
 
+vi.mock('@/stores/announcements', () => ({ useAnnouncementStore: () => ({ unreadCount: 1 }) }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => app }))
 vi.mock('@/stores', () => ({
   useAppStore: () => app,
@@ -68,6 +71,34 @@ describe('channel navigation', () => {
     expect(links()).not.toContain('/available-channels')
     expect(links()).toContain('/monitor')
     expect(links().includes('/admin/channels/monitor')).toBe(isAdmin)
+  })
+
+  it('orders groups, keeps billing together and uses only the configured brand', async () => {
+    auth.isAdmin = false
+    auth.isSimpleMode = false
+    app.siteName = ''
+    const wrapper = mount(AppSidebar, { global: { stubs: { RouterLink: RouterLinkStub } } })
+    expect(wrapper.findAll('[data-group]').map(group => group.attributes('data-group')))
+      .toEqual(['dashboard', 'api', 'billing', 'access', 'personal'])
+    const paths = (group: string) => wrapper.get(`[data-group="${group}"]`).findAllComponents(RouterLinkStub).map(link => link.props('to'))
+    expect(paths('billing')).toEqual(['/purchase', '/redeem', '/orders', '/subscriptions'])
+    expect(paths('access')).toEqual(['/connect', '/available-channels', '/monitor'])
+    expect(paths('personal')).toEqual(['/profile', '/security-records', '/announcements'])
+    const brand = wrapper.get('.sidebar-brand')
+    expect(brand.text()).toBe('Sub2API')
+    expect(brand.find('img').exists()).toBe(false)
+    app.siteName = 'Demo'
+    app.siteLogo = '/custom.png'
+    await nextTick()
+    expect(brand.text()).toBe('')
+    await brand.get('img').trigger('error')
+    expect(brand.text()).toBe('Demo')
+    app.siteLogo = '/new.png'
+    await nextTick()
+    expect(brand.get('img').attributes('src')).toBe('/new.png')
+    app.siteLogo = ''
+    await nextTick()
+    expect(brand.text()).toBe('Demo')
   })
 
   it('keeps one copy of each link in the full admin sidebar', () => {

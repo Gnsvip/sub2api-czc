@@ -164,6 +164,24 @@ export default {
   },
 
   // Navigation
+  appearance: {
+    title: '外观与主题', reset: '恢复默认', color: '主题色', mode: '明暗模式',
+    teal: '青绿', blue: '海蓝', graphite: '石墨', light: '浅色', dark: '深色', system: '系统'
+  },
+  consoleGuide: {
+    quick: '用 CC Switch 一键接入',
+    install: '安装并打开 CC Switch。',
+    select: '进入「API 密钥」，找到要使用的密钥，点击「{action}」。',
+    restart: '在 CC Switch 中确认导入，启用对应服务商，再重新打开客户端。',
+    keys: '前往 API 密钥', full: '完整教程', manual: '手动配置',
+    instructions: '在客户端的服务商设置中填写下方接口地址和自己的 API 密钥。选择分组支持的模型，保存后发送一条消息验证。'
+  },
+  consoleRecords: {
+    active: '当前用户状态正常', description: '这里仅显示你的模型请求被安全审核拦截的记录。展开可查看脱敏摘要和当时的处理结果。',
+    history: '审核记录', empty: '暂无安全记录', blocked: '单次请求被拦截', details: '查看详情',
+    summary: '提示词摘要 · 已脱敏', outcome: '处理结果', denied: '本次请求未通过安全审核，已停止处理。',
+    paused: '本次请求被拦截，当时使用的 API 密钥已被暂停。', previous: '上一页', next: '下一页', error: '加载失败，请重试。'
+  },
   nav: {
     dashboard: '仪表盘',
     announcements: '公告',
@@ -171,7 +189,14 @@ export default {
     usage: '使用记录',
     usageShort: '用量',
     todayUsed: '今日已用',
-    redeem: '兑换',
+    redeem: '兑换码',
+    onlineRecharge: '在线充值',
+    apiServices: 'API 服务',
+    billingOrders: '充值与订单',
+    accessTests: '接入与检测',
+    connect: '接入教程',
+    personal: '个人中心',
+    securityRecords: '安全记录',
     affiliate: '邀请返利',
     affiliateManagement: '邀请返利',
     affiliateInviteRecords: '邀请记录',

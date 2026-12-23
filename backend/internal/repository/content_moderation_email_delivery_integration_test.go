@@ -15,6 +15,35 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestContentModerationUserSecurityRecords(t *testing.T) {
+	ctx := context.Background()
+	reader := NewContentModerationRepository(integrationDB).(service.UserSecurityRecordReader)
+	var owner, other int64
+	for _, uid := range []*int64{&owner, &other} {
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO users(email,password_hash) VALUES($1,'test') RETURNING id`, uuid.NewString()+"@records.test").Scan(uid))
+		t.Cleanup(func() {
+			_, _ = integrationDB.ExecContext(ctx, `DELETE FROM content_moderation_logs WHERE user_id=$1`, *uid)
+			_, _ = integrationDB.ExecContext(ctx, `DELETE FROM users WHERE id=$1`, *uid)
+		})
+	}
+	_, err := integrationDB.ExecContext(ctx, `
+INSERT INTO content_moderation_logs(user_id,model,action,flagged,overturned) VALUES
+($1,'first','block',true,false),($1,'last','restricted_block',false,false),
+($1,'allow','allow',false,false),($1,'shadow','first_layer_shadow',true,false),
+($1,'cleared','block',true,true),($2,'other','block',true,false)`, owner, other)
+	require.NoError(t, err)
+	for offset, model := range []string{"last", "first"} {
+		rows, err := reader.ListUserSecurityRecords(ctx, owner, 1, offset)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.Equal(t, owner, *rows[0].UserID)
+		require.Equal(t, model, rows[0].Model)
+	}
+	rows, err := reader.ListUserSecurityRecords(ctx, owner, 20, 2)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+}
+
 func TestContentModerationPenaltyCurrentConfigAndAdminKeyScope(t *testing.T) {
 	ctx := context.Background()
 	repo := NewContentModerationRepository(integrationDB).(service.ContentModerationPenaltyRepository)

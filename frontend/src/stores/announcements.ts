@@ -9,6 +9,7 @@ export const useAnnouncementStore = defineStore('announcements', () => {
   // State
   const announcements = ref<UserAnnouncement[]>([])
   const loading = ref(false)
+  const loadFailed = ref(false)
   const lastFetchTime = ref(0)
   const popupQueue = ref<UserAnnouncement[]>([])
   const currentPopup = ref<UserAnnouncement | null>(null)
@@ -35,12 +36,14 @@ export const useAnnouncementStore = defineStore('announcements', () => {
 
     try {
       loading.value = true
+      loadFailed.value = false
       const all = await announcementsAPI.list(false)
       if (generation !== fetchGeneration) return
       announcements.value = all.slice(0, 20)
       enqueueNewPopups()
     } catch (err: any) {
       if (generation !== fetchGeneration) return
+      loadFailed.value = true
       // Revert throttle timestamp on failure so retry is allowed
       lastFetchTime.value = 0
       console.error('Failed to fetch announcements:', err)
@@ -125,6 +128,7 @@ export const useAnnouncementStore = defineStore('announcements', () => {
 
   function reset() {
     fetchGeneration++
+    loadFailed.value = false
     announcements.value = []
     lastFetchTime.value = 0
     shownPopupIds = new Set()
@@ -137,6 +141,7 @@ export const useAnnouncementStore = defineStore('announcements', () => {
     // State
     announcements,
     loading,
+    loadFailed,
     currentPopup,
     // Getters
     unreadCount,

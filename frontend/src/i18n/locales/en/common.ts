@@ -164,6 +164,24 @@ export default {
   },
 
   // Navigation
+  appearance: {
+    title: 'Appearance', reset: 'Reset', color: 'Accent color', mode: 'Mode',
+    teal: 'Teal', blue: 'Blue', graphite: 'Graphite', light: 'Light', dark: 'Dark', system: 'System'
+  },
+  consoleGuide: {
+    quick: 'Connect with CC Switch',
+    install: 'Install and open CC Switch.',
+    select: 'Go to API Keys, find your key and select “{action}”.',
+    restart: 'Confirm the import in CC Switch, enable the provider, then restart your client.',
+    keys: 'Go to API Keys', full: 'Full guide', manual: 'Manual setup',
+    instructions: 'Enter the endpoint below and your own API key in your client’s provider settings. Choose a model supported by your group, save and send a test message.'
+  },
+  consoleRecords: {
+    active: 'Your user profile is active', description: 'Only your blocked model requests appear here. Expand an entry for a redacted summary and the outcome at the time.',
+    history: 'Review history', empty: 'No security records', blocked: 'Request blocked', details: 'View details',
+    summary: 'Redacted prompt preview', outcome: 'Outcome', denied: 'This request was stopped during safety review.',
+    paused: 'The request was blocked and the API key was suspended at that time.', previous: 'Previous', next: 'Next', error: 'Unable to load. Please try again.'
+  },
   nav: {
     dashboard: 'Dashboard',
     announcements: 'Announcements',
@@ -171,7 +189,14 @@ export default {
     usage: 'Usage',
     usageShort: 'Usage',
     todayUsed: 'Used today',
-    redeem: 'Redeem',
+    redeem: 'Redeem code',
+    onlineRecharge: 'Online recharge',
+    apiServices: 'API services',
+    billingOrders: 'Billing & orders',
+    accessTests: 'Setup & diagnostics',
+    connect: 'Connection guide',
+    personal: 'Personal',
+    securityRecords: 'Security records',
     affiliate: 'Affiliate Rebates',
     affiliateManagement: 'Affiliate Rebates',
     affiliateInviteRecords: 'Invite Records',

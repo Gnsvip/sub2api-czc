@@ -183,6 +183,28 @@ func (h *ContentModerationHandler) GetStatus(c *gin.Context) {
 	response.Success(c, status)
 }
 
+// ListMySecurityRecords is mounted only on the authenticated user route. Never
+// accept an owner, search expression or administrative log filter from the client.
+func (h *ContentModerationHandler) ListMySecurityRecords(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
+	if !ok || subject.UserID <= 0 {
+		response.Unauthorized(c, "User not found in context")
+		return
+	}
+	page, _ := response.ParsePagination(c)
+	if page > 10000 {
+		response.BadRequest(c, "Invalid page")
+		return
+	}
+	result, err := h.service.ListMySecurityRecords(c.Request.Context(), subject.UserID, page)
+	if err != nil {
+		response.InternalError(c, "Unable to load security records")
+		return
+	}
+	response.Success(c, result)
+}
+
 func (h *ContentModerationHandler) ListLogs(c *gin.Context) {
 	page, pageSize := response.ParsePagination(c)
 	filter := service.ContentModerationLogFilter{

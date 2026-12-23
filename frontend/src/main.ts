@@ -6,6 +6,7 @@ import i18n, { initI18n } from './i18n'
 import { useAppStore } from '@/stores/app'
 import { updateFavicon } from '@/utils/branding'
 import { isIOSDevice } from '@/utils/device'
+import { applyAppearance } from '@/utils/appearance'
 import './style.css'
 
 function initIOSViewportZoomFix() {
@@ -22,13 +23,6 @@ function initIOSViewportZoomFix() {
   viewport.setAttribute('content', `${content}, maximum-scale=1.0`)
 }
 
-function initThemeClass() {
-  const savedTheme = localStorage.getItem('theme')
-  const shouldUseDark =
-    savedTheme === 'dark' ||
-    (!savedTheme && window.matchMedia('(prefers-color-scheme: dark)').matches)
-  document.documentElement.classList.toggle('dark', shouldUseDark)
-}
 
 function initVitePreloadErrorRecovery() {
   // 热升级/滚动发版后，已打开的旧标签页按需加载已被新版本替换的静态资源时，
@@ -48,7 +42,8 @@ function initVitePreloadErrorRecovery() {
 
 async function bootstrap() {
   // Apply theme class globally before app mount to keep all routes consistent.
-  initThemeClass()
+  applyAppearance()
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => applyAppearance())
   initIOSViewportZoomFix()
   initVitePreloadErrorRecovery()
 

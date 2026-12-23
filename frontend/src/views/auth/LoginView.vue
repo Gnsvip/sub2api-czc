@@ -1,8 +1,7 @@
 <template>
   <AuthLayout entry-form>
     <div class="space-y-6">
-      <AuthPageNav v-if="!backendModeEnabled && publicSettingsLoaded && registrationEnabled" />
-      <div v-else class="text-center">
+      <div class="text-center">
         <h2 class="text-2xl font-bold text-gray-900 dark:text-white">
           {{ t('auth.welcomeBack') }}
         </h2>
@@ -126,6 +125,8 @@
           <Icon v-else name="login" size="md" class="mr-2" />
           {{ isLoading ? t('auth.signingIn') : t('auth.signIn') }}
         </button>
+
+        <AuthPageNav v-if="!backendModeEnabled && publicSettingsLoaded && registrationEnabled" />
 
         <LoginAgreementPrompt
           v-if="loginAgreementEnabled"

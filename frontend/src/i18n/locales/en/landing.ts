@@ -4,6 +4,8 @@ export default {
     viewOnGithub: 'View on GitHub',
     viewDocs: 'Quick start',
     docs: 'Quick start',
+    tutorial: 'Setup guide',
+    contact: 'Contact',
     stage: {
       title: 'Reliable access to',
       subtitle: 'leading AI models',

@@ -110,13 +110,16 @@ describe('RegisterView', () => {
     validateInvitationCodeMock.mockResolvedValue({ valid: true })
   })
 
-  it.each([true, false])('keeps a login link above registration (enabled: %s)', async (enabled) => {
+  it.each([true, false])('keeps a single login link immediately after the registration form (enabled: %s)', async (enabled) => {
     getPublicSettingsMock.mockResolvedValueOnce({ ...publicSettings, registration_enabled: enabled })
     const wrapper = mountRegister()
     await flushPromises()
 
-    expect(wrapper.get('nav [aria-current="page"]').text()).toBe('auth.signUp')
-    expect(wrapper.get('nav a[href="/login"]').text()).toBe('auth.signIn')
+    expect(wrapper.get('h2').text()).toBe('auth.signUp')
+    expect(wrapper.findAll('a[href="/login"]')).toHaveLength(1)
+    const link = wrapper.get(enabled ? 'form + nav a[href="/login"]' : 'nav a[href="/login"]')
+    expect(link.text()).toContain('auth.alreadyHaveAccount')
+    expect(link.get('strong').text()).toBe('auth.goToLogin')
     expect(wrapper.find('form').exists()).toBe(enabled)
     if (!enabled) expect(wrapper.text()).toContain('auth.registrationDisabled')
   })

@@ -327,6 +327,11 @@ describe('user KeysView column settings', () => {
       expect(open).not.toHaveBeenCalled()
 
       await importButton.trigger('click')
+      if (platform === 'openai') {
+        const recommended = 'keys.ccsClientSelect.recommended'
+        expect(getButtonByText(wrapper, 'keys.ccsClientSelect.codexHttp').text()).toContain(recommended)
+        expect(getButtonByText(wrapper, 'keys.ccsClientSelect.codexWebSocket').text()).not.toContain(recommended)
+      }
       await getButtonByText(wrapper, `keys.ccsClientSelect.${choice}`).trigger('click')
       expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
       expect(open).toHaveBeenCalledTimes(1)
@@ -374,6 +379,7 @@ describe('user KeysView column settings', () => {
       expect(dialogText).toContain('keys.ccsClientSelect.codexHttp')
       expect(dialogText).toContain('keys.ccsClientSelect.geminiCli')
       expect(dialogText).not.toContain('keys.ccsClientSelect.codexWebSocket')
+      expect(dialogText).not.toContain('keys.ccsClientSelect.recommended')
 
       await getButtonByText(wrapper, `keys.ccsClientSelect.${choice}`).trigger('click')
       expect(wrapper.find('[role="dialog"]').exists()).toBe(false)

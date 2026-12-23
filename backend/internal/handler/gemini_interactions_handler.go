@@ -99,8 +99,8 @@ func (h *GatewayHandler) GeminiV1BetaInteractions(c *gin.Context) {
 		return
 	}
 
-	if decision := h.checkSecurityAudit(c, reqLog, apiKey, authSubject, service.ContentModerationProtocolGemini, reqModel, body); decision != nil && !decision.AllowNextStage {
-		googleSecurityAuditError(c, decision)
+	if decision := h.checkContentModeration(c, reqLog, apiKey, authSubject, service.ContentModerationProtocolGemini, reqModel, body); decision != nil && !decision.Allowed {
+		googleContentModerationError(c, decision)
 		return
 	}
 
@@ -219,9 +219,6 @@ func (h *GatewayHandler) GeminiV1BetaInteractions(c *gin.Context) {
 			fs.FailedAccountIDs[account.ID] = struct{}{}
 			skippedIncompatible = true
 			continue
-		}
-		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), googleSecurityAuditError) {
-			return
 		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 

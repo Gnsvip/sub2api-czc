@@ -254,7 +254,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
 				if !cls.ModelNotFound {
-					message = userfacing.NoAvailableAccountsDetail(err.Error())
+					cls.Message = userfacing.NoAvailableAccountsDetail(err.Error())
 				}
 				cls = customizeCompositeNoAccountResponse(c, schedAPIKey, err, cls)
 				h.chatCompletionsErrorResponse(c, cls.Status, cls.ErrType, cls.Message)
@@ -317,12 +317,9 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		geminiKey := !switchedGroup && service.GeminiOpenAITextAccount(selectCtx, account)
 		if schedAPIKey.Group != nil && schedAPIKey.Group.Platform == service.PlatformGemini && account.Platform == service.PlatformOpenAI {
 			// Recheck the hydrated account before sending any payload or using a slot.
-			if !geminiKey || h.rejectCompositePoolCyberSessionBlocked(c, apiKey, body, reqModel, cyberBlockFormatChat) {
+			if !geminiKey {
 				releaseCompositePoolSelection(selection)
 				h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
-				if geminiKey {
-					return
-				}
 				fs.FailedAccountIDs[account.ID] = struct{}{}
 				continue
 			}
@@ -600,11 +597,6 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 
 		if err != nil {
-			if delegatedResult != nil {
-				submitDelegatedUsage()
-			} else {
-				submitForwardUsage(result)
-			}
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
 				if c.Writer.Size() != writerSizeBeforeForward {

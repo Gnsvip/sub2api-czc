@@ -1890,6 +1890,10 @@ func collectOpenAIContentBreakpointEdits(content gjson.Result, edits *[]jsonSpan
 }
 
 func stripOpenAIInputFieldsAndContentBreakpoints(body []byte, itemKeys ...string) ([]byte, bool, error) {
+	return stripOpenAIInputCompatibilityFields(body, false, false, itemKeys...)
+}
+
+func stripOpenAIInputCompatibilityFields(body []byte, preserveMetadata, keepContentMetadata bool, itemKeys ...string) ([]byte, bool, error) {
 	input := parseRawJSONView(body).Get("input")
 	if !input.IsArray() {
 		return body, false, nil
@@ -1903,8 +1907,21 @@ func stripOpenAIInputFieldsAndContentBreakpoints(body []byte, itemKeys ...string
 		raw := item.Raw
 		itemChanged := false
 		for _, key := range itemKeys {
-			if !item.Get(key).Exists() {
+			value := item.Get(key)
+			if !value.Exists() {
 				continue
+			}
+			if preserveMetadata && key == "internal_chat_message_metadata_passthrough" {
+				if keepContentMetadata || !value.IsObject() {
+					continue
+				}
+				fields := value.Map()
+				if _, ok := fields["content_item_metadata"]; !ok && len(fields) > 0 {
+					continue
+				}
+				if len(fields) > 1 {
+					key += ".content_item_metadata"
+				}
 			}
 			var err error
 			raw, err = sjson.Delete(raw, key)
@@ -2005,9 +2022,7 @@ func normalizeOpenAIOAuthResponsesCompatibilityFieldsWithMetadata(reqBody map[st
 					changed = true
 				}
 			}
-			continue
-		}
-		if _, exists := item["internal_chat_message_metadata_passthrough"]; exists {
+		} else if _, exists := item["internal_chat_message_metadata_passthrough"]; exists {
 			delete(item, "internal_chat_message_metadata_passthrough")
 			changed = true
 		}
@@ -2077,11 +2092,8 @@ func normalizeOpenAIOAuthResponsesCompatibilityBodyWithMetadata(body []byte, pre
 	}
 	// Only remove compatibility fields on input items (and prompt_cache_breakpoint on content parts), never same-named user content.
 	if hasBreakpoint || bytes.Contains(normalized, []byte("internal_chat_message_metadata_passthrough")) {
-		next, inputChanged, err := stripOpenAIInputFieldsAndContentBreakpoints(
-			normalized,
-			"internal_chat_message_metadata_passthrough",
-			"prompt_cache_breakpoint",
-		)
+		next, inputChanged, err := stripOpenAIInputCompatibilityFields(normalized, preserveMetadata, keepContentMetadata,
+			"internal_chat_message_metadata_passthrough", "prompt_cache_breakpoint")
 		if err != nil {
 			return body, false, fmt.Errorf("normalize oauth input compatibility fields: %w", err)
 		}

@@ -11319,8 +11319,6 @@ async function loadSettings() {
 
     rememberSecuritySwitches();
 
-    // Load web search emulation config separately
-    await loadWebSearchConfig();
   } catch (error: unknown) {
     loadFailed.value = true;
     appStore.showError(

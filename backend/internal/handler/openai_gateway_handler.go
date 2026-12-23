@@ -5514,6 +5514,10 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 	if cmSvc != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		cmSvc.RecordCyberPolicyEvent(ctx, service.CyberPolicyRecordInput{
+			Provider:        markSnapshot.EffectiveProvider(accountPlatform),
+			Action:          markSnapshot.EffectiveAction(),
+			Category:        markSnapshot.EffectiveCategory(),
+			Prompt:          service.ExtractPostModerationAuditText(service.InferContentModerationProtocol(inboundEndpoint, cyberBlockBody), cyberBlockBody),
 			LogOnly:         cyberLogOnly,
 			RequestID:       requestID,
 			UserID:          userID,

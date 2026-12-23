@@ -3294,6 +3294,7 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 		Flagged:         true,
 		HighestCategory: category,
 		HighestScore:    1.0,
+		InputExcerpt:    trimRunes(redactContentModerationSecrets(strings.TrimSpace(in.Prompt)), maxFlaggedModerationExcerptRunes),
 		Error:           trimRunes(redactContentModerationSecrets(errBody), maxModerationErrorRunes),
 		CreatedAt:       time.Now(),
 		Protocol:        in.Protocol,

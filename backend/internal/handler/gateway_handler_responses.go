@@ -286,7 +286,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
 				if !cls.ModelNotFound {
-					message = userfacing.NoAvailableAccountsDetail(err.Error())
+					cls.Message = userfacing.NoAvailableAccountsDetail(err.Error())
 				}
 				cls = customizeCompositeNoAccountResponse(c, schedAPIKey, err, cls)
 				h.responsesErrorResponse(c, cls.Status, cls.ErrType, cls.Message)
@@ -362,12 +362,9 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		geminiKey := !switchedGroup && service.GeminiOpenAITextAccount(selectCtx, account)
 		if schedAPIKey.Group != nil && schedAPIKey.Group.Platform == service.PlatformGemini && account.Platform == service.PlatformOpenAI {
 			// Recheck the hydrated account before sending any payload or using a slot.
-			if !geminiKey || h.rejectCompositePoolCyberSessionBlocked(c, apiKey, body, reqModel, cyberBlockFormatResponses) {
+			if !geminiKey {
 				releaseCompositePoolSelection(selection)
 				h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
-				if geminiKey {
-					return
-				}
 				fs.FailedAccountIDs[account.ID] = struct{}{}
 				continue
 			}
@@ -628,11 +625,11 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			}
 			sessionID := service.ExtractClientSessionID(c)
 			cyberBlocked := service.GetOpsCyberPolicy(c) != nil
-			stampForwardRequestedReasoningEffort(result, service.RequestedReasoningEffortFromContext(c.Request.Context()))
-			channelUsageFields := clientRequestedUsageFields(c, billingChannelMapping, reqModel, result.UpstreamModel)
+			stampForwardRequestedReasoningEffort(res, service.RequestedReasoningEffortFromContext(c.Request.Context()))
+			channelUsageFields := clientRequestedUsageFields(c, billingChannelMapping, reqModel, res.UpstreamModel)
 			h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
-				if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
-					Result:             result,
+				if usageErr := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
+					Result:             res,
 					QuotaPlatform:      quotaPlatform,
 					APIKey:             apiKey,
 					User:               apiKey.User,
@@ -655,7 +652,6 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}
 
 		if err != nil {
-			submitResponsesUsage(result)
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
 				// Can't failover if streaming content already sent
@@ -699,7 +695,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				submitDelegatedUsage()
 			} else if result != nil {
 				stickyGuard.MarkServed()
-				submitForwardUsage(result)
+				submitResponsesUsage(result)
 			}
 			return
 		}

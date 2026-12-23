@@ -1223,6 +1223,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
 
     // Non-OpenAI API Key does not show the control.
     const anthropicWrapper = mountModal()
+    await selectButtonByText(anthropicWrapper, 'Anthropic')
     await selectButtonByText(anthropicWrapper, 'admin.accounts.claudeConsole')
     expect(anthropicWrapper.find('[data-testid="create-codex-video-read-bridge-select"]').exists()).toBe(false)
     anthropicWrapper.unmount()

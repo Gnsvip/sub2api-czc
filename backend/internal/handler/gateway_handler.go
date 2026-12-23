@@ -762,7 +762,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						zap.Error(err),
 					)
 					if !cls.ModelNotFound {
-						message = userfacing.NoAvailableAccountsDetail(err.Error())
+						cls.Message = userfacing.NoAvailableAccountsDetail(err.Error())
 					}
 					cls = customizeCompositeNoAccountResponse(c, schedAPIKey, err, cls)
 					h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)

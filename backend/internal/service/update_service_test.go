@@ -322,7 +322,7 @@ func buildZipWithBinary(t *testing.T, name string, payload []byte) []byte {
 }
 
 func TestUpdateServiceExtractBinarySupportsTarGzAndZip(t *testing.T) {
-	svc := NewUpdateService(&updateServiceCacheStub{}, &updateServiceGitHubClientStub{}, "0.1.0", "release")
+	svc := NewUpdateService(&updateServiceCacheStub{}, &updateServiceGitHubClientStub{}, "0.1.0", "aabbccdd", "release")
 	dir := t.TempDir()
 
 	t.Run("tar.gz extraction", func(t *testing.T) {

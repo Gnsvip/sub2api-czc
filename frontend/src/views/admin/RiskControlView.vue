@@ -2448,6 +2448,9 @@ function auditDecisionState(row: ContentModerationLog): AuditDecisionState {
 }
 
 function resultLabel(row: ContentModerationLog): string {
+  if (row.action === 'claude_safeguard') return t('admin.riskControl.action.claudeSafeguard')
+  if (row.action === 'openai_safety') return t('admin.riskControl.action.openaiSafety')
+  if (row.action === 'cyber_policy') return t('admin.riskControl.action.cyberPolicy')
   if (row.action === 'image_safety') return t('admin.riskControl.action.imageSafety')
   switch (auditDecisionState(row)) {
     case 'evidence_capacity':

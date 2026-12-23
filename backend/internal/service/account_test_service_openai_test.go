@@ -388,7 +388,7 @@ func TestAccountTestService_OpenAIOAuthTestNormalizesGPT56Alias(t *testing.T) {
 	require.Equal(t, "gpt-5.6-sol", gjson.GetBytes(body, "model").String())
 }
 
-func TestAccountTestService_OpenAIShadowUsesParentCredentialsAndShadowModel(t *testing.T) {
+func TestAccountTestService_RetiredSparkShadowCannotSendParentCredentials(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx, recorder := newTestContext()
 
@@ -412,7 +412,6 @@ func TestAccountTestService_OpenAIShadowUsesParentCredentialsAndShadowModel(t *t
 		Type:            AccountTypeOAuth,
 		Status:          StatusActive,
 		ParentAccountID: &parentID,
-		QuotaDimension:  QuotaDimensionSpark,
 		Concurrency:     2,
 		Credentials: map[string]any{
 			"model_mapping": map[string]any{
@@ -422,7 +421,7 @@ func TestAccountTestService_OpenAIShadowUsesParentCredentialsAndShadowModel(t *t
 	}
 
 	repo := &openAIAccountTestRepo{
-		mockAccountRepoForGemini: mockAccountRepoForGemini{
+		mockAccountRepoForTest: mockAccountRepoForTest{
 			accountsByID: map[int64]*Account{
 				parentID: parent,
 				200:      shadow,
@@ -433,15 +432,9 @@ func TestAccountTestService_OpenAIShadowUsesParentCredentialsAndShadowModel(t *t
 	svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream}
 
 	err := svc.TestAccountConnection(ctx, shadow.ID, "gpt-5.3-codex-spark", "", "")
-	require.NoError(t, err)
-	require.Len(t, upstream.requests, 1)
-	req := upstream.requests[0]
-	require.Equal(t, "Bearer parent-token", req.Header.Get("Authorization"))
-	require.Equal(t, "org-parent", req.Header.Get("chatgpt-account-id"))
-	body, err := io.ReadAll(req.Body)
-	require.NoError(t, err)
-	require.Equal(t, "gpt-5.3-codex-spark", gjson.GetBytes(body, "model").String())
-	require.Contains(t, recorder.Body.String(), `"success":true`)
+	require.Error(t, err)
+	require.Empty(t, upstream.requests)
+	require.NotContains(t, recorder.Body.String(), "parent-token")
 }
 
 func TestAccountTestService_OpenAITextProbeRequiresVisibleOutput(t *testing.T) {

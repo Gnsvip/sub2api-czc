@@ -55,7 +55,7 @@ func newAnthropicPassthroughStreamTestService(repo AccountRepository, keepaliveS
 			LogUpstreamErrorBody:    true,
 		},
 	}
-	rl := NewRateLimitService(repo, nil, cfg, nil, nil)
+	rl := NewRateLimitServiceWithGoogleServices(repo, nil, cfg, nil, nil)
 	return &GatewayService{
 		cfg:              cfg,
 		rateLimitService: rl,

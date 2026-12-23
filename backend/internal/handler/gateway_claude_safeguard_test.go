@@ -38,14 +38,6 @@ func (r *captureModerationRepo) UpdateLogEmailSent(context.Context, int64, bool)
 	return nil
 }
 
-func (r *captureModerationRepo) SearchModerationAccounts(context.Context, service.ContentModerationAccountSearchFilter) ([]service.ContentModerationExcludedAccount, error) {
-	return nil, nil
-}
-
-func (r *captureModerationRepo) ListModerationAccountsByIDs(context.Context, []int64) ([]service.ContentModerationExcludedAccount, error) {
-	return nil, nil
-}
-
 func (r *captureModerationRepo) ListLogs(context.Context, service.ContentModerationLogFilter) ([]service.ContentModerationLog, *pagination.PaginationResult, error) {
 	return nil, nil, nil
 }

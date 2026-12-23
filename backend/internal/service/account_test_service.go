@@ -544,9 +544,9 @@ func createClaudeAccountTestPayload(account *Account, modelID string) (map[strin
 	return createTestPayloadForAccount(modelID, account)
 }
 
-func applyClaudeAccountTestHeaders(req *http.Request, account *Account, authToken string) {
+func (s *AccountTestService) applyClaudeAccountTestHeaders(req *http.Request, account *Account, authToken, requestModel string) error {
 	if req == nil || account == nil {
-		return
+		return nil
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("anthropic-version", "2023-06-01")
@@ -567,8 +567,24 @@ func applyClaudeAccountTestHeaders(req *http.Request, account *Account, authToke
 		applyOpenCodeUpstreamUserAgent(account, req.URL.String(), req.Header)
 	}
 
+	// Test the betas actually requested by the probe. As in Forward, policy
+	// matches the original model and account-level overrides are applied last.
+	header := req.Header.Get("anthropic-beta")
+	if header != "" && account.Platform == PlatformAnthropic && !account.IsAnthropicAPIKeyPassthroughEnabled() {
+		policy := evaluateAnthropicBetaPolicy(req.Context(), s.settingService, header, account, requestModel)
+		if policy.blockErr != nil {
+			return policy.blockErr
+		}
+		if filtered := stripBetaTokensWithSet(header, mergeDropSets(policy.filterSet)); filtered != "" {
+			req.Header.Set("anthropic-beta", filtered)
+		} else {
+			req.Header.Del("anthropic-beta")
+		}
+	}
+
 	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
+	return nil
 }
 
 // TestAccountConnection tests an account's connection by sending a test request.
@@ -772,6 +788,7 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		testModelID = claude.DefaultTestModel
 	}
 
+	requestModel := testModelID
 	// API Key 账号测试连接时也需要应用通配符模型映射。
 	if account.Type == "apikey" {
 		testModelID = account.GetMappedModel(testModelID)
@@ -836,7 +853,9 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		return s.sendErrorAndEnd(c, "Failed to create request")
 	}
 
-	applyClaudeAccountTestHeaders(req, account, authToken)
+	if err := s.applyClaudeAccountTestHeaders(req, account, authToken, requestModel); err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
+	}
 	applyOpenCodeSessionHeader(c, account, apiURL, req.Header, payloadBytes)
 
 	// Get proxy URL
@@ -3197,15 +3216,22 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 	reader := bufio.NewReader(body)
 	seenJSON := false
 	seenFinish := false
+	seenText := false
+	complete := func() error {
+		if !seenText {
+			return s.sendErrorAndEnd(c, "Chat Completions test finished without text output")
+		}
+		s.sendEvent(c, TestEvent{Type: "status", Text: "已通过 /v1/chat/completions 验证"})
+		s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
+		return nil
+	}
 
 	for {
 		line, err := reader.ReadString('\n')
-		if err != nil {
+		if err != nil && (err != io.EOF || len(line) == 0) {
 			if err == io.EOF {
 				if seenFinish {
-					s.sendEvent(c, TestEvent{Type: "status", Text: "已通过 /v1/chat/completions 验证"})
-					s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-					return nil
+					return complete()
 				}
 				if seenJSON {
 					return s.sendErrorAndEnd(c, "Chat Completions stream from /v1/chat/completions ended before [DONE]")
@@ -3222,9 +3248,7 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 
 		jsonStr := sseDataPrefix.ReplaceAllString(line, "")
 		if jsonStr == "[DONE]" {
-			s.sendEvent(c, TestEvent{Type: "status", Text: "已通过 /v1/chat/completions 验证"})
-			s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-			return nil
+			return complete()
 		}
 
 		var data map[string]any
@@ -3252,11 +3276,13 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 			}
 			if delta, ok := choice["delta"].(map[string]any); ok {
 				if text, ok := delta["content"].(string); ok && text != "" {
+					seenText = seenText || strings.TrimSpace(text) != ""
 					s.sendEvent(c, TestEvent{Type: "content", Text: text})
 				}
 			}
-			if message, ok := choice["message"].(map[string]any); ok {
+			if message, ok := choice["message"].(map[string]any); ok && !seenText {
 				if text, ok := message["content"].(string); ok && text != "" {
+					seenText = strings.TrimSpace(text) != ""
 					s.sendEvent(c, TestEvent{Type: "content", Text: text})
 				}
 			}
@@ -3329,6 +3355,9 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 					}
 					if truncated || len(finalText) > intelligentCaptureTextLimit {
 						return s.sendErrorAndEnd(c, "Account test output is too large")
+					}
+					if strings.TrimSpace(finalText) == "" {
+						return s.sendErrorAndEnd(c, "OpenAI response completed without text output")
 					}
 					if !buffered {
 						// Live TestEvent content is append-only. Emit only the

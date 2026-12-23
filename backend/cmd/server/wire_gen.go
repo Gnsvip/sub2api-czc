@@ -22,6 +22,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"log"
 	"net/http"
+	"sync"
 	"time"
 )
 
@@ -366,20 +367,30 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	channelMonitorQuotaFetcher := service.NewChannelMonitorQuotaFetcher(accountUsageService, cnProviderQuotaService, cnProviderBalanceService, accountRepository, configConfig)
 	channelMonitorRunner := service.ProvideChannelMonitorRunner(channelMonitorService, settingService, channelMonitorQuotaFetcher)
 	userPlatformQuotaUsageFlusher := service.ProvideUserPlatformQuotaUsageFlusher(configConfig, billingCache, serviceUserPlatformQuotaRepository, timingWheelService)
-	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsService, opsIngressRejectAggregator, apiKeyService, authCacheInvalidationWorker, schedulerSnapshotService, tokenRefreshService, cnProviderBalanceCheckService, openAICodexVersionSyncService, claudeCodeVersionSyncService, proxyExpiryService, openAIRequestTimezoneRefreshWorker, usageCleanupService, pricingService, billingCacheService, usageRecordWorkerPool, usageBillingLaneCombiner, balanceNotifyService, digestSessionStore, subscriptionService, oAuthService, openAIOAuthService, geminiOAuthService, antigravityOAuthService, geminiCachedContentService, grokOAuthService, openAIGatewayService, backupService, channelMonitorRunner, userPlatformQuotaUsageFlusher, upstreamBillingProbeService, ollamaCloudUsageService, openCodeGoUsageService, auditLogService, openAIQuotaAutoResetService, contentModerationService, pluginManager, usagePolicyService, billingOutboxWorker, runtime)
+	appLifecycle := provideAppLifecycle(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsService, opsIngressRejectAggregator, apiKeyService, authCacheInvalidationWorker, schedulerSnapshotService, tokenRefreshService, cnProviderBalanceCheckService, openAICodexVersionSyncService, claudeCodeVersionSyncService, proxyExpiryService, openAIRequestTimezoneRefreshWorker, usageCleanupService, pricingService, billingCacheService, usageRecordWorkerPool, usageBillingLaneCombiner, balanceNotifyService, digestSessionStore, subscriptionService, oAuthService, openAIOAuthService, geminiOAuthService, antigravityOAuthService, geminiCachedContentService, grokOAuthService, openAIGatewayService, backupService, channelMonitorRunner, userPlatformQuotaUsageFlusher, upstreamBillingProbeService, ollamaCloudUsageService, openCodeGoUsageService, auditLogService, openAIQuotaAutoResetService, contentModerationService, pluginManager, usagePolicyService, billingOutboxWorker, runtime)
 	application := &Application{
 		Server:        httpServer,
 		PluginManager: pluginManager,
-		Cleanup:       v,
+		Lifecycle:     appLifecycle,
+		Cleanup:       provideCleanupFromLifecycle(appLifecycle),
 	}
 	return application, nil
 }
 
 // wire.go:
 
+type AppLifecycle struct {
+	// StopBackground stops periodic schedulers and queue consumers immediately when
+	// a retiring worker begins draining, while keeping request-serving dependencies
+	// (DB, Redis, usage/billing worker pools, audit sinks) alive until all streams end.
+	StopBackground func()
+	Cleanup        func()
+}
+
 type Application struct {
 	Server        *http.Server
 	PluginManager *service.PluginManager
+	Lifecycle     *AppLifecycle
 	Cleanup       func()
 }
 
@@ -403,7 +414,7 @@ func providePluginHostInfo(buildInfo handler.BuildInfo) service.PluginHostInfo {
 	}
 }
 
-func provideCleanup(
+func provideAppLifecycle(
 	entClient *ent.Client,
 	rdb *redis.Client,
 	opsMetricsCollector *service.OpsMetricsCollector,
@@ -450,18 +461,13 @@ func provideCleanup(
 	usagePolicyService *service.UsagePolicyService,
 	billingOutboxWorker *service.BillingOutboxWorker,
 	runtime *workerruntime.Runtime,
-) func() {
+) *AppLifecycle {
 	openAIGateway.StartBPSWarmPool()
 	openAIGateway.StartBPS403Recovery()
-	return func() {
-		openAIGateway.StopBPS403Recovery()
-		openAIGateway.StopBPSWarmPool()
-		_ = openAIGateway.CloseExcelBPSImages()
-		mihomo.CloseAll()
+	stopBackground := sync.OnceFunc(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-
-		parallelSteps := []cleanupStep{
+		runCleanup(ctx, nil, []cleanupStep{
 			{"OpenAIQuotaAutoResetService", func() error {
 				if openAIAutoReset != nil {
 					openAIAutoReset.Stop()
@@ -474,6 +480,98 @@ func provideCleanup(
 				}
 				return nil
 			}},
+			{"OpsScheduledReportService", func() error {
+				if opsScheduledReport != nil {
+					opsScheduledReport.Stop()
+				}
+				return nil
+			}},
+			{"OpsCleanupService", func() error {
+				if opsCleanup != nil {
+					opsCleanup.Stop()
+				}
+				return nil
+			}},
+			{"OpsAlertEvaluatorService", func() error {
+				if opsAlertEvaluator != nil {
+					opsAlertEvaluator.Stop()
+				}
+				return nil
+			}},
+			{"OpsAggregationService", func() error {
+				if opsAggregation != nil {
+					opsAggregation.Stop()
+				}
+				return nil
+			}},
+			{"OpsMetricsCollector", func() error {
+				if opsMetricsCollector != nil {
+					opsMetricsCollector.Stop()
+				}
+				return nil
+			}},
+			{"UsageCleanupService", func() error {
+				if usageCleanup != nil {
+					usageCleanup.Stop()
+				}
+				return nil
+			}},
+			{"CNProviderBalanceCheckService", func() error {
+				if cnProviderBalanceCheck != nil {
+					cnProviderBalanceCheck.Stop()
+				}
+				return nil
+			}},
+			{"OpenAICodexVersionSyncService", func() error {
+				codexVersionSync.Stop()
+				return nil
+			}},
+			{"ClaudeCodeVersionSyncService", func() error {
+				claudeCodeVersionSync.Stop()
+				return nil
+			}},
+			{"ProxyExpiryService", func() error {
+				proxyExpiry.Stop()
+				return nil
+			}},
+			{"OpenAIRequestTimezoneRefreshWorker", func() error {
+				if openAIRequestTimezoneRefreshWorker != nil {
+					openAIRequestTimezoneRefreshWorker.Stop()
+				}
+				return nil
+			}},
+			{"BackupService", func() error {
+				if backupSvc != nil {
+					backupSvc.Stop()
+				}
+				return nil
+			}},
+			{"ChannelMonitorRunner", func() error {
+				if channelMonitorRunner != nil {
+					channelMonitorRunner.Stop()
+				}
+				return nil
+			}},
+			{"UpstreamBillingProbeService", func() error {
+				if upstreamBillingProbe != nil {
+					upstreamBillingProbe.Stop()
+				}
+				return nil
+			}},
+		}, nil)
+	})
+	cleanup := sync.OnceFunc(func() {
+		stopBackground()
+		openAIGateway.StopBPS403Recovery()
+		openAIGateway.StopBPSWarmPool()
+		_ = openAIGateway.CloseExcelBPSImages()
+		mihomo.CloseAll()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		// 应用层清理步骤可并行执行，基础设施资源（Redis/Ent）最后按顺序关闭。
+		// Runtime-owned workers are stopped first by runCleanup.
+		parallelSteps := []cleanupStep{
 			{"DigestSessionStore", func() error {
 				if digestSessions != nil {
 					digestSessions.Close()
@@ -528,40 +626,10 @@ func provideCleanup(
 				}
 				return nil
 			}},
-			{"OpsScheduledReportService", func() error {
-				if opsScheduledReport != nil {
-					opsScheduledReport.Stop()
-				}
-				return nil
-			}},
-			{"OpsCleanupService", func() error {
-				if opsCleanup != nil {
-					opsCleanup.Stop()
-				}
-				return nil
-			}},
 
 			{"AuditLogService", func() error {
 				if auditLog != nil {
 					auditLog.Stop()
-				}
-				return nil
-			}},
-			{"OpsAlertEvaluatorService", func() error {
-				if opsAlertEvaluator != nil {
-					opsAlertEvaluator.Stop()
-				}
-				return nil
-			}},
-			{"OpsAggregationService", func() error {
-				if opsAggregation != nil {
-					opsAggregation.Stop()
-				}
-				return nil
-			}},
-			{"OpsMetricsCollector", func() error {
-				if opsMetricsCollector != nil {
-					opsMetricsCollector.Stop()
 				}
 				return nil
 			}},
@@ -571,41 +639,10 @@ func provideCleanup(
 				}
 				return nil
 			}},
-			{"UsageCleanupService", func() error {
-				if usageCleanup != nil {
-					usageCleanup.Stop()
-				}
-				return nil
-			}},
 			{"TokenRefreshService", func() error {
-
+				// Runtime owns the refresh worker; keep Stop as a safety no-op.
 				if tokenRefresh != nil {
 					tokenRefresh.Stop()
-				}
-				return nil
-			}},
-
-			{"CNProviderBalanceCheckService", func() error {
-				if cnProviderBalanceCheck != nil {
-					cnProviderBalanceCheck.Stop()
-				}
-				return nil
-			}},
-			{"OpenAICodexVersionSyncService", func() error {
-				codexVersionSync.Stop()
-				return nil
-			}},
-			{"ClaudeCodeVersionSyncService", func() error {
-				claudeCodeVersionSync.Stop()
-				return nil
-			}},
-			{"ProxyExpiryService", func() error {
-				proxyExpiry.Stop()
-				return nil
-			}},
-			{"OpenAIRequestTimezoneRefreshWorker", func() error {
-				if openAIRequestTimezoneRefreshWorker != nil {
-					openAIRequestTimezoneRefreshWorker.Stop()
 				}
 				return nil
 			}},
@@ -670,28 +707,10 @@ func provideCleanup(
 				}
 				return nil
 			}},
-			{"BackupService", func() error {
-				if backupSvc != nil {
-					backupSvc.Stop()
-				}
-				return nil
-			}},
 
-			{"ChannelMonitorRunner", func() error {
-				if channelMonitorRunner != nil {
-					channelMonitorRunner.Stop()
-				}
-				return nil
-			}},
 			{"UserPlatformQuotaUsageFlusher", func() error {
 				if quotaFlusher != nil {
 					quotaFlusher.Stop()
-				}
-				return nil
-			}},
-			{"UpstreamBillingProbeService", func() error {
-				if upstreamBillingProbe != nil {
-					upstreamBillingProbe.Stop()
 				}
 				return nil
 			}},
@@ -732,5 +751,57 @@ func provideCleanup(
 		default:
 			log.Printf("[Cleanup] All cleanup steps completed")
 		}
-	}
+	})
+	return &AppLifecycle{StopBackground: stopBackground, Cleanup: cleanup}
+}
+func provideCleanupFromLifecycle(l *AppLifecycle) func() { return l.Cleanup }
+func provideCleanup(
+	entClient *ent.Client,
+	rdb *redis.Client,
+	opsMetricsCollector *service.OpsMetricsCollector,
+	opsAggregation *service.OpsAggregationService,
+	opsAlertEvaluator *service.OpsAlertEvaluatorService,
+	opsCleanup *service.OpsCleanupService,
+	opsScheduledReport *service.OpsScheduledReportService,
+	opsService *service.OpsService,
+	opsIngressReject *service.OpsIngressRejectAggregator,
+	apiKeyService *service.APIKeyService,
+	authCacheInvalidationWorker *service.AuthCacheInvalidationWorker,
+	schedulerSnapshot *service.SchedulerSnapshotService,
+	tokenRefresh *service.TokenRefreshService,
+	cnProviderBalanceCheck *service.CNProviderBalanceCheckService,
+	codexVersionSync *service.OpenAICodexVersionSyncService,
+	claudeCodeVersionSync *service.ClaudeCodeVersionSyncService,
+	proxyExpiry *service.ProxyExpiryService,
+	openAIRequestTimezoneRefreshWorker *service.OpenAIRequestTimezoneRefreshWorker,
+	usageCleanup *service.UsageCleanupService,
+	pricing *service.PricingService,
+	billingCache *service.BillingCacheService,
+	usageRecordWorkerPool *service.UsageRecordWorkerPool,
+	usageBillingLanes *service.UsageBillingLaneCombiner,
+	balanceNotify *service.BalanceNotifyService,
+	digestSessions *service.DigestSessionStore,
+	subscriptionService *service.SubscriptionService,
+	oauth *service.OAuthService,
+	openaiOAuth *service.OpenAIOAuthService,
+	geminiOAuth *service.GeminiOAuthService,
+	antigravityOAuth *service.AntigravityOAuthService,
+	geminiCachedContent *service.GeminiCachedContentService,
+	grokOAuth *service.GrokOAuthService,
+	openAIGateway *service.OpenAIGatewayService,
+	backupSvc *service.BackupService,
+	channelMonitorRunner *service.ChannelMonitorRunner,
+	quotaFlusher *service.UserPlatformQuotaUsageFlusher,
+	upstreamBillingProbe *service.UpstreamBillingProbeService,
+	ollamaCloudUsage *service.OllamaCloudUsageService,
+	opencodeGoUsage *service.OpenCodeGoUsageService,
+	auditLog *service.AuditLogService,
+	openAIAutoReset *service.OpenAIQuotaAutoResetService,
+	contentModeration *service.ContentModerationService,
+	pluginManager *service.PluginManager,
+	usagePolicyService *service.UsagePolicyService,
+	billingOutboxWorker *service.BillingOutboxWorker,
+	runtime *workerruntime.Runtime,
+) func() {
+	return provideAppLifecycle(entClient, rdb, opsMetricsCollector, opsAggregation, opsAlertEvaluator, opsCleanup, opsScheduledReport, opsService, opsIngressReject, apiKeyService, authCacheInvalidationWorker, schedulerSnapshot, tokenRefresh, cnProviderBalanceCheck, codexVersionSync, claudeCodeVersionSync, proxyExpiry, openAIRequestTimezoneRefreshWorker, usageCleanup, pricing, billingCache, usageRecordWorkerPool, usageBillingLanes, balanceNotify, digestSessions, subscriptionService, oauth, openaiOAuth, geminiOAuth, antigravityOAuth, geminiCachedContent, grokOAuth, openAIGateway, backupSvc, channelMonitorRunner, quotaFlusher, upstreamBillingProbe, ollamaCloudUsage, opencodeGoUsage, auditLog, openAIAutoReset, contentModeration, pluginManager, usagePolicyService, billingOutboxWorker, runtime).Cleanup
 }

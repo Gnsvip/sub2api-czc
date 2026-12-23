@@ -1241,6 +1241,15 @@
               {{ t('admin.riskControl.unbanUser') }}
             </button>
           </div>
+
+          <div
+            v-if="inputDetailSecondaryError"
+            data-test="input-detail-upstream-error"
+            class="rounded-xl border border-gray-100 bg-white p-4 shadow-sm dark:border-dark-700 dark:bg-dark-800"
+          >
+            <p class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.riskControl.inputDetailUpstreamError') }}</p>
+            <pre class="mt-3 max-h-[280px] overflow-auto whitespace-pre-wrap break-words rounded-lg bg-gray-950 p-4 text-xs leading-6 text-gray-200 shadow-inner dark:bg-black/50">{{ inputDetailSecondaryError }}</pre>
+          </div>
         </div>
         <template #footer>
           <button type="button" class="btn btn-secondary" @click="closeLogDetail">{{ t('common.close') }}</button>

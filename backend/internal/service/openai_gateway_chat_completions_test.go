@@ -1249,6 +1249,8 @@ func TestForwardAsChatCompletions_BufferedContextWindowResponseFailedReturnsErro
 	require.True(t, c.Writer.Written())
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Equal(t, "context_length_exceeded", gjson.Get(rec.Body.String(), "error.code").String())
+	require.True(t, IsOpsRequestScopedError(c))
+	require.Contains(t, rec.Body.String(), "invalid_request_error")
 	require.Contains(t, rec.Body.String(), "input exceeds the context window")
 }
 
@@ -1295,7 +1297,9 @@ func TestForwardAsChatCompletions_StreamContextWindowResponseFailedReturnsErrorW
 	require.True(t, c.Writer.Written())
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Equal(t, "context_length_exceeded", gjson.Get(rec.Body.String(), "error.code").String())
+	require.True(t, IsOpsRequestScopedError(c))
 	require.Contains(t, rec.Header().Get("Content-Type"), "application/json")
+	require.Contains(t, rec.Body.String(), "invalid_request_error")
 	require.Contains(t, rec.Body.String(), "input exceeds the context window")
 	require.NotContains(t, rec.Body.String(), "[DONE]")
 }

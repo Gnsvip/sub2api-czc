@@ -179,18 +179,8 @@ func normalizeOpenAIResponsesRejectedFieldRetryBody(statusCode int, body, respon
 	cacheParamMatchesMessage := cacheMessageParam == "" || cacheParam == cacheMessageParam
 	cacheModelRejection := code == "invalid_parameter" || cacheMessageParam != ""
 	if cacheParam != "" && cacheParamMatchesMessage && cacheModelRejection {
-		if cacheParam == "prompt_cache_breakpoint" {
-			retryBody, changed, err := removeOpenAIPromptCacheConfiguration(body)
-			if err != nil {
-				return nil, "", false, fmt.Errorf("delete rejected prompt_cache_breakpoint: %w", err)
-			}
-			if !changed {
-				return nil, "", false, nil
-			}
-			return retryBody, "prompt_cache_breakpoint parameter rejection", true, nil
-		}
-		if index, ok := openAIResponsesRejectedCacheIndex(cacheParam); ok {
-			return removeOpenAIResponsesRejectedCacheAtIndex(body, index)
+		if retryBody, reason, changed, err := removeOpenAIResponsesRejectedCacheParam(body, cacheParam); changed || err != nil {
+			return retryBody, reason, changed, err
 		}
 		if inputIndex, contentIndex, ok := openAIResponsesRejectedContentCacheIndex(cacheParam); ok {
 			return removeOpenAIResponsesRejectedContentCacheAtIndex(body, inputIndex, contentIndex)
@@ -199,6 +189,9 @@ func normalizeOpenAIResponsesRejectedFieldRetryBody(statusCode int, body, respon
 	if isExplicitOpenAIResponsesFieldRejection(code, message) {
 		messageParam := openAIResponsesRejectedParamFromMessage(message)
 		if param != "" && messageParam != "" && param != messageParam {
+			return nil, "", false, nil
+		}
+		if param != "" && cacheMessageParam != "" && param != cacheMessageParam {
 			return nil, "", false, nil
 		}
 		if param == "" {
@@ -210,19 +203,18 @@ func normalizeOpenAIResponsesRejectedFieldRetryBody(statusCode int, body, respon
 		if index, ok := openAIResponsesRejectedStatusIndex(param); ok {
 			return removeOpenAIResponsesRejectedStatusAtIndex(body, index)
 		}
-		if param == "max_output_tokens" && gjson.GetBytes(body, "max_output_tokens").Exists() {
-			retryBody, err := sjson.DeleteBytes(body, "max_output_tokens")
-			if err != nil {
-				return nil, "", false, fmt.Errorf("delete rejected max_output_tokens: %w", err)
+		switch param {
+		case "max_output_tokens", "truncation", "max_tool_calls":
+			if gjson.GetBytes(body, param).Exists() {
+				retryBody, err := sjson.DeleteBytes(body, param)
+				if err != nil {
+					return nil, "", false, fmt.Errorf("delete rejected %s: %w", param, err)
+				}
+				return retryBody, param + " parameter rejection", true, nil
 			}
-			return retryBody, "max_output_tokens parameter rejection", true, nil
 		}
-		if param == "truncation" && gjson.GetBytes(body, "truncation").Exists() {
-			retryBody, err := sjson.DeleteBytes(body, "truncation")
-			if err != nil {
-				return nil, "", false, fmt.Errorf("delete rejected truncation: %w", err)
-			}
-			return retryBody, "truncation parameter rejection", true, nil
+		if retryBody, reason, changed, err := removeOpenAIResponsesRejectedCacheParam(body, param); changed || err != nil {
+			return retryBody, reason, changed, err
 		}
 	}
 
@@ -337,12 +329,15 @@ func openAIResponsesRejectedContentCacheIndex(param string) (int, int, bool) {
 	if len(match) != 3 {
 		return 0, 0, false
 	}
-	inputIndex, inputErr := strconv.Atoi(match[1])
-	contentIndex, contentErr := strconv.Atoi(match[2])
-	if inputErr != nil || contentErr != nil || inputIndex < 0 || contentIndex < 0 {
+	itemIndex, err := strconv.Atoi(match[1])
+	if err != nil || itemIndex < 0 {
 		return 0, 0, false
 	}
-	return inputIndex, contentIndex, true
+	contentIndex, err := strconv.Atoi(match[2])
+	if err != nil || contentIndex < 0 {
+		return 0, 0, false
+	}
+	return itemIndex, contentIndex, true
 }
 
 func openAIResponsesRejectedInputIndex(pattern *regexp.Regexp, param string) (int, bool) {
@@ -368,35 +363,55 @@ func openAIResponsesRejectedInputIndex(pattern *regexp.Regexp, param string) (in
 // request could succeed. Items of other types keep their status: the rejection
 // only proves that this type has no status field.
 func removeOpenAIResponsesRejectedStatusAtIndex(body []byte, index int) ([]byte, string, bool, error) {
+	root := parseRawJSONView(body)
 	itemPath := fmt.Sprintf("input.%d", index)
-	rejected := gjson.GetBytes(body, itemPath)
+	rejected := root.Get(itemPath)
 	if !rejected.IsObject() {
 		return nil, "", false, nil
 	}
-	if !gjson.GetBytes(body, itemPath+".status").Exists() {
+	if !rejected.Get("status").Exists() {
 		return nil, "", false, nil
 	}
 
 	retryBody := body
 	cleared := 0
 	rejectedType := strings.TrimSpace(rejected.Get("type").String())
-	if input := gjson.GetBytes(body, "input"); rejectedType != "" && input.IsArray() {
-		// Deleting a field never shifts array indexes, so positions read from
-		// the original body stay valid against the rewritten one.
-		for itemIndex, item := range input.Array() {
+	if input := root.Get("input"); rejectedType != "" && input.IsArray() {
+		var edits []jsonSpanEdit
+		var editErr error
+		itemIndex := 0
+		input.ForEach(func(_, item gjson.Result) bool {
+			idx := itemIndex
+			itemIndex++
 			if !item.IsObject() || strings.TrimSpace(item.Get("type").String()) != rejectedType {
-				continue
+				return true
 			}
-			statusPath := fmt.Sprintf("input.%d.status", itemIndex)
-			if !gjson.GetBytes(retryBody, statusPath).Exists() {
-				continue
+			if !item.Get("status").Exists() {
+				return true
 			}
-			next, err := sjson.DeleteBytes(retryBody, statusPath)
+			cleaned, err := sjson.Delete(item.Raw, "status")
 			if err != nil {
-				return nil, "", false, fmt.Errorf("delete rejected status at input[%d]: %w", itemIndex, err)
+				editErr = fmt.Errorf("delete rejected status at input[%d]: %w", idx, err)
+				return false
+			}
+			edit, ok := newJSONSpanEdit(item, cleaned)
+			if !ok {
+				editErr = fmt.Errorf("locate rejected status at input[%d]", idx)
+				return false
+			}
+			edits = append(edits, edit)
+			cleared++
+			return true
+		})
+		if editErr != nil {
+			return nil, "", false, editErr
+		}
+		if len(edits) > 0 {
+			next, ok := applyJSONSpanEdits(body, edits)
+			if !ok {
+				return nil, "", false, fmt.Errorf("apply rejected status edits on input")
 			}
 			retryBody = next
-			cleared++
 		}
 	}
 	if cleared == 0 {
@@ -409,6 +424,66 @@ func removeOpenAIResponsesRejectedStatusAtIndex(body []byte, index int) ([]byte,
 		retryBody = next
 	}
 	return retryBody, "indexed status parameter rejection", true, nil
+}
+
+func removeOpenAIResponsesRejectedCacheParam(body []byte, cacheParam string) ([]byte, string, bool, error) {
+	if cacheParam == "prompt_cache_breakpoint" {
+		retryBody, changed, err := removeOpenAIResponsesAllPromptCacheBreakpoints(body)
+		if err != nil {
+			return nil, "", false, err
+		}
+		if changed {
+			return retryBody, "prompt_cache_breakpoint parameter rejection", true, nil
+		}
+		return nil, "", false, nil
+	}
+	if itemIndex, contentIndex, ok := openAIResponsesRejectedContentCacheIndex(cacheParam); ok {
+		return removeOpenAIResponsesRejectedContentCaches(body, itemIndex, contentIndex)
+	}
+	if index, ok := openAIResponsesRejectedCacheIndex(cacheParam); ok {
+		return removeOpenAIResponsesRejectedCacheAtIndex(body, index)
+	}
+	return nil, "", false, nil
+}
+
+func removeOpenAIResponsesAllPromptCacheBreakpoints(body []byte) ([]byte, bool, error) {
+	retryBody := body
+	changed := false
+	if parseRawJSONView(retryBody).Get("prompt_cache_breakpoint").Exists() {
+		next, err := sjson.DeleteBytes(retryBody, "prompt_cache_breakpoint")
+		if err != nil {
+			return nil, false, fmt.Errorf("delete rejected prompt_cache_breakpoint: %w", err)
+		}
+		retryBody = next
+		changed = true
+	}
+	next, inputChanged, err := stripOpenAIInputFieldsAndContentBreakpoints(retryBody, "prompt_cache_breakpoint")
+	if err != nil {
+		return nil, false, fmt.Errorf("delete rejected prompt_cache_breakpoint on input: %w", err)
+	}
+	if inputChanged {
+		return next, true, nil
+	}
+	return retryBody, changed, nil
+}
+
+// removeOpenAIResponsesRejectedContentCaches clears prompt_cache_breakpoint from
+// all input content parts after verifying the rejected index exists. Clients can
+// attach breakpoints to multiple content blocks, so clearing one per retry would
+// add unnecessary round trips and can hit maxOpenAIResponsesRejectedFieldRetries.
+func removeOpenAIResponsesRejectedContentCaches(body []byte, itemIndex, contentIndex int) ([]byte, string, bool, error) {
+	rejectedPart := parseRawJSONView(body).Get(fmt.Sprintf("input.%d.content.%d", itemIndex, contentIndex))
+	if !rejectedPart.IsObject() || !rejectedPart.Get("prompt_cache_breakpoint").Exists() {
+		return nil, "", false, nil
+	}
+	retryBody, changed, err := stripOpenAIInputFieldsAndContentBreakpoints(body)
+	if err != nil {
+		return nil, "", false, fmt.Errorf("delete rejected content prompt_cache_breakpoint: %w", err)
+	}
+	if !changed {
+		return nil, "", false, nil
+	}
+	return retryBody, "indexed content prompt_cache_breakpoint parameter rejection", true, nil
 }
 
 func removeOpenAIResponsesRejectedCacheAtIndex(body []byte, index int) ([]byte, string, bool, error) {

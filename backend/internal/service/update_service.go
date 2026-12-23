@@ -2,6 +2,7 @@ package service
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bufio"
 	"compress/gzip"
 	"context"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/sysutil"
 )
 
 var (
@@ -249,13 +251,17 @@ func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []
 		}
 	}
 
-	// Extract binary from archive
-	newBinaryPath := filepath.Join(tempDir, "sub2api")
+	// Extract binary from archive (preserve .exe extension on Windows so preflight CreateProcess succeeds)
+	extractedName := "sub2api"
+	if runtime.GOOS == "windows" {
+		extractedName = "sub2api.exe"
+	}
+	newBinaryPath := filepath.Join(tempDir, extractedName)
 	if err := s.extractBinary(archivePath, newBinaryPath); err != nil {
 		return fmt.Errorf("extraction failed: %w", err)
 	}
 
-	// Set executable permission before replacement
+	// Set executable permission before verification and replacement
 	if err := os.Chmod(newBinaryPath, 0755); err != nil {
 		return fmt.Errorf("chmod failed: %w", err)
 	}
@@ -416,6 +422,10 @@ func (s *UpdateService) verifyChecksum(ctx context.Context, filePath, checksumUR
 }
 
 func (s *UpdateService) extractBinary(archivePath, destPath string) error {
+	if strings.HasSuffix(strings.ToLower(archivePath), ".zip") {
+		return extractBinaryFromZip(archivePath, destPath)
+	}
+
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return err
@@ -501,6 +511,55 @@ func (s *UpdateService) extractBinary(archivePath, destPath string) error {
 		return err
 	}
 	return out.Close()
+}
+
+func extractBinaryFromZip(archivePath, destPath string) error {
+	zr, err := zip.OpenReader(archivePath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = zr.Close() }()
+
+	const maxBinarySize = 500 * 1024 * 1024
+	for _, entry := range zr.File {
+		cleanName := filepath.ToSlash(entry.Name)
+		if strings.Contains(cleanName, "..") {
+			return fmt.Errorf("path traversal attempt detected: %s", entry.Name)
+		}
+		if entry.FileInfo().IsDir() || !entry.Mode().IsRegular() {
+			continue
+		}
+		baseName := filepath.Base(cleanName)
+		if baseName != "sub2api" && baseName != "sub2api.exe" {
+			continue
+		}
+		if entry.UncompressedSize64 > uint64(maxBinarySize) {
+			return fmt.Errorf("binary too large: %d bytes (max %d)", entry.UncompressedSize64, maxBinarySize)
+		}
+
+		rc, err := entry.Open()
+		if err != nil {
+			return err
+		}
+		out, err := os.Create(destPath)
+		if err != nil {
+			_ = rc.Close()
+			return err
+		}
+		limited := io.LimitReader(rc, maxBinarySize+1)
+		written, copyErr := io.Copy(out, limited)
+		_ = rc.Close()
+		if copyErr != nil {
+			_ = out.Close()
+			return copyErr
+		}
+		if written > maxBinarySize {
+			_ = out.Close()
+			return fmt.Errorf("binary exceeds maximum allowed size (%d bytes)", maxBinarySize)
+		}
+		return out.Close()
+	}
+	return fmt.Errorf("binary not found in zip archive")
 }
 
 func (s *UpdateService) getFromCache(ctx context.Context) (*UpdateInfo, error) {

@@ -81,6 +81,9 @@ const (
 	maxContentModerationTimeoutMS                      = 30000
 	maxModerationInputRunes                            = 12000
 	maxModerationExcerptRunes                          = 1024
+	maxFlaggedModerationExcerptRunes                   = 4000
+	ContentModerationActionClaudeSafeguard             = "claude_safeguard"
+	ContentModerationActionOpenAISafety                = "openai_safety"
 	maxModerationErrorRunes                            = 960
 	defaultContentModerationBanThreshold               = 10
 	defaultContentModerationViolationWindowHours       = 720
@@ -2269,6 +2272,10 @@ func (s *ContentModerationService) buildLog(input ContentModerationCheckInput, c
 		mode = ContentModerationModeRiskControlLogOnly
 		action = ContentModerationActionAllow
 	}
+	excerptLimit := maxModerationExcerptRunes
+	if flagged {
+		excerptLimit = maxFlaggedModerationExcerptRunes
+	}
 	return &ContentModerationLog{
 		RequestID:         input.RequestID,
 		UserID:            userID,
@@ -2287,7 +2294,7 @@ func (s *ContentModerationService) buildLog(input ContentModerationCheckInput, c
 		HighestScore:      highestScore,
 		CategoryScores:    cloneFloatMap(scores),
 		ThresholdSnapshot: map[string]float64{"deepseek": cfg.DeepSeekThreshold},
-		InputExcerpt:      trimRunes(redactContentModerationSecrets(text), maxModerationExcerptRunes),
+		InputExcerpt:      trimRunes(redactContentModerationSecrets(text), excerptLimit),
 		UpstreamLatencyMS: latency,
 		QueueDelayMS:      queueDelay,
 		Error:             errText,
@@ -3199,8 +3206,12 @@ func maskSecretTail(secret string) string {
 	return strings.Repeat("*", 8) + secret[len(secret)-4:]
 }
 
-// CyberPolicyRecordInput 是一次 cyber_policy 硬阻断的风控记录入参。
+// CyberPolicyRecordInput 是一次 cyber_policy / claude_safeguard 硬阻断或安全拒答的风控记录入参。
 type CyberPolicyRecordInput struct {
+	Provider        string                          `json:"provider,omitempty"`
+	Action          string                          `json:"action,omitempty"`
+	Category        string                          `json:"category,omitempty"`
+	Prompt          string                          `json:"-"`
 	LogOnly         bool                            `json:"log_only,omitempty"` // Trusted platform user: retain evidence without penalties or notifications.
 	RequestID       string                          `json:"request_id"`
 	UserID          int64                           `json:"user_id"`
@@ -3247,6 +3258,18 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 	if in.APIKeyID > 0 {
 		apiKeyID = &in.APIKeyID
 	}
+	provider := strings.TrimSpace(in.Provider)
+	if provider == "" {
+		provider = "openai"
+	}
+	action := strings.TrimSpace(in.Action)
+	if action == "" {
+		action = ContentModerationActionCyberPolicy
+	}
+	category := trimRunes(strings.TrimSpace(in.Category), maxModerationCategoryRunes)
+	if category == "" {
+		category = action
+	}
 	errBody := strings.TrimSpace(in.UpstreamMessage)
 	if b := strings.TrimSpace(in.UpstreamBody); b != "" {
 		// 原始 body 不在此预脱敏；写入 log.Error 前由 redactContentModerationSecrets 统一脱敏。
@@ -3264,12 +3287,12 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 		GroupID:         cloneInt64Ptr(in.GroupID),
 		GroupName:       in.GroupName,
 		Endpoint:        in.Endpoint,
-		Provider:        "openai",
+		Provider:        provider,
 		Model:           in.Model,
 		Mode:            "post_upstream",
-		Action:          ContentModerationActionCyberPolicy,
+		Action:          action,
 		Flagged:         true,
-		HighestCategory: "cyber_policy",
+		HighestCategory: category,
 		HighestScore:    1.0,
 		Error:           trimRunes(redactContentModerationSecrets(errBody), maxModerationErrorRunes),
 		CreatedAt:       time.Now(),

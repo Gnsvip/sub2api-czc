@@ -44,7 +44,7 @@ type Group struct {
 	MonthlyLimitUSD     *float64
 	DefaultValidityDays int
 
-	// 图片生成计费配置
+	// 图片生成计费配置（antigravity 和 gemini 平台使用）
 	AllowImageGeneration bool
 	ImageCountBilling    bool
 	ImageRateIndependent bool
@@ -52,6 +52,7 @@ type Group struct {
 	ImagePrice1K         *float64
 	ImagePrice2K         *float64
 	ImagePrice4K         *float64
+	ImagePrice8K         *float64
 	VideoRateIndependent bool
 	VideoRateMultiplier  float64
 	VideoPrice480P       *float64
@@ -180,6 +181,8 @@ func (g *Group) GetImagePrice(imageSize string) *float64 {
 		return g.ImagePrice2K
 	case "4K":
 		return g.ImagePrice4K
+	case "8K":
+		return g.ImagePrice8K
 	default:
 		// 未知尺寸默认按 2K 计费
 		return g.ImagePrice2K

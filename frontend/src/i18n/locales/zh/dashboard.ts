@@ -284,6 +284,7 @@ export default {
       title: '选择客户端',
       description: '请选择您要导入到 CC-Switch 的客户端类型：',
       transportTitle: '选择 Codex 传输方式',
+      recommended: '推荐',
       codexHttp: 'Codex CLI (HTTP)',
       codexHttpDesc: '使用 HTTP 流式传输',
       codexWebSocket: 'Codex CLI (WebSocket)',

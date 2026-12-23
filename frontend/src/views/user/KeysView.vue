@@ -1125,8 +1125,12 @@
             :key="option.clientType"
             type="button"
             @click="handleCcsClientSelect(option.clientType)"
-            class="flex flex-col items-center gap-2 p-4 rounded-xl border-2 border-gray-200 dark:border-dark-600 hover:border-primary-500 dark:hover:border-primary-500 hover:bg-primary-50 dark:hover:bg-primary-900/20 transition-all"
+            class="relative flex flex-col items-center gap-2 p-4 rounded-xl border-2 border-gray-200 dark:border-dark-600 hover:border-primary-500 dark:hover:border-primary-500 hover:bg-primary-50 dark:hover:bg-primary-900/20 transition-all"
           >
+            <span
+              v-if="selectingCodexTransport && option.clientType === 'codex-http'"
+              class="pointer-events-none absolute -top-2.5 left-2.5 rounded-full bg-primary-700 px-2 text-xs font-semibold leading-5 text-white dark:bg-primary-300 dark:text-dark-900"
+            >{{ t('keys.ccsClientSelect.recommended') }}</span>
             <Icon :name="option.icon" size="xl" class="text-gray-600 dark:text-gray-400" />
             <span class="font-medium text-gray-900 dark:text-white">{{
               t(`keys.ccsClientSelect.${option.label}`)

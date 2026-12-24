@@ -80,13 +80,14 @@ const fade = shallowRef<Animation | null>(null)
 let loadTimer: ReturnType<typeof setTimeout> | undefined
 
 // One hint covers both the detail request and document load. A fast switch
-// never paints a spinner, and a slow request doesn't blink between phases.
+// never paints a spinner. Observe after queuePreview has replaced the
+// request with a pending iframe so that handoff doesn't restart the timer.
 watch(() => props.loading || (!!pending.value && !fade.value), (waiting, _, onCleanup) => {
   showLoading.value = false
   if (!waiting) return
   const timer = setTimeout(() => { showLoading.value = true }, props.fillContainer ? 300 : 250)
   onCleanup(() => clearTimeout(timer))
-}, { immediate: true })
+}, { immediate: true, flush: 'post' })
 
 function clearLoadTimer() {
   if (loadTimer !== undefined) clearTimeout(loadTimer)

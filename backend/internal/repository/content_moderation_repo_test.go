@@ -85,7 +85,13 @@ func TestBuildContentModerationLogWhere_ErrorExcludesImageSafetyEvidence(t *test
 	require.Empty(t, args)
 	sql := strings.Join(where, " AND ")
 	require.Contains(t, sql, "l.error <> ''")
-	require.Contains(t, sql, "l.action NOT IN ('image_safety', 'openai_safety', 'cyber_policy', 'claude_safeguard')")
+	require.Contains(t, sql, "l.action NOT IN ('image_safety', 'openai_safety', 'cyber_policy', 'claude_safeguard', 'usage_policy')")
+
+	// An upstream refusal must remain visible in its own tab, even when
+	// the original error is retained as evidence.
+	where, args = buildContentModerationLogWhere(service.ContentModerationLogFilter{Result: "usage_policy"})
+	require.Empty(t, args)
+	require.Contains(t, strings.Join(where, " AND "), "l.action = 'usage_policy'")
 }
 
 func TestContentModerationRepositoryCountFlaggedByUserSince_ExcludesReplayBlocks(t *testing.T) {

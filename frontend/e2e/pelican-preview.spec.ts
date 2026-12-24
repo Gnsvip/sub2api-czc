@@ -135,8 +135,10 @@ async function expectContainedViewport(page: Page, ratio: number) {
     const inner = preview.querySelector('iframe[data-preview-state="active"]')?.getBoundingClientRect()
     if (!inner || outer.width <= 0 || outer.height <= 0 || inner.width <= 0 || inner.height <= 0) return false
     const cap = Math.min(window.innerHeight * 0.75, 48 * parseFloat(getComputedStyle(document.documentElement).fontSize))
-    return Math.abs(outer.height - Math.min(outer.width / artworkRatio, cap)) <= 1 &&
-      Math.abs(inner.height - outer.height) <= 1 &&
+    const fitWidth = Math.min(outer.width, outer.height * artworkRatio)
+    const fitHeight = Math.min(outer.height, outer.width / artworkRatio)
+    return Math.abs(outer.height - Math.min(outer.width * 2 / 3, cap)) <= 1 &&
+      Math.abs(inner.width - fitWidth) <= 1 && Math.abs(inner.height - fitHeight) <= 1 &&
       inner.left >= outer.left - 1 && inner.top >= outer.top - 1 &&
       inner.right <= outer.right + 1 && inner.bottom <= outer.bottom + 1 &&
       Math.abs(inner.left + inner.width / 2 - outer.left - outer.width / 2) < 1 &&
@@ -161,15 +163,15 @@ test('鹈鹕预览按画面比例缩放且只运行选中的安全动画', async
   await expect.poll(async () => Math.abs(await frame.locator('#rider').evaluate(node => (node as SVGCircleElement).cx.animVal.value) - start)).toBeGreaterThan(2)
 
   // The whole native iframe viewport scales, including SVGs without viewBox.
-  // Width stays stable while height follows each selection.
+  // The outer stage stays put even when the selected drawing is portrait.
   await page.setViewportSize({ width: 360, height: 800 })
   await expectUncropped(page, frame, 'wide', 1600 / 900)
   const wideFrame = await page.getByTestId('pelican-animation-preview').boundingBox()
+  await page.screenshot({ path: testInfo.outputPath('pelican-wide-mobile.png'), fullPage: true })
   await page.getByRole('button', { name: /11-15 15:30/ }).click()
   await expectUncropped(page, frame, 'portrait', 900 / 1600)
   const portraitFrame = await page.getByTestId('pelican-animation-preview').boundingBox()
-  expect(portraitFrame!.width).toBeCloseTo(wideFrame!.width, 2)
-  expect(portraitFrame!.height).toBeGreaterThan(wideFrame!.height)
+  expect(portraitFrame).toEqual(wideFrame)
   await expect(iframe).toHaveCount(1)
   await expect(page.locator('iframe')).toHaveCount(1)
   await expect(frame.locator('#wide')).toHaveCount(0)
@@ -191,8 +193,7 @@ test('鹈鹕预览按画面比例缩放且只运行选中的安全动画', async
   await page.getByRole('button', { name: /11-15 14:30/ }).click()
   await expectUncropped(page, frame, 'native-coordinates', 1200 / 800)
   const nativeFrame = await page.getByTestId('pelican-animation-preview').boundingBox()
-  expect(nativeFrame!.width).toBeCloseTo(wideFrame!.width, 2)
-  expect(nativeFrame!.height).toBeGreaterThan(wideFrame!.height)
+  expect(nativeFrame).toEqual(wideFrame)
   await expect(frame.locator('#native-coordinates')).not.toHaveAttribute('viewBox')
 
   await page.getByRole('button', { name: /11-15 14:00/ }).click()
@@ -205,14 +206,14 @@ test('鹈鹕预览按画面比例缩放且只运行选中的安全动画', async
   await expect(page.locator('html')).not.toHaveAttribute('data-artwork-escaped')
 
   await page.emulateMedia({ reducedMotion: 'reduce' })
-  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.setViewportSize({ width: 1440, height: 660 })
   await page.getByRole('button', { name: /11-15 15:30/ }).click()
   await expectUncropped(page, frame, 'portrait', 900 / 1600)
   const capped = await page.getByTestId('pelican-animation-preview').boundingBox()
-  expect(capped!.height).toBeCloseTo(675, 0)
+  expect(capped!.height).toBeCloseTo(495, 0)
 })
 
-test('新画面加载完成前保持旧画面和高度，加载后按比例消除上下留边', async ({ page }, testInfo) => {
+test('切换时间时保持预览框位置和大小，原图在固定区域内等比居中', async ({ page }, testInfo) => {
   await mockAPIs(page)
   let releaseImage!: () => void
   let imageRequested!: () => void
@@ -230,6 +231,17 @@ test('新画面加载完成前保持旧画面和高度，加载后按比例消�
   await expectUncropped(page, frame, 'wide', 1600 / 900)
   const originalBox = await preview.boundingBox()
   const originalStyle = await active.getAttribute('style')
+  const detailsBox = await page.getByTestId('pelican-details').boundingBox()
+  // Catch a transient zoom even if the final bounds happen to match.
+  await preview.evaluate(element => {
+    const initial = element.getBoundingClientRect()
+    new ResizeObserver(() => {
+      const current = element.getBoundingClientRect()
+      if (current.width !== initial.width || current.height !== initial.height) {
+        element.setAttribute('data-resized-during-switch', 'true')
+      }
+    }).observe(element)
+  })
 
   await page.getByRole('button', { name: /11-15 13:30/ }).click()
   await requested
@@ -243,8 +255,7 @@ test('新画面加载完成前保持旧画面和高度，加载后按比例消�
   await expect(pending).toHaveCSS('pointer-events', 'none')
   await expect(pending).toHaveAttribute('aria-hidden', 'true')
   const loadingBox = await preview.boundingBox()
-  expect(loadingBox!.width).toBeCloseTo(originalBox!.width, 2)
-  expect(loadingBox!.height).toBeCloseTo(originalBox!.height, 2)
+  expect(loadingBox).toEqual(originalBox)
   await page.screenshot({ path: testInfo.outputPath('pelican-switch-loading.png') })
 
   releaseImage()
@@ -255,8 +266,8 @@ test('新画面加载完成前保持旧画面和高度，加载后按比例消�
   await expect(preview).toHaveCSS('background-color', 'rgb(233, 239, 228)')
   await expect(active).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   const loadedBox = await preview.boundingBox()
-  expect(loadedBox!.width).toBeCloseTo(originalBox!.width, 2)
-  expect(loadedBox!.height).toBeGreaterThan(originalBox!.height)
+  expect(loadedBox).toEqual(originalBox)
+  expect(await page.getByTestId('pelican-details').boundingBox()).toEqual(detailsBox)
   expect(Math.abs(loadedBox!.height - loadedBox!.width * 2 / 3)).toBeLessThan(1)
   await page.screenshot({ path: testInfo.outputPath('pelican-matched-background.png'), fullPage: true })
 
@@ -267,4 +278,6 @@ test('新画面加载完成前保持旧画面和高度，加载后按比例消�
   await expectUncropped(page, frame, 'native-coordinates', 1200 / 800)
   await expect(page.locator('iframe')).toHaveCount(1)
   await expect(preview).toHaveAttribute('aria-busy', 'false')
+  expect(await preview.boundingBox()).toEqual(originalBox)
+  await expect(preview).not.toHaveAttribute('data-resized-during-switch', 'true')
 })

@@ -141,7 +141,7 @@ func (r *intelligentTestRepository) FirstAdminUserID(ctx context.Context) (int64
 	return id, err
 }
 
-func (r *intelligentTestRepository) ListPelicanCandidates(ctx context.Context, groupID int64) ([]service.PelicanCandidate, error) {
+func (r *intelligentTestRepository) ListPelicanCandidates(ctx context.Context, groupID int64, model string) ([]service.PelicanCandidate, error) {
 	// Same schedulable gates as normal OpenAI routing, plus skip 5h/7d quota
 	// exhaustion. HTTP health is the persisted Tibo HTTP verdict (not stale).
 	// A valid ticket is an unexpired 292 with its harvest cookies.
@@ -150,13 +150,18 @@ func (r *intelligentTestRepository) ListPelicanCandidates(ctx context.Context, g
 	const tiboHTTP = `codex_tibo_verdict:http`
 	rows, err := r.db.QueryContext(ctx, `
 SELECT DISTINCT a.id,
-  (
+  CASE WHEN a.type=$7 THEN jsonb_build_object(
+    'model_mapping', a.credentials->'model_mapping',
+    'openai_passthrough', COALESCE(a.extra->'openai_passthrough',a.extra->'openai_oauth_passthrough'),
+    'openai_passthrough_model_filter', a.extra->'openai_passthrough_model_filter'
+  ) END AS api_key_models,
+  CASE WHEN a.type=$7 THEN false ELSE (
     jsonb_typeof(a.extra->$6) = 'object'
     AND a.extra->$6->>'verdict' = 'healthy'
     AND NULLIF(btrim(a.extra->$6->>'checked_at'),'') IS NOT NULL
     AND (a.extra->$6->>'checked_at')::timestamptz > NOW() - INTERVAL '30 minutes'
-  ) AS has_healthy_http,
-  (
+  ) END AS has_healthy_http,
+  CASE WHEN a.type=$7 THEN false ELSE (
     jsonb_typeof(a.extra->$5) = 'object'
     AND COALESCE((a.extra->$5->>'length')::int, 0) = 292
     AND length(COALESCE(a.extra->$5->>'state','')) = 292
@@ -164,7 +169,7 @@ SELECT DISTINCT a.id,
     AND NULLIF(btrim(a.extra->$5->>'cookies'),'') IS NOT NULL
     AND NULLIF(btrim(a.extra->$5->>'expires_at'),'') IS NOT NULL
     AND (a.extra->$5->>'expires_at')::timestamptz > NOW()
-  ) AS has_ticket
+  ) END AS has_ticket
 FROM accounts a
 JOIN account_groups ag ON ag.account_id=a.id
 JOIN groups g ON g.id=ag.group_id
@@ -176,7 +181,7 @@ WHERE a.deleted_at IS NULL AND a.status=$1 AND a.platform=$2
   AND (a.overload_until IS NULL OR a.overload_until <= NOW())
   AND (a.rate_limit_reset_at IS NULL OR a.rate_limit_reset_at <= NOW())
   AND (a.expires_at IS NULL OR a.expires_at > NOW() OR a.auto_pause_on_expired = false)
-  AND NOT (
+  AND CASE WHEN a.type=$7 THEN true ELSE NOT (
     COALESCE(NULLIF(a.extra->>'codex_5h_used_percent','')::numeric, 0) >= 100
     AND NULLIF(btrim(a.extra->>'codex_5h_reset_at'),'') IS NOT NULL
     AND (a.extra->>'codex_5h_reset_at')::timestamptz > NOW()
@@ -185,8 +190,10 @@ WHERE a.deleted_at IS NULL AND a.status=$1 AND a.platform=$2
     COALESCE(NULLIF(a.extra->>'codex_7d_used_percent','')::numeric, 0) >= 100
     AND NULLIF(btrim(a.extra->>'codex_7d_reset_at'),'') IS NOT NULL
     AND (a.extra->>'codex_7d_reset_at')::timestamptz > NOW()
-  )
-ORDER BY a.id`, service.StatusActive, service.PlatformOpenAI, pq.Array([]string{service.AccountTypeOAuth, service.AccountTypeSetupToken}), groupID, astraTicket, tiboHTTP)
+  ) END
+ORDER BY a.id`, service.StatusActive, service.PlatformOpenAI, pq.Array([]string{
+		service.AccountTypeOAuth, service.AccountTypeSetupToken, service.AccountTypeAPIKey,
+	}), groupID, astraTicket, tiboHTTP, service.AccountTypeAPIKey)
 	if err != nil {
 		return nil, err
 	}
@@ -194,8 +201,22 @@ ORDER BY a.id`, service.StatusActive, service.PlatformOpenAI, pq.Array([]string{
 	out := []service.PelicanCandidate{}
 	for rows.Next() {
 		var item service.PelicanCandidate
-		if err := rows.Scan(&item.ID, &item.HasHealthyHTTP, &item.HasTicket); err != nil {
+		var models []byte
+		if err := rows.Scan(&item.ID, &models, &item.HasHealthyHTTP, &item.HasTicket); err != nil {
 			return nil, err
+		}
+		if len(models) != 0 {
+			// Project only model policy, never keys or OAuth credentials.
+			var policy map[string]any
+			if err := json.Unmarshal(models, &policy); err != nil {
+				return nil, err
+			}
+			account := service.Account{Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+				Credentials: map[string]any{"model_mapping": policy["model_mapping"]}, Extra: policy}
+			if account.PelicanAPIKeyModel(model) == "" {
+				continue
+			}
+			item.IsAPIKey = true
 		}
 		out = append(out, item)
 	}

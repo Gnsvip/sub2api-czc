@@ -8,10 +8,12 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 	"github.com/gin-gonic/gin"
@@ -35,8 +37,6 @@ const (
 	intelligentCaptureUpstreamLimit       = 64 << 20
 )
 
-// Only an empty selection receives the protocol default. Explicit choices
-// remain observable even when the upstream rejects the requested model.
 func pelicanTestGroupName(account *Account, groupID int64) string {
 	if account == nil {
 		return ""
@@ -45,6 +45,40 @@ func pelicanTestGroupName(account *Account, groupID int64) string {
 		if group != nil && group.ID == groupID {
 			return strings.TrimSpace(group.Name)
 		}
+	}
+	return ""
+}
+
+// PelicanAPIKeyModel returns the request alias, not the upstream name.
+// TestAccountConnection applies the mapping once, just like a manual test.
+func (a *Account) PelicanAPIKeyModel(configured string) string {
+	valid := func(model string) bool {
+		if model == "" || strings.Contains(model, "*") || !a.IsModelSupported(model) || validateIntelligentTextModel(model) != nil {
+			return false
+		}
+		mapped := strings.TrimSpace(a.GetMappedModel(model))
+		return mapped != "" && !strings.Contains(mapped, "*") && validateIntelligentTextModel(mapped) == nil
+	}
+	if model := strings.TrimSpace(configured); model != "" {
+		if valid(model) {
+			return model
+		}
+		return "" // Never substitute a different model for an explicit choice.
+	}
+	// A relay may expose only custom aliases. Prefer a concrete text alias
+	// over blindly sending the platform default to a restricted account.
+	var aliases []string
+	for alias := range a.GetModelMapping() {
+		aliases = append(aliases, alias)
+	}
+	sort.Strings(aliases)
+	for _, alias := range aliases {
+		if valid(alias) {
+			return alias
+		}
+	}
+	if valid(openai.DefaultTestModel) {
+		return openai.DefaultTestModel
 	}
 	return ""
 }
@@ -179,6 +213,24 @@ func (s *AccountTestService) runIntelligentTestWithCapture(ctx context.Context, 
 		return errors.New("missing configuration")
 	}
 	r.Model = resolveIntelligentTestModel(account, r.ConfigSnapshot.Model)
+	if r.TestType == "pelican" && r.ConfigSnapshot.Source == IntelligentTestSourcePelicanSchedule {
+		isKey := account.IsOpenAIApiKey()
+		if (!isKey && !account.IsOpenAIOAuthLike()) || !r.ConfigSnapshot.allowsPelicanAccount(isKey) {
+			r.Status = "account_error"
+			return errors.New("账号类型与鹈鹕自动测试设置不符")
+		}
+		if isKey {
+			r.Model = account.PelicanAPIKeyModel(r.ConfigSnapshot.Model)
+			if r.Model == "" {
+				r.Status = "request_error"
+				return errors.New("请为鹈鹕自动测试指定账号支持的文本模型")
+			}
+			if !account.IsSchedulableForModelWithContext(ctx, r.Model) {
+				r.Status = "account_error"
+				return errors.New("当前 API Key 账号或测试模型不可调度")
+			}
+		}
+	}
 	if err := validateIntelligentTextModel(account.GetMappedModel(r.Model)); err != nil {
 		r.Status = "request_error"
 		return err

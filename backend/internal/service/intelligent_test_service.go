@@ -97,6 +97,7 @@ func (s *IntelligentTestService) Settings(ctx context.Context, actor int64) ([]I
 	for i := range settings {
 		if settings[i].TestType == "pelican" {
 			settings[i].VisualJudgeReady = pelicanJudgeConfigured()
+			settings[i].DefaultAnimals = append([]string{"鹈鹕"}, intelligentRidingAnimals...)
 		}
 	}
 	return settings, err
@@ -112,6 +113,7 @@ func (s *IntelligentTestService) UpdateSetting(ctx context.Context, actor int64,
 	cfg.Execution = nil              // Only a runner may produce an execution snapshot.
 	cfg.Source = ""                  // Only the scheduler may mark an automatically created run.
 	setting.VisualJudgeReady = false // Runtime information is never client-owned.
+	setting.DefaultAnimals = nil
 	if cfg.VisualJudgeEnabled {
 		if setting.TestType != "pelican" || cfg.Evaluator != "svg_structure" {
 			return intelligentTestBad("auto-pelican 评分仅适用于鹈鹕 SVG 测试")
@@ -147,6 +149,18 @@ func validateIntelligentTestConfig(cfg *IntelligentTestConfig, evaluators map[st
 	maxTimeout := 600
 	if pelican {
 		maxTimeout = 1200
+		switch cfg.AccountScope {
+		case "", "both", "oauth", "apikey":
+		default:
+			return intelligentTestBad("请选择有效的自动测试账号类型")
+		}
+		animals, err := normalizeIntelligentAnimals(cfg.Animals)
+		if err != nil {
+			return err
+		}
+		cfg.Animals = animals
+	} else {
+		cfg.Animals, cfg.AccountScope = "", ""
 	}
 	if cfg.TimeoutSeconds < 30 || cfg.TimeoutSeconds > maxTimeout {
 		return intelligentTestBad(fmt.Sprintf("timeout_seconds must be 30–%d", maxTimeout))
@@ -233,25 +247,30 @@ func (s *IntelligentTestService) withAdminPelicanAnimal(req IntelligentTestEnque
 	if !selected || strings.TrimSpace(req.Prompts["pelican"]) != "" {
 		return req
 	}
-	req.PromptFor = func(_ int64, kind string) string {
-		if kind != "pelican" {
-			return ""
-		}
-		s.mu.Lock()
-		animal := pickIntelligentTestAnimal(s.lastAnimal)
-		s.lastAnimal = animal
-		s.mu.Unlock()
-		return intelligentAnimalHTMLPrompt(animal)
-	}
+	req.PromptFor = s.pelicanPromptFor
 	return req
 }
 
-func IntelligentTestPromptOverride(req IntelligentTestEnqueue, accountID int64, kind string) string {
+// Both manual and scheduled runs use the animals from the same settings
+// snapshot as the model, including when a batch is queued during an edit.
+func (s *IntelligentTestService) pelicanPromptFor(kind, animals string) string {
+	if kind != "pelican" {
+		return ""
+	}
+	pool := intelligentAnimalNames(animals)
+	s.mu.Lock()
+	animal := pickIntelligentTestAnimal(s.lastAnimal, pool...)
+	s.lastAnimal = animal
+	s.mu.Unlock()
+	return intelligentAnimalHTMLPrompt(animal)
+}
+
+func IntelligentTestPromptOverride(req IntelligentTestEnqueue, kind, animals string) string {
 	if override := strings.TrimSpace(req.Prompts[kind]); override != "" {
 		return override
 	}
 	if req.PromptFor != nil {
-		return strings.TrimSpace(req.PromptFor(accountID, kind))
+		return strings.TrimSpace(req.PromptFor(kind, animals))
 	}
 	return ""
 }
@@ -421,54 +440,54 @@ func pelicanSlotInFlight(attempts []PelicanSlotAttempt) bool {
 	return false
 }
 
-func pickPelicanAccountID(cands []PelicanCandidate, used map[int64]struct{}) int64 {
-	if len(cands) == 0 {
-		return 0
-	}
-	var unusedHTTP, unusedWS, unusedTicketed, unused, healthyHTTP, liveWS, ticketed, all []int64
-	for _, cand := range cands {
-		all = append(all, cand.ID)
-		if cand.HasHealthyHTTP {
-			healthyHTTP = append(healthyHTTP, cand.ID)
-		}
-		if cand.HasWS {
-			liveWS = append(liveWS, cand.ID)
-		}
-		if cand.HasTicket {
-			ticketed = append(ticketed, cand.ID)
-		}
-		if _, ok := used[cand.ID]; ok {
-			continue
-		}
-		unused = append(unused, cand.ID)
-		if cand.HasHealthyHTTP {
-			unusedHTTP = append(unusedHTTP, cand.ID)
-		}
-		if cand.HasWS {
-			unusedWS = append(unusedWS, cand.ID)
-		}
-		if cand.HasTicket {
-			unusedTicketed = append(unusedTicketed, cand.ID)
-		}
-	}
-	switch {
-	case len(unusedHTTP) > 0:
-		return unusedHTTP[randIntN(len(unusedHTTP))]
-	case len(unusedWS) > 0:
-		return unusedWS[randIntN(len(unusedWS))]
-	case len(unusedTicketed) > 0:
-		return unusedTicketed[randIntN(len(unusedTicketed))]
-	case len(unused) > 0:
-		return unused[randIntN(len(unused))]
-	case len(healthyHTTP) > 0:
-		return healthyHTTP[randIntN(len(healthyHTTP))]
-	case len(liveWS) > 0:
-		return liveWS[randIntN(len(liveWS))]
-	case len(ticketed) > 0:
-		return ticketed[randIntN(len(ticketed))]
+func (cfg IntelligentTestConfig) allowsPelicanAccount(apiKey bool) bool {
+	switch cfg.AccountScope {
+	case "apikey":
+		return apiKey
+	case "oauth":
+		return !apiKey
 	default:
-		return all[randIntN(len(all))]
+		return cfg.AccountScope == "" || cfg.AccountScope == "both"
 	}
+}
+
+func pickPelicanAccountID(cands []PelicanCandidate, used map[int64]struct{}) int64 {
+	// Exhaust unused accounts first. Within a pool, keep the established
+	// Codex preference order and give API keys an equal chance alongside
+	// the highest available tier, without requiring any Codex signals.
+	for _, retry := range []bool{false, true} {
+		var pool []int64
+		var tiers [4][]int64
+		for _, cand := range cands {
+			if _, tried := used[cand.ID]; tried != retry {
+				continue
+			}
+			if cand.IsAPIKey {
+				pool = append(pool, cand.ID)
+				continue
+			}
+			tier := 3
+			switch {
+			case cand.HasHealthyHTTP:
+				tier = 0
+			case cand.HasWS:
+				tier = 1
+			case cand.HasTicket:
+				tier = 2
+			}
+			tiers[tier] = append(tiers[tier], cand.ID)
+		}
+		for _, tier := range tiers {
+			if len(tier) != 0 {
+				pool = append(pool, tier...)
+				break
+			}
+		}
+		if len(pool) > 0 {
+			return pool[randIntN(len(pool))]
+		}
+	}
+	return 0
 }
 
 type pelicanCookieWSCounter interface {
@@ -498,6 +517,9 @@ func (s *IntelligentTestService) markPelicanLiveWS(cands []PelicanCandidate) {
 		return
 	}
 	for i := range cands {
+		if cands[i].IsAPIKey {
+			continue
+		}
 		if pelicanHasLiveCookieWS(counter.OpenAICookieWSVerifiedCounts(cands[i].ID)) {
 			cands[i].HasWS = true
 		}
@@ -517,6 +539,9 @@ func (s *IntelligentTestService) markPelicanHealthyHTTP(cands []PelicanCandidate
 		return
 	}
 	for i := range cands {
+		if cands[i].IsAPIKey {
+			continue
+		}
 		switch reader.OpenAITiboHTTPVerdict(cands[i].ID) {
 		case string(openAITiboHealthy):
 			cands[i].HasHealthyHTTP = true
@@ -629,11 +654,18 @@ func (s *IntelligentTestService) runScheduledPelicanAt(ctx context.Context, now 
 		}
 		return
 	}
-	cands, err := s.repo.ListPelicanCandidates(ctx, pelican.Config.GroupID)
+	cands, err := s.repo.ListPelicanCandidates(ctx, pelican.Config.GroupID, pelican.Config.Model)
 	if err != nil {
 		slog.Error("scheduled pelican account list failed", "error", err)
 		return
 	}
+	eligible := cands[:0]
+	for _, cand := range cands {
+		if pelican.Config.allowsPelicanAccount(cand.IsAPIKey) {
+			eligible = append(eligible, cand)
+		}
+	}
+	cands = eligible
 	if len(cands) == 0 {
 		slog.Info("scheduled pelican skipped: no eligible account in selected group", "group_id", pelican.Config.GroupID)
 		return
@@ -655,10 +687,6 @@ func (s *IntelligentTestService) runScheduledPelicanAt(ctx context.Context, now 
 			used[attempt.AccountID] = struct{}{}
 		}
 	}
-	s.mu.Lock()
-	animal := pickIntelligentTestAnimal(s.lastAnimal)
-	s.lastAnimal = animal
-	s.mu.Unlock()
 	picked := pickPelicanAccountID(cands, used)
 	if picked < 1 {
 		return
@@ -669,18 +697,18 @@ func (s *IntelligentTestService) runScheduledPelicanAt(ctx context.Context, now 
 	req := IntelligentTestEnqueue{
 		AccountIDs:       []int64{picked},
 		TestTypes:        []string{"pelican"},
-		Prompts:          map[string]string{"pelican": intelligentAnimalHTMLPrompt(animal)},
+		PromptFor:        s.pelicanPromptFor,
 		IdempotencyKey:   pelicanAttemptKey(now, len(attempts)),
 		Source:           IntelligentTestSourcePelicanSchedule,
 		ScheduledGroupID: pelican.Config.GroupID,
 	}
 	out, err := s.repo.Enqueue(ctx, actor, req)
 	if err != nil {
-		slog.Error("scheduled pelican enqueue failed", "error", err, "account_id", picked, "animal", animal, "attempt", len(attempts)+1)
+		slog.Error("scheduled pelican enqueue failed", "error", err, "account_id", picked, "attempt", len(attempts)+1)
 		return
 	}
 	if len(attempts) > 0 {
-		slog.Info("scheduled pelican retry", "slot", slotKey, "attempt", len(attempts)+1, "account_id", picked, "animal", animal)
+		slog.Info("scheduled pelican retry", "slot", slotKey, "attempt", len(attempts)+1, "account_id", picked)
 	}
 	s.startEnqueued(ctx, out)
 }

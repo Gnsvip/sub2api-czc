@@ -165,6 +165,95 @@ func TestAdminFullAccessPostgresStaleEditCannotRestorePrivileges(t *testing.T) {
 	require.False(t, current.Policy.FullAccess)
 }
 
+func TestScopedAdminPelicanAPIKeySchedulePostgres(t *testing.T) {
+	db := scopedAdminKeyTestDB(t)
+	ctx := context.Background()
+	_, err := db.Exec(`ALTER TABLE users ADD COLUMN email text DEFAULT '', ADD COLUMN role text DEFAULT 'admin',
+ ADD COLUMN status text DEFAULT 'active', ADD COLUMN deleted_at timestamptz;
+CREATE TABLE groups(id bigint PRIMARY KEY, name text, status text DEFAULT 'active', deleted_at timestamptz);
+CREATE TABLE account_groups(account_id bigint, group_id bigint);
+CREATE TABLE accounts(id bigint PRIMARY KEY, type text DEFAULT 'apikey', platform text DEFAULT 'openai',
+ status text DEFAULT 'active', deleted_at timestamptz, parent_account_id bigint, schedulable boolean DEFAULT true,
+ temp_unschedulable_until timestamptz, overload_until timestamptz, rate_limit_reset_at timestamptz,
+ expires_at timestamptz, auto_pause_on_expired boolean DEFAULT true, extra jsonb DEFAULT '{}', credentials jsonb DEFAULT '{}');
+INSERT INTO groups(id,name) VALUES (42,'Only keys'),(43,'OAuth');
+INSERT INTO accounts(id) SELECT generate_series(1,12);
+INSERT INTO account_groups SELECT id,CASE WHEN id<=9 THEN 42 ELSE 43 END FROM accounts;
+UPDATE accounts SET credentials='{"model_mapping":{"draw":"upstream-text"}}',extra='{"codex_5h_used_percent":100,"codex_5h_reset_at":"2099-01-01T00:00:00Z","codex_turn_ticket:gpt-6-astra":{"length":"ignored"}}' WHERE id=1;
+UPDATE accounts SET schedulable=false WHERE id=2;
+UPDATE accounts SET status='disabled' WHERE id=3;
+UPDATE accounts SET rate_limit_reset_at=now()+interval '1 hour' WHERE id=4;
+UPDATE accounts SET overload_until=now()+interval '1 hour' WHERE id=5;
+UPDATE accounts SET temp_unschedulable_until=now()+interval '1 hour' WHERE id=6;
+UPDATE accounts SET expires_at=now()-interval '1 hour' WHERE id=7;
+UPDATE accounts SET parent_account_id=1 WHERE id=8;
+UPDATE accounts SET credentials='{"model_mapping":{"other":"text"}}' WHERE id=9;
+UPDATE accounts SET type='oauth' WHERE id IN (10,12);
+UPDATE accounts SET type='setup-token' WHERE id=11;
+UPDATE accounts SET extra='{"codex_7d_used_percent":100,"codex_7d_reset_at":"2099-01-01T00:00:00Z"}' WHERE id=12`)
+	require.NoError(t, err)
+	for _, name := range []string{"180_audit_logs", "255_intelligent_tests", "256_intelligent_assessment_v2"} {
+		migration, err := os.ReadFile(filepath.Join("..", "..", "migrations", name+".sql"))
+		require.NoError(t, err)
+		_, err = db.Exec(string(migration))
+		require.NoError(t, err)
+	}
+	repo := &intelligentTestRepository{db: db}
+	svc := service.NewIntelligentTestService(repo, nil)
+	cfg := service.IntelligentTestConfig{Evaluator: "svg_structure", Prompt: "draw", TimeoutSeconds: 600,
+		GroupID: 42, ScheduleEnabled: true, AccountScope: "apikey", Model: "draw", Animals: "鹈鹕，鹈鹕"}
+	require.NoError(t, svc.UpdateSetting(ctx, 9, &service.IntelligentTestSetting{
+		TestType: "pelican", Enabled: true, UserVisible: true, Config: cfg,
+	}))
+	settings, err := svc.Settings(ctx, 9)
+	require.NoError(t, err)
+	for _, s := range settings {
+		if s.TestType == "pelican" {
+			require.Equal(t, "鹈鹕", s.Config.Animals)
+			require.Contains(t, s.DefaultAnimals, "鹈鹕")
+			require.Contains(t, s.DefaultAnimals, "松鼠")
+			require.Equal(t, "apikey", s.Config.AccountScope)
+		}
+	}
+	keys, err := repo.ListPelicanCandidates(ctx, 42, cfg.Model)
+	require.NoError(t, err)
+	require.Equal(t, []service.PelicanCandidate{{ID: 1, IsAPIKey: true}}, keys)
+	oauth, err := repo.ListPelicanCandidates(ctx, 43, cfg.Model)
+	require.NoError(t, err)
+	require.Equal(t, []service.PelicanCandidate{{ID: 10}, {ID: 11}}, oauth)
+	req := service.IntelligentTestEnqueue{
+		AccountIDs: []int64{keys[0].ID}, TestTypes: []string{"pelican"}, ScheduledGroupID: 42,
+		Source: service.IntelligentTestSourcePelicanSchedule, IdempotencyKey: "pelican-slot-fixture",
+		PromptFor: func(_, animals string) string { return animals + "骑自行车" },
+	}
+	out, err := repo.Enqueue(ctx, 9, req)
+	require.NoError(t, err)
+	require.Len(t, out.Records, 1)
+	record, err := repo.ClaimID(ctx, out.Records[0].ID)
+	require.NoError(t, err)
+	require.NotNil(t, record)
+	require.Equal(t, "鹈鹕骑自行车", record.Input)
+	require.Equal(t, cfg.Model, record.Model)
+	record.Status, record.Result, record.Model = "completed", "<svg><circle/></svg>", "upstream-text"
+	require.NoError(t, repo.Finish(ctx, record))
+	page, err := svc.UserPelicanTests(ctx, 9, service.IntelligentTestFilter{PelicanSummary: true})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	require.True(t, page.Items[0].HasHTML)
+	require.Empty(t, page.Items[0].HTML)
+	detail, err := svc.UserPelicanTest(ctx, 9, record.ID)
+	require.NoError(t, err)
+	require.Contains(t, detail.HTML, "<svg>")
+	require.Equal(t, record.Model, detail.Model)
+	_, err = db.Exec("UPDATE account_tests SET finished_at=now()-interval '25 hours' WHERE id=$1", record.ID)
+	require.NoError(t, err)
+	_, err = svc.UserPelicanTest(ctx, 9, record.ID)
+	require.ErrorIs(t, err, service.ErrIntelligentTestNotFound)
+	deleted, err := repo.DeleteStalePelicanTests(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, deleted)
+}
+
 func TestScopedAdminPelicanVisualRetryPostgres(t *testing.T) {
 	db := scopedAdminKeyTestDB(t)
 	ctx := context.Background()

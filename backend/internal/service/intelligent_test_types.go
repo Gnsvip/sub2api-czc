@@ -9,6 +9,8 @@ type IntelligentTestConfig struct {
 	VisualJudgeEnabled bool                         `json:"visual_judge_enabled,omitempty"`
 	VisualPassScore    int                          `json:"visual_pass_score,omitempty"`
 	ScheduleEnabled    bool                         `json:"schedule_enabled,omitempty"`
+	Animals            string                       `json:"animals,omitempty"`
+	AccountScope       string                       `json:"account_scope,omitempty"`
 	GroupID            int64                        `json:"group_id,omitempty"`
 	AnswerType         string                       `json:"answer_type,omitempty"`
 	AnswerUnit         string                       `json:"answer_unit,omitempty"`
@@ -25,6 +27,7 @@ type IntelligentTestConfig struct {
 	Source string `json:"source,omitempty"`
 }
 type IntelligentTestSetting struct {
+	DefaultAnimals   []string              `json:"default_animals,omitempty"`
 	VisualJudgeReady bool                  `json:"visual_judge_ready,omitempty"`
 	TestType         string                `json:"test_type"`
 	Name             string                `json:"name"`
@@ -118,10 +121,10 @@ type IntelligentTestEnqueue struct {
 	Prompts map[string]string `json:"prompts,omitempty"`
 	// PromptFor supplies a per-record prompt when Prompts[kind] is empty.
 	// Admin pelican batch tests use this so each account gets its own animal.
-	PromptFor        func(accountID int64, kind string) string `json:"-"`
-	IdempotencyKey   string                                    `json:"idempotency_key"`
-	Source           string                                    `json:"source,omitempty"`
-	ScheduledGroupID int64                                     `json:"-"`
+	PromptFor        func(kind, animals string) string `json:"-"`
+	IdempotencyKey   string                            `json:"idempotency_key"`
+	Source           string                            `json:"source,omitempty"`
+	ScheduledGroupID int64                             `json:"-"`
 }
 type IntelligentTestEnqueued struct {
 	CreatedCount int                      `json:"created_count"`
@@ -200,7 +203,7 @@ type IntelligentTestRepository interface {
 	PublicRecords(context.Context, int64, IntelligentTestFilter) (*PublicAccountTests, error)
 	PublicGet(context.Context, int64, int64) (*PublicAccountTest, error)
 	FirstAdminUserID(context.Context) (int64, error)
-	ListPelicanCandidates(context.Context, int64) ([]PelicanCandidate, error)
+	ListPelicanCandidates(context.Context, int64, string) ([]PelicanCandidate, error)
 	ListPelicanSlotAttempts(context.Context, string) ([]PelicanSlotAttempt, error)
 	UserPelicanTests(context.Context, IntelligentTestFilter) (*UserPelicanTests, error)
 	DeleteStalePelicanTests(context.Context) (int64, error)
@@ -213,13 +216,15 @@ type PelicanSlotAttempt struct {
 	HasSVG    bool
 }
 
-// PelicanCandidate is a schedulable OAuth or setup-token account in the selected group
-// eligible for the timer. HasHealthyHTTP means Tibo currently treats this
+// PelicanCandidate is a schedulable OpenAI account in the selected group.
+// API keys do not participate in Codex health or ticket checks.
+// HasHealthyHTTP means Tibo currently treats this
 // account's HTTP path as not degraded. HasTicket means it has an unexpired
 // 292 gpt-6-astra ticket and its harvest cookies. HasWS means this process
 // currently holds a verified Cookie websocket for it.
 type PelicanCandidate struct {
 	ID             int64
+	IsAPIKey       bool
 	HasHealthyHTTP bool
 	HasTicket      bool
 	HasWS          bool

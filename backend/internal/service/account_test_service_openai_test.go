@@ -437,6 +437,64 @@ func TestAccountTestService_RetiredSparkShadowCannotSendParentCredentials(t *tes
 	require.NotContains(t, recorder.Body.String(), "parent-token")
 }
 
+func TestScheduledPelicanAPIKeyUsesManualOpenAITransport(t *testing.T) {
+	const svg = "<svg><circle/></svg>"
+	for _, tc := range []struct {
+		name       string
+		responses  bool
+		configured string
+		want       string
+	}{
+		{"saved responses model", true, " chosen ", "upstream-text"},
+		{"saved chat model", false, "chosen", "upstream-text"},
+		{"empty uses mapped text", false, "", "first-text"},
+		{"never substitute unsupported choice", true, "missing", ""},
+		{"never send image alias", false, "a-image", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := &Account{ID: 12, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Concurrency: 1,
+				Credentials: map[string]any{"api_key": "relay-test-value", "base_url": "https://relay.example.com/v1",
+					"model_mapping": map[string]any{"chosen": "upstream-text", "b-text": "first-text", "a-image": "gpt-image-2"}},
+				Extra: map[string]any{openai_compat.ExtraKeyResponsesSupported: tc.responses},
+			}
+			repo := &mockAccountRepoForTest{accountsByID: map[int64]*Account{12: account}}
+			path := "/v1/chat/completions"
+			stream := `data: {"choices":[{"delta":{"content":"<svg><circle/></svg>"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"
+			if tc.responses {
+				path = "/v1/responses"
+				stream = `data: {"type":"response.output_text.delta","delta":"<svg><circle/></svg>"}` + "\n\n" +
+					`data: {"type":"response.completed","response":{"status":"completed"}}` + "\n\n"
+			}
+			upstream := &queuedHTTPUpstream{responses: []*http.Response{newJSONResponse(http.StatusOK, stream)}}
+			runner := NewAccountTestService(repo, nil, nil, upstream, &config.Config{}, nil)
+			svc := NewIntelligentTestService(nil, runner)
+			record := &IntelligentTestRecord{TestType: "pelican", AccountID: 12, Status: "running", Input: intelligentAnimalHTMLPrompt("鹈鹕"),
+				ConfigSnapshot: &IntelligentTestConfig{Source: IntelligentTestSourcePelicanSchedule, Model: tc.configured,
+					AccountScope: "apikey", Evaluator: "svg_structure", GroupID: 42}}
+			svc.run(context.Background(), record)
+			if tc.want == "" {
+				require.Empty(t, upstream.requests)
+				require.Equal(t, "request_error", record.Status)
+				return
+			}
+			require.Equal(t, "completed", record.Status, record.ErrorMessage)
+			require.Equal(t, svg, record.Result)
+			require.Equal(t, tc.want, record.Model)
+			require.Len(t, upstream.requests, 1)
+			req := upstream.requests[0]
+			require.Equal(t, "https://relay.example.com"+path, req.URL.String())
+			require.Equal(t, "Bearer relay-test-value", req.Header.Get("Authorization"))
+			require.Empty(t, req.Header.Get("Cookie"))
+			require.Empty(t, req.Header.Get("ChatGPT-Account-ID"))
+			body, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, gjson.GetBytes(body, "model").String())
+			require.Contains(t, string(body), "鹈鹕骑自行车")
+			require.NotContains(t, record.RawResponse, "relay-test-value")
+		})
+	}
+}
+
 func TestAccountTestService_OpenAITextProbeRequiresVisibleOutput(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const completed = `data: {"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"pong"}]}]}}`

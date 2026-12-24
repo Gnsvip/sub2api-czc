@@ -19,16 +19,93 @@ func NewUsagePolicyRepository(db *sql.DB) service.UsagePolicyRepository {
 	return &usagePolicyRepository{db: db}
 }
 
-func (r *usagePolicyRepository) InsertViolation(ctx context.Context, v *service.UsagePolicyViolation) (int64, bool, int, error) {
-	if r == nil || r.db == nil || v == nil {
-		return 0, false, 0, errors.New("usage policy repository is unavailable")
+// Temporary Usage Policy cooldowns share the configured window with local
+// moderation, without converting an upstream refusal into a permanent ban.
+// Only decisions that were eligible at the time can count after a settings change.
+const usagePolicyCountSQL = `
+SELECT count(*) FROM usage_policy_violations v
+JOIN users u ON u.id = v.user_id
+WHERE v.user_id = $1 AND (v.auto_banned OR v.skip_reason = 'below_threshold')
+  AND v.created_at >= NOW() - $2 * INTERVAL '1 hour'
+  AND v.created_at > COALESCE(u.content_moderation_reset_at, '-infinity'::timestamptz)`
+
+func (r *contentModerationRepository) CurrentUsagePolicyCount(ctx context.Context, userID int64, hours int) (int, error) {
+	var count int
+	err := r.db.QueryRowContext(ctx, usagePolicyCountSQL, userID, hours).Scan(&count)
+	return count, err
+}
+
+// RecordViolation serializes a user's requests. The user state and the
+// disposition either commit together or both roll back.
+func (r *usagePolicyRepository) RecordViolation(ctx context.Context, v *service.UsagePolicyViolation) (out service.UsagePolicyDecision, inserted bool, err error) {
+	if r == nil || r.db == nil || v == nil || v.UserID <= 0 {
+		return out, false, errors.New("invalid usage policy violation")
 	}
-	createdAt := v.CreatedAt
-	if createdAt.IsZero() {
-		createdAt = time.Now()
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return out, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var status string
+	var reset, until sql.NullTime
+	err = tx.QueryRowContext(ctx, `SELECT status, content_moderation_reset_at, usage_policy_unban_at
+FROM users WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, v.UserID).Scan(&status, &reset, &until)
+	if err != nil {
+		return out, false, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT key,value FROM settings WHERE key IN ($1,$2,$3,$4) ORDER BY key FOR SHARE`,
+		service.SettingKeyRiskControlEnabled, service.SettingKeyContentModerationConfig, service.SettingKeyCyberPolicyUserAllowlist, service.SettingKeyUsagePolicyConfig)
+	if err != nil {
+		return out, false, err
+	}
+	values := make(map[string]string, 4)
+	defer rows.Close()
+	for rows.Next() {
+		var key, value string
+		if err = rows.Scan(&key, &value); err != nil {
+			return out, false, err
+		}
+		values[key] = value
+	}
+	if err = rows.Err(); err != nil {
+		return out, false, err
+	}
+	cfg, hours, skip := service.UsagePolicyRules(values, v.UserID)
+	if !cfg.Enabled {
+		return out, false, nil
+	}
+	now := time.Now()
+	if v.CreatedAt.IsZero() {
+		v.CreatedAt = now
+	}
+	out.Threshold = cfg.BanThreshold
+	switch {
+	case skip != "":
+	case reset.Valid && !v.CreatedAt.After(reset.Time):
+		skip = "before_unban"
+	case v.CreatedAt.Before(now.Add(-time.Duration(hours) * time.Hour)):
+		skip = "expired"
+	case status != "active" && (status != "disabled" || !until.Valid):
+		skip = "already_disabled"
+	default:
+		err = tx.QueryRowContext(ctx, usagePolicyCountSQL, v.UserID, hours).Scan(&out.Count)
+		if err != nil {
+			return out, false, err
+		}
+		out.Count++
+		if out.Count < cfg.BanThreshold {
+			skip = "below_threshold"
+		}
+	}
+	out.Status = skip
+	if skip == "" {
+		out.Status = "disabled"
+		if status == "disabled" {
+			out.Status = "extended"
+		}
 	}
 	var id int64
-	err := r.db.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 INSERT INTO usage_policy_violations (
     user_id, request_id, client_request_id, api_key_id, account_id, group_id,
     platform, model, inbound_endpoint, status_code, upstream_status_code,
@@ -36,64 +113,27 @@ INSERT INTO usage_policy_violations (
 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
 ON CONFLICT (request_id) WHERE request_id <> '' DO NOTHING
 RETURNING id`,
-		v.UserID,
-		strings.TrimSpace(v.RequestID),
-		strings.TrimSpace(v.ClientRequestID),
-		v.APIKeyID,
-		v.AccountID,
-		v.GroupID,
-		v.Platform,
-		v.Model,
-		v.InboundEndpoint,
-		v.StatusCode,
-		v.UpstreamStatusCode,
-		v.ErrorMessage,
-		v.AutoBanned,
-		v.SkipReason,
-		createdAt,
-	).Scan(&id)
+		v.UserID, strings.TrimSpace(v.RequestID), strings.TrimSpace(v.ClientRequestID),
+		v.APIKeyID, v.AccountID, v.GroupID, v.Platform, v.Model, v.InboundEndpoint,
+		v.StatusCode, v.UpstreamStatusCode, v.ErrorMessage, out.Banned(), skip, v.CreatedAt).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		count, countErr := r.countForBan(ctx, v)
-		return 0, false, count, countErr
+		return service.UsagePolicyDecision{}, false, nil
 	}
 	if err != nil {
-		return 0, false, 0, fmt.Errorf("insert usage policy violation: %w", err)
+		return out, false, fmt.Errorf("insert usage policy violation: %w", err)
 	}
-	count, err := r.countForBan(ctx, v)
-	if err != nil {
-		return id, true, 0, err
+	if out.Banned() {
+		_, err = tx.ExecContext(ctx, `UPDATE users SET status='disabled',
+            usage_policy_unban_at=GREATEST(usage_policy_unban_at,$2),updated_at=NOW()
+            WHERE id=$1`, v.UserID, now.Add(service.UsagePolicyUserBanDuration))
+		if err != nil {
+			return out, false, err
+		}
 	}
-	return id, true, count, nil
-}
-
-func (r *usagePolicyRepository) countForBan(ctx context.Context, v *service.UsagePolicyViolation) (int, error) {
-	var count int
-	var err error
-	if v != nil && v.APIKeyID != nil && *v.APIKeyID > 0 {
-		err = r.db.QueryRowContext(ctx, `
-SELECT COUNT(*) FROM usage_policy_violations WHERE api_key_id = $1`, *v.APIKeyID).Scan(&count)
-	} else {
-		err = r.db.QueryRowContext(ctx, `
-SELECT COUNT(*) FROM usage_policy_violations WHERE user_id = $1`, v.UserID).Scan(&count)
+	if err = tx.Commit(); err != nil {
+		return out, false, err
 	}
-	if err != nil {
-		return 0, fmt.Errorf("count usage policy violations: %w", err)
-	}
-	return count, nil
-}
-
-func (r *usagePolicyRepository) UpdateViolationDisposition(ctx context.Context, id int64, autoBanned bool, skipReason string) error {
-	if r == nil || r.db == nil {
-		return errors.New("usage policy repository is unavailable")
-	}
-	_, err := r.db.ExecContext(ctx, `
-UPDATE usage_policy_violations
-SET auto_banned = $2, skip_reason = $3
-WHERE id = $1`, id, autoBanned, skipReason)
-	if err != nil {
-		return fmt.Errorf("update usage policy disposition: %w", err)
-	}
-	return nil
+	return out, true, nil
 }
 
 func (r *usagePolicyRepository) ListKeyStats(ctx context.Context) ([]service.UsagePolicyKeyStat, error) {
@@ -147,45 +187,6 @@ ORDER BY COUNT(*) DESC, MAX(v.created_at) DESC`)
 		out = append(out, row)
 	}
 	return out, rows.Err()
-}
-
-func (r *usagePolicyRepository) DisableUserForUsagePolicy(ctx context.Context, userID int64, until time.Time) (bool, error) {
-	if r == nil || r.db == nil {
-		return false, errors.New("usage policy repository is unavailable")
-	}
-	if userID <= 0 {
-		return false, nil
-	}
-	if until.IsZero() {
-		until = time.Now().UTC().Add(5 * time.Minute)
-	}
-	var id int64
-	err := r.db.QueryRowContext(ctx, `
-UPDATE users
-SET status = 'disabled', usage_policy_unban_at = $2, updated_at = NOW()
-WHERE id = $1 AND deleted_at IS NULL AND status = 'active'
-RETURNING id`, userID, until).Scan(&id)
-	if err == nil {
-		return true, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return false, fmt.Errorf("disable usage policy user: %w", err)
-	}
-	err = r.db.QueryRowContext(ctx, `
-UPDATE users
-SET usage_policy_unban_at = GREATEST(usage_policy_unban_at, $2), updated_at = NOW()
-WHERE id = $1
-  AND deleted_at IS NULL
-  AND status = 'disabled'
-  AND usage_policy_unban_at IS NOT NULL
-RETURNING id`, userID, until).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("extend usage policy user ban: %w", err)
-	}
-	return true, nil
 }
 
 func (r *usagePolicyRepository) UnbanDueUsers(ctx context.Context, limit int) ([]int64, error) {

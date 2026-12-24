@@ -12,8 +12,12 @@ import (
 
 func TestUsagePolicyUserBanDurationIsFiveMinutes(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, 5*time.Minute, usagePolicyUserBanDuration)
-	require.Contains(t, UsagePolicyClientNotice, "冷却 5 分钟")
+	require.Equal(t, 5*time.Minute, UsagePolicyUserBanDuration)
+	require.NotContains(t, UsagePolicyClientNotice, "禁用")
+	msg, ok := UsagePolicyClientError(nil, usagePolicyFlagPhrase+" 已违反 OpenAI 使用政策，请立即停止本次会话。账户已禁用，冷却 5 分钟后自动解禁。")
+	require.True(t, ok)
+	require.NotContains(t, msg, "冷却")
+	require.Contains(t, msg, usagePolicyFlagPhrase)
 }
 
 func TestUsagePolicyClientErrorExtractsSSEMessage(t *testing.T) {
@@ -46,44 +50,21 @@ func TestIsUsagePolicyViolation(t *testing.T) {
 }
 
 type usagePolicyRepoStub struct {
-	insertedID  int64
 	inserted    bool
-	count       int
 	insertErr   error
-	disabled    bool
-	disableErr  error
-	lastUserID  int64
-	lastUntil   time.Time
+	decision    UsagePolicyDecision
 	unbannedIDs []int64
 	keys        []UsagePolicyKeyStat
 	last        *UsagePolicyViolation
-	disposition struct {
-		id         int64
-		autoBanned bool
-		skipReason string
-	}
 }
 
-func (r *usagePolicyRepoStub) InsertViolation(_ context.Context, v *UsagePolicyViolation) (int64, bool, int, error) {
+func (r *usagePolicyRepoStub) RecordViolation(_ context.Context, v *UsagePolicyViolation) (UsagePolicyDecision, bool, error) {
 	r.last = v
-	return r.insertedID, r.inserted, r.count, r.insertErr
-}
-
-func (r *usagePolicyRepoStub) UpdateViolationDisposition(_ context.Context, id int64, autoBanned bool, skipReason string) error {
-	r.disposition.id = id
-	r.disposition.autoBanned = autoBanned
-	r.disposition.skipReason = skipReason
-	return nil
+	return r.decision, r.inserted, r.insertErr
 }
 
 func (r *usagePolicyRepoStub) ListKeyStats(context.Context) ([]UsagePolicyKeyStat, error) {
 	return r.keys, nil
-}
-
-func (r *usagePolicyRepoStub) DisableUserForUsagePolicy(_ context.Context, userID int64, until time.Time) (bool, error) {
-	r.lastUserID = userID
-	r.lastUntil = until
-	return r.disabled, r.disableErr
 }
 
 func (r *usagePolicyRepoStub) UnbanDueUsers(context.Context, int) ([]int64, error) {
@@ -115,11 +96,11 @@ func (s *usagePolicySettingsStub) Set(_ context.Context, key, value string) erro
 	return nil
 }
 func (s *usagePolicySettingsStub) GetMultiple(context.Context, []string) (map[string]string, error) {
-	return map[string]string{}, nil
+	return s.values, nil
 }
 func (s *usagePolicySettingsStub) SetMultiple(context.Context, map[string]string) error { return nil }
 func (s *usagePolicySettingsStub) GetAll(context.Context) (map[string]string, error) {
-	return map[string]string{}, nil
+	return s.values, nil
 }
 func (s *usagePolicySettingsStub) Delete(context.Context, string) error { return nil }
 
@@ -138,15 +119,16 @@ func (s *usagePolicyAuthCacheStub) InvalidateAuthCacheByGroupID(context.Context,
 
 func usagePolicyEnabledSettings() *usagePolicySettingsStub {
 	return &usagePolicySettingsStub{values: map[string]string{
-		SettingKeyRiskControlEnabled: "true",
-		SettingKeyUsagePolicyConfig:  `{"enabled":true,"auto_ban_enabled":true,"ban_threshold":1}`,
+		SettingKeyRiskControlEnabled:      "true",
+		SettingKeyContentModerationConfig: `{"auto_ban_enabled":true,"ban_threshold":3,"violation_window_hours":12}`,
+		SettingKeyUsagePolicyConfig:       `{"enabled":true,"auto_ban_enabled":true,"ban_threshold":1}`,
 	}}
 }
 
 func TestUsagePolicyObserveDisablesUser(t *testing.T) {
 	userID := int64(42)
 	keyID := int64(88)
-	repo := &usagePolicyRepoStub{insertedID: 9, inserted: true, count: 1, disabled: true}
+	repo := &usagePolicyRepoStub{inserted: true, decision: UsagePolicyDecision{Status: "disabled", Count: 3}}
 	cache := &usagePolicyAuthCacheStub{}
 	archiver := &usagePolicyArchiverStub{}
 	svc := NewUsagePolicyService(repo, usagePolicyEnabledSettings(), cache)
@@ -164,19 +146,71 @@ func TestUsagePolicyObserveDisablesUser(t *testing.T) {
 		},
 	}})
 
-	require.True(t, repo.disposition.autoBanned)
-	require.Equal(t, int64(42), repo.lastUserID)
-	require.WithinDuration(t, time.Now().Add(usagePolicyUserBanDuration), repo.lastUntil, 5*time.Second)
-	require.Equal(t, int64(42), cache.userID)
-	require.Equal(t, "", repo.disposition.skipReason)
+	require.Equal(t, userID, repo.last.UserID)
+	require.Equal(t, userID, cache.userID)
 	require.Len(t, archiver.calls, 1)
+	require.Equal(t, repo.decision, archiver.calls[0].usageDisposition)
 	require.Equal(t, []byte(`{"input":"hi"}`), archiver.calls[0].RawRequest.Body)
+}
+
+func TestUsagePolicyRulesAndAudit(t *testing.T) {
+	for _, tt := range []struct{ name, config, legacy, allow, want string }{
+		{"shared off", `{"auto_ban_enabled":false}`, "", "", "auto_ban_disabled"},
+		{"unconfigured", "", "", "", "auto_ban_disabled"},
+		{"invalid", "{", "", "", "settings_invalid"},
+		{"legacy off", "on", `{"auto_ban_enabled":false}`, "", "auto_ban_disabled"},
+		{"allowed", "on", "", "114, 42\n51", "allowlisted"},
+		{"invalid list", "on", "", "114, bad", "settings_invalid"},
+		{"eligible", "on", "", "142", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			vals := usagePolicyEnabledSettings().values
+			if tt.config != "on" {
+				vals[SettingKeyContentModerationConfig] = tt.config
+			}
+			vals[SettingKeyUsagePolicyConfig] = tt.legacy
+			vals[SettingKeyCyberPolicyUserAllowlist] = tt.allow
+			cfg, window, skip := UsagePolicyRules(vals, 42)
+			require.Equal(t, tt.want, skip)
+			require.Equal(t, tt.want == "", cfg.AutoBanEnabled)
+			if skip == "" {
+				require.Equal(t, 3, cfg.BanThreshold)
+				require.Equal(t, 12, window)
+				return
+			}
+			user := int64(42)
+			repo := &usagePolicyRepoStub{inserted: true, decision: UsagePolicyDecision{Status: skip}}
+			cache := &usagePolicyAuthCacheStub{}
+			svc := NewUsagePolicyService(repo, &usagePolicySettingsStub{values: vals}, cache)
+			archiver := &usagePolicyArchiverStub{}
+			svc.SetConversationArchiver(archiver)
+			svc.ObserveErrorLogs(context.Background(), []*OpsInsertErrorLogInput{{UserID: &user, ErrorMessage: usagePolicyFlagPhrase}})
+			require.Zero(t, cache.userID)
+			require.Len(t, archiver.calls, 1)
+			require.Equal(t, skip, archiver.calls[0].usageDisposition.Status)
+		})
+	}
+}
+
+func TestUsagePolicyArchivedDecision(t *testing.T) {
+	repo := &contentModerationTestRepo{}
+	svc := &ContentModerationService{repo: repo}
+	for _, status := range []string{"allowlisted", "auto_ban_disabled", "below_threshold", "disabled", "extended"} {
+		decision := UsagePolicyDecision{Status: status, Count: 2}
+		svc.RecordUsagePolicyConversation(context.Background(), CyberPolicyRecordInput{UserID: 42, usageDisposition: decision})
+		log := repo.logs[len(repo.logs)-1]
+		require.Equal(t, decision.Status, log.DispositionStatus)
+		require.Equal(t, decision.Banned(), log.AutoBanned)
+		require.Equal(t, decision.Banned(), log.DispositionTarget == "user")
+		require.Equal(t, status == "disabled", log.DispositionTransitioned)
+		require.Equal(t, 2, log.ViolationCount)
+	}
 }
 
 func TestUsagePolicyObserveDisablesAdminUser(t *testing.T) {
 	userID := int64(1)
 	keyID := int64(3)
-	repo := &usagePolicyRepoStub{insertedID: 3, inserted: true, count: 8, disabled: true}
+	repo := &usagePolicyRepoStub{inserted: true, decision: UsagePolicyDecision{Status: "disabled", Count: 3}}
 	cache := &usagePolicyAuthCacheStub{}
 	svc := NewUsagePolicyService(repo, usagePolicyEnabledSettings(), cache)
 
@@ -188,14 +222,13 @@ func TestUsagePolicyObserveDisablesAdminUser(t *testing.T) {
 		ErrorMessage: msg,
 	}})
 
-	require.True(t, repo.disposition.autoBanned)
-	require.Equal(t, int64(1), repo.lastUserID)
+	require.Equal(t, int64(1), repo.last.UserID)
 	require.Equal(t, int64(1), cache.userID)
 }
 
 func TestUsagePolicyObserveIgnoresUnrelatedErrors(t *testing.T) {
 	userID := int64(7)
-	repo := &usagePolicyRepoStub{insertedID: 1, inserted: true, count: 1, disabled: true}
+	repo := &usagePolicyRepoStub{inserted: true, decision: UsagePolicyDecision{Status: "disabled", Count: 3}}
 	svc := NewUsagePolicyService(repo, usagePolicyEnabledSettings(), &usagePolicyAuthCacheStub{})
 
 	svc.ObserveErrorLogs(context.Background(), []*OpsInsertErrorLogInput{{
@@ -207,7 +240,7 @@ func TestUsagePolicyObserveIgnoresUnrelatedErrors(t *testing.T) {
 
 func TestUsagePolicyObserveRequiresRiskControl(t *testing.T) {
 	userID := int64(7)
-	repo := &usagePolicyRepoStub{insertedID: 1, inserted: true, count: 1, disabled: true}
+	repo := &usagePolicyRepoStub{inserted: true, decision: UsagePolicyDecision{Status: "disabled", Count: 3}}
 	svc := NewUsagePolicyService(repo, &usagePolicySettingsStub{values: map[string]string{
 		SettingKeyRiskControlEnabled: "false",
 	}}, nil)
@@ -285,12 +318,13 @@ func TestUsagePolicyArchiveConversation(t *testing.T) {
 
 func TestUsagePolicyInsertFailureDoesNotBan(t *testing.T) {
 	userID := int64(9)
-	repo := &usagePolicyRepoStub{insertErr: errors.New("db down"), inserted: true, count: 1, disabled: true}
-	svc := NewUsagePolicyService(repo, usagePolicyEnabledSettings(), &usagePolicyAuthCacheStub{})
+	repo := &usagePolicyRepoStub{insertErr: errors.New("db down"), decision: UsagePolicyDecision{Status: "disabled"}}
+	cache := &usagePolicyAuthCacheStub{}
+	svc := NewUsagePolicyService(repo, usagePolicyEnabledSettings(), cache)
 	msg := "flagged as potentially violating our usage policy"
 	svc.ObserveErrorLogs(context.Background(), []*OpsInsertErrorLogInput{{
 		UserID:       &userID,
 		ErrorMessage: msg,
 	}})
-	require.Equal(t, int64(0), repo.disposition.id)
+	require.Zero(t, cache.userID)
 }

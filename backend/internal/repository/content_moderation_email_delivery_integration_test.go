@@ -5,6 +5,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -286,4 +287,87 @@ func TestContentModerationEmailDeliveryClaimIsAtomicAcrossConnections(t *testing
 SELECT email_delivery_status, email_sent FROM content_moderation_logs WHERE id = $1`, log.ID).Scan(&status, &sent))
 	require.Equal(t, "sent", status)
 	require.True(t, sent)
+}
+
+func TestContentModerationUsagePolicyCooldown(t *testing.T) {
+	ctx := context.Background()
+	db := integrationDB
+	repo := NewUsagePolicyRepository(db)
+	for _, key := range []string{service.SettingKeyRiskControlEnabled, service.SettingKeyCyberPolicyUserAllowlist, service.SettingKeyContentModerationConfig, service.SettingKeyUsagePolicyConfig} {
+		var old string
+		err := db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=$1`, key).Scan(&old)
+		require.True(t, err == nil || err == sql.ErrNoRows)
+		t.Cleanup(func() {
+			if err == nil {
+				_, _ = db.ExecContext(ctx, `UPDATE settings SET value=$2 WHERE key=$1`, key, old)
+			} else {
+				_, _ = db.ExecContext(ctx, `DELETE FROM settings WHERE key=$1`, key)
+			}
+		})
+	}
+	set := func(key, value string) {
+		_, err := db.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+		require.NoError(t, err)
+	}
+	var id int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO users(email,password_hash) VALUES($1,'test') RETURNING id`, uuid.NewString()+"@usage-policy.test").Scan(&id))
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, `DELETE FROM content_moderation_logs WHERE user_id=$1`, id)
+		_, _ = db.ExecContext(ctx, `DELETE FROM users WHERE id=$1`, id)
+	})
+	set(service.SettingKeyRiskControlEnabled, "true")
+	set(service.SettingKeyUsagePolicyConfig, `{"enabled":true,"auto_ban_enabled":true,"ban_threshold":1}`)
+	set(service.SettingKeyCyberPolicyUserAllowlist, "")
+	set(service.SettingKeyContentModerationConfig, `{"auto_ban_enabled":false}`)
+	record := func(at time.Time, want string, count int) *service.UsagePolicyViolation {
+		t.Helper()
+		v := &service.UsagePolicyViolation{UserID: id, RequestID: uuid.NewString(), CreatedAt: at, ErrorMessage: "flagged as potentially violating our usage policy"}
+		decision, inserted, err := repo.RecordViolation(ctx, v)
+		require.NoError(t, err)
+		require.True(t, inserted)
+		require.Equal(t, want, decision.Status)
+		require.Equal(t, count, decision.Count)
+		var banned bool
+		var reason string
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT auto_banned,skip_reason FROM usage_policy_violations WHERE request_id=$1`, v.RequestID).Scan(&banned, &reason))
+		require.Equal(t, decision.Banned(), banned)
+		if !banned {
+			require.Equal(t, want, reason)
+		}
+		return v
+	}
+	record(time.Now(), "auto_ban_disabled", 0)
+	set(service.SettingKeyContentModerationConfig, `{"auto_ban_enabled":true,"ban_threshold":2,"violation_window_hours":1}`)
+	set(service.SettingKeyCyberPolicyUserAllowlist, strconv.FormatInt(id, 10))
+	record(time.Now(), "allowlisted", 0)
+	set(service.SettingKeyCyberPolicyUserAllowlist, "")
+	record(time.Now().Add(-2*time.Hour), "expired", 0)
+	first := record(time.Now(), "below_threshold", 1)
+	_, inserted, err := repo.RecordViolation(ctx, first)
+	require.NoError(t, err)
+	require.False(t, inserted)
+	var active bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT status='active' AND usage_policy_unban_at IS NULL FROM users WHERE id=$1`, id).Scan(&active))
+	require.True(t, active)
+	hit := record(time.Now(), "disabled", 2)
+	var until time.Time
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT usage_policy_unban_at FROM users WHERE id=$1 AND status='disabled'`, id).Scan(&until))
+	require.WithinDuration(t, time.Now().Add(5*time.Minute), until, 10*time.Second)
+	set(service.SettingKeyCyberPolicyUserAllowlist, strconv.FormatInt(id, 10))
+	record(time.Now(), "allowlisted", 0)
+	var unchanged bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT usage_policy_unban_at=$2 FROM users WHERE id=$1`, id, until).Scan(&unchanged))
+	require.True(t, unchanged)
+	set(service.SettingKeyCyberPolicyUserAllowlist, "")
+	var logID int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO content_moderation_logs(request_id,user_id,action,flagged) VALUES($1,$2,'usage_policy',true) RETURNING id`, hit.RequestID, id).Scan(&logID))
+	logs, _, err := NewContentModerationRepository(db).ListLogs(ctx, service.ContentModerationLogFilter{LogID: &logID})
+	require.NoError(t, err)
+	require.Len(t, logs, 1)
+	require.True(t, logs[0].AutoBanned)
+	require.Equal(t, "disabled", logs[0].DispositionStatus)
+	_, err = db.ExecContext(ctx, `UPDATE users SET status='active',usage_policy_unban_at=NULL WHERE id=$1`, id)
+	require.NoError(t, err)
+	record(first.CreatedAt, "before_unban", 0)
+	record(time.Now(), "below_threshold", 1)
 }

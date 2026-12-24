@@ -116,6 +116,19 @@ func (r *contentModerationRepository) ApplyModerationPenalty(ctx context.Context
 			return out, err
 		}
 	}
+	// Recheck trusted users inside the transaction, including delayed retries.
+	var allowlist string
+	err = tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=$1 FOR SHARE`, service.SettingKeyCyberPolicyUserAllowlist).Scan(&allowlist)
+	if err != nil && err != sql.ErrNoRows {
+		return out, err
+	}
+	allowed, err := service.ParseCyberPolicyUserAllowlist(allowlist)
+	if err != nil {
+		return out, err
+	}
+	if _, trusted := allowed[*log.UserID]; trusted {
+		return out, nil
+	}
 	cfg = &current
 	if log.CreatedAt.IsZero() {
 		return out, fmt.Errorf("moderation penalty event time is required")

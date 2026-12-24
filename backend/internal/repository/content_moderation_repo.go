@@ -300,7 +300,7 @@ SELECT
     l.id, l.request_id, l.user_id, l.user_email, l.api_key_id, l.api_key_name, l.group_id, l.group_name,
     l.endpoint, l.provider, l.model, l.mode, l.action, l.flagged, l.highest_category, l.highest_score,
     l.category_scores, l.threshold_snapshot, l.input_excerpt, l.upstream_latency_ms, l.error,
-    l.violation_count, l.auto_banned, l.email_sent, l.email_delivery_status,
+    l.violation_count, COALESCE(up.auto_banned, l.auto_banned), l.email_sent, l.email_delivery_status,
     l.email_delivery_claimed_at, COALESCE(u.status, ''), l.queue_delay_ms, l.matched_keyword,
     l.protocol, l.transport, l.request_stage, l.request_target, l.input_hash,
     l.cache_hit, l.decision_source, l.source_log_id, l.replay_of_input_hash,
@@ -312,10 +312,16 @@ SELECT
     l.reviewer_disagreement, l.review_attempts,
     COALESCE(l.archive_id::text, ''), COALESCE(l.archive_version, 0), l.archive_key_id,
     l.archive_plaintext_bytes, l.archive_status, l.archive_incomplete, l.archive_content_lost,
-    l.archive_deleted_at, l.disposition_status, l.disposition_target, l.disposition_transitioned,
+    l.archive_deleted_at,
+    CASE WHEN up.auto_banned THEN 'disabled' ELSE COALESCE(NULLIF(up.skip_reason, ''),l.disposition_status) END,
+    CASE WHEN up.auto_banned THEN 'user' ELSE l.disposition_target END,
+    l.disposition_transitioned,
     l.legacy_source_job_id, l.legacy_status, l.legacy_event_count,
     l.legacy_metadata, l.created_at
 FROM content_moderation_logs l
+-- Old archives were written before local enforcement. Match only unique, nonempty requests.
+LEFT JOIN usage_policy_violations up ON l.action='usage_policy' AND l.disposition_status IN ('', 'none')
+  AND up.request_id<>'' AND up.request_id=l.request_id AND up.user_id=l.user_id
 LEFT JOIN users u ON u.id = l.user_id `+whereSQL+`
 ORDER BY l.created_at DESC, l.id DESC
 LIMIT $`+fmt.Sprint(len(queryArgs)-1)+` OFFSET $`+fmt.Sprint(len(queryArgs)),
@@ -944,7 +950,7 @@ func buildContentModerationLogWhere(filter service.ContentModerationLogFilter) (
 	case "error":
 		// Post-upstream safety/cyber/safeguard hits keep the upstream rejection in
 		// error; they are flagged hits, not moderation engine failures.
-		where = append(where, "l.error <> '' AND l.action NOT IN ('image_safety', 'openai_safety', 'cyber_policy', 'claude_safeguard')")
+		where = append(where, "l.error <> '' AND l.action NOT IN ('image_safety', 'openai_safety', 'cyber_policy', 'claude_safeguard', 'usage_policy')")
 	}
 	if filter.LogID != nil {
 		add("l.id = $%d", *filter.LogID)

@@ -9,7 +9,7 @@
       <div v-if="loading" class="flex justify-center py-16"><LoadingSpinner /></div>
       <p v-else-if="error" class="text-sm text-red-600" role="alert">{{ error }}</p>
       <p v-else-if="!items.length" class="rounded-2xl border border-dashed border-gray-200 p-10 text-center text-sm text-gray-400 dark:border-dark-700">{{ t('pelicanTest.empty') }}</p>
-      <div v-else class="mx-auto flex max-w-5xl items-start gap-3 sm:gap-4">
+      <div v-else class="mx-auto flex max-w-5xl items-start justify-center gap-3 sm:gap-4">
         <div
           v-if="items.length > 1"
           class="flex max-h-[min(36rem,70vh)] w-[7.25rem] shrink-0 flex-col gap-1.5 overflow-y-auto sm:w-40"
@@ -28,19 +28,17 @@
             <span class="mt-1 block" :class="resultTone(row)">{{ resultLabel(row) }}</span>
           </button>
         </div>
-        <article v-if="selected" class="relative min-w-0 flex-1 overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-dark-700 dark:bg-dark-800">
+        <!-- Limit width together with height on short screens so the stage stays 3:2. -->
+        <article v-if="selected" class="relative min-w-0 max-w-[calc(112.5vh+2px)] flex-1 overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-dark-700 dark:bg-dark-800">
           <span class="pointer-events-none absolute -right-9 top-6 z-10 w-36 rotate-45 py-1.5 text-center text-xs font-semibold text-white shadow-sm" :class="ribbonTone(selected)" data-testid="pelican-ribbon">{{ resultLabel(selected) }}</span>
           <!-- Reserve the requested 1200 × 800 canvas even while switching, loading or retrying. -->
           <div class="relative aspect-[3/2] max-h-[min(75vh,48rem)] w-full overflow-hidden" data-testid="pelican-stage">
-            <PelicanAnimationPreview v-if="previewHTML" fill-container :html="detailLoading ? '' : previewHTML" :title="t('nav.pelicanTest')" />
-            <div v-if="detailLoading || detailError" :class="previewHTML ? 'bottom-2 left-2' : 'inset-0'" class="absolute flex flex-col items-center justify-center gap-3" role="status">
-              <LoadingSpinner v-if="detailLoading" />
-              <template v-else>
-                <p class="text-sm text-red-600">{{ detailError }}</p>
-                <button type="button" class="btn btn-secondary" @click="selectResult(selected)">{{ t('pelicanTest.previewRetry') }}</button>
-              </template>
+            <PelicanAnimationPreview v-if="previewHTML || detailLoading" fill-container :html="previewHTML" :loading="detailLoading" :title="t('nav.pelicanTest')" />
+            <div v-else-if="detailError" class="absolute inset-0 flex flex-col items-center justify-center gap-3" role="status">
+              <p class="text-sm text-red-600">{{ detailError }}</p>
+              <button type="button" class="btn btn-secondary" @click="selectResult(selected)">{{ t('pelicanTest.previewRetry') }}</button>
             </div>
-            <p v-else-if="!previewHTML" class="absolute inset-0 flex items-center justify-center px-6 text-center text-sm text-gray-400">{{ isIncomplete(selected) ? t('pelicanTest.incompletePreview') : t('pelicanTest.htmlUnavailable') }}</p>
+            <p v-else class="absolute inset-0 flex items-center justify-center px-6 text-center text-sm text-gray-400">{{ isIncomplete(selected) ? t('pelicanTest.incompletePreview') : t('pelicanTest.htmlUnavailable') }}</p>
           </div>
           <p v-if="previewMessage(selected)" class="border-t border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200" role="status">{{ previewMessage(selected) }}</p>
           <details class="border-t border-gray-100 p-4 dark:border-dark-700" data-testid="pelican-details">

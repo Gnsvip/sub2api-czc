@@ -243,7 +243,7 @@ describe('PelicanTestView', () => {
     expect(preview.style.aspectRatio).toBe('')
     expect(preview.className).not.toContain('transition-[aspect-ratio]')
     expect(wrapper.get('iframe').classes()).not.toContain('bg-white')
-    expect(wrapper.get('iframe').element.style.backgroundColor).toBe('transparent')
+    expect(wrapper.get('iframe').element.style.backgroundColor).toBe('rgb(25, 51, 68)')
     expect(wrapper.get<HTMLElement>('[data-testid="pelican-animation-preview"]').element.style.backgroundColor)
       .toBe('rgb(25, 51, 68)')
     expect(wrapper.get('iframe').attributes('srcdoc')).toContain('body{background:#193344}')
@@ -284,6 +284,59 @@ describe('pelican preview frame replacement', () => {
   const first = '<svg viewBox="0 0 900 600" style="background:#e9efe4;border-radius:24px"><animate attributeName="opacity" values="0;1" dur="2s"/></svg>'
   const second = '<svg viewBox="0 0 600 800" style="background:#fff7e7"></svg>'
   const third = '<svg viewBox="0 0 1200 600" style="background:#123456"></svg>'
+
+  it('covers the request and iframe load with one delayed hint, and skips it for a fast switch', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const wrapper = mountPreview(first)
+    await wrapper.setProps({ fillContainer: true })
+    await loadPreview(wrapper)
+    const hint = () => wrapper.find('[data-testid="pelican-preview-status"]').exists()
+    await wrapper.setProps({ loading: true })
+    await vi.advanceTimersByTimeAsync(180)
+    await wrapper.setProps({ loading: false, html: second })
+    await vi.advanceTimersByTimeAsync(119)
+    expect(hint()).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(hint()).toBe(true)
+    await loadPreview(wrapper)
+    expect(hint()).toBe(false)
+    await wrapper.setProps({ loading: true })
+    await wrapper.setProps({ loading: false, html: third })
+    await loadPreview(wrapper)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(hint()).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+    wrapper.unmount()
+  })
+
+  it('fades over an opaque old frame and coalesces clicks during the fade without creating a third frame', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false }))
+    const wrapper = mountPreview(first)
+    await wrapper.setProps({ fillContainer: true })
+    await loadPreview(wrapper)
+    const original = wrapper.get('iframe').element
+    await wrapper.setProps({ html: second })
+    const incoming = wrapper.get<HTMLIFrameElement>('iframe[data-preview-state="pending"]').element
+    const animation = { cancel: vi.fn(), onfinish: null as (() => void) | null }
+    const animate = vi.fn(() => animation)
+    Object.defineProperty(incoming, 'animate', { value: animate })
+    await loadPreview(wrapper)
+    expect(animate).toHaveBeenCalledWith({ opacity: [0, 1] }, expect.objectContaining({ duration: 180 }))
+    expect(original.style.opacity).toBe('1')
+    expect(incoming.style.backgroundColor).toBe('rgb(255, 247, 231)')
+    await wrapper.setProps({ html: first })
+    await wrapper.setProps({ html: third })
+    expect(wrapper.findAll('iframe')).toHaveLength(2)
+    expect(wrapper.get('iframe[data-preview-state="active"]').element).toBe(original)
+    animation.onfinish!()
+    await flushPromises()
+    expect(wrapper.get('iframe[data-preview-state="active"]').element).toBe(incoming)
+    expect(wrapper.get('iframe[data-preview-state="pending"]').attributes('srcdoc')).toBe(third)
+    await loadPreview(wrapper)
+    expect(wrapper.findAll('iframe')).toHaveLength(1)
+    expect(wrapper.get('iframe').attributes('srcdoc')).toBe(third)
+    wrapper.unmount()
+  })
 
   it('keeps the visible frame, ratio and color until the new document has loaded and painted', async () => {
     const wrapper = mountPreview(first)

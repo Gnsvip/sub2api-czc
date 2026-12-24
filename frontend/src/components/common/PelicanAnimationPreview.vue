@@ -4,13 +4,14 @@
     class="w-full overflow-hidden bg-gray-100 dark:bg-dark-900"
     :class="fillContainer ? 'absolute inset-0' : 'relative max-h-[min(75vh,48rem)] motion-safe:transition-[aspect-ratio] motion-safe:duration-200'"
     :style="frameStyle"
-    :aria-busy="pending !== null"
+    :aria-busy="loading || pending !== null"
     data-testid="pelican-animation-preview"
   >
     <iframe
       v-for="preview in previews"
       :key="preview.id"
       class="absolute left-1/2 top-1/2 max-w-none border-0"
+      :class="{ 'bg-gray-100 dark:bg-dark-900': fillContainer }"
       :style="viewportStyle(preview)"
       :data-preview-state="preview.id === active?.id ? 'active' : 'pending'"
       :data-preview-id="preview.id"
@@ -55,7 +56,7 @@ interface PreviewFrame {
   background: string | undefined
 }
 
-const props = defineProps<{ html: string; title: string; fillContainer?: boolean }>()
+const props = defineProps<{ html: string; title: string; fillContainer?: boolean; loading?: boolean }>()
 const { t } = useI18n()
 const frame = ref<HTMLElement>()
 const size = ref({ width: 0, height: 0 })
@@ -75,15 +76,21 @@ const frameStyle = computed(() => {
 })
 let nextId = 0
 let paintFrame: number | undefined
-let hintTimer: ReturnType<typeof setTimeout> | undefined
+const fade = shallowRef<Animation | null>(null)
 let loadTimer: ReturnType<typeof setTimeout> | undefined
 
-function clearLoadTimers() {
-  if (hintTimer !== undefined) clearTimeout(hintTimer)
-  if (loadTimer !== undefined) clearTimeout(loadTimer)
-  hintTimer = undefined
-  loadTimer = undefined
+// One hint covers both the detail request and document load. A fast switch
+// never paints a spinner, and a slow request doesn't blink between phases.
+watch(() => props.loading || (!!pending.value && !fade.value), (waiting, _, onCleanup) => {
   showLoading.value = false
+  if (!waiting) return
+  const timer = setTimeout(() => { showLoading.value = true }, props.fillContainer ? 300 : 250)
+  onCleanup(() => clearTimeout(timer))
+}, { immediate: true })
+
+function clearLoadTimer() {
+  if (loadTimer !== undefined) clearTimeout(loadTimer)
+  loadTimer = undefined
 }
 
 function cancelPendingPaint() {
@@ -92,8 +99,11 @@ function cancelPendingPaint() {
 }
 
 function queuePreview(html: string) {
+  // Don't tear down a partially visible layer. At the end of the fade we
+  // read the latest selection, without mounting a third animation.
+  if (fade.value) return
   cancelPendingPaint()
-  clearLoadTimers()
+  clearLoadTimer()
   loadTimedOut.value = false
   // An empty source during a detail request cancels an obsolete pending
   // document without interrupting the animation already on screen.
@@ -108,24 +118,49 @@ function queuePreview(html: string) {
     background: pelicanPreviewBackground(html),
   }
   pending.value = candidate
-  hintTimer = setTimeout(() => {
-    if (pending.value === candidate) showLoading.value = true
-  }, 250)
   loadTimer = setTimeout(() => {
     if (pending.value !== candidate) return
     cancelPendingPaint()
-    clearLoadTimers()
+    clearLoadTimer()
     pending.value = null
     loadTimedOut.value = true
   }, 10_000)
 }
 
-watch(() => props.html, queuePreview, { immediate: true })
+const requestedHTML = computed(() => props.loading ? '' : props.html)
+watch(requestedHTML, queuePreview, { immediate: true })
+
+function revealFrame(candidate: PreviewFrame, element: HTMLIFrameElement) {
+  clearLoadTimer()
+  function complete() {
+    if (pending.value !== candidate) return
+    fade.value = null
+    active.value = candidate
+    pending.value = null
+    if (requestedHTML.value !== candidate.html) queuePreview(requestedHTML.value)
+  }
+  if (!props.fillContainer || !active.value || !element.animate ||
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+    complete()
+    return
+  }
+  // Fade only the incoming, opaque-backed layer. Fading both would expose
+  // the stage background midway, especially on transparent SVGs.
+  const animation = element.animate({ opacity: [0, 1] }, {
+    duration: 180, easing: 'ease-out', fill: 'forwards',
+  })
+  fade.value = animation
+  animation.onfinish = () => {
+    complete()
+    animation.cancel()
+  }
+  animation.oncancel = complete
+}
 
 function prepareFrame(id: number, event: Event) {
   const candidate = pending.value
   const element = event.currentTarget as HTMLIFrameElement | null
-  if (!candidate || candidate.id !== id || element?.dataset.previewId !== String(id)) return
+  if (fade.value || !candidate || candidate.id !== id || element?.dataset.previewId !== String(id)) return
   cancelPendingPaint()
   // Give the loaded document a paint opportunity while the old frame remains
   // visible. Each callback belongs to this immutable frame, never a newer click.
@@ -134,9 +169,7 @@ function prepareFrame(id: number, event: Event) {
     paintFrame = requestAnimationFrame(() => {
       if (pending.value !== candidate || element.dataset.previewId !== String(id)) return
       paintFrame = undefined
-      clearLoadTimers()
-      active.value = candidate
-      pending.value = null
+      revealFrame(candidate, element)
     })
   })
 }
@@ -148,12 +181,15 @@ useResizeObserver(frame, entries => {
 
 function viewportStyle(preview: PreviewFrame) {
   const { width, height } = preview.viewport
-  const scale = Math.min(size.value.width / width, size.value.height / height)
+  // object-fit does not apply to iframes. Cover the fixed user stage but
+  // keep the full native artwork in the administrator's adaptive preview.
+  const fit = props.fillContainer ? Math.max : Math.min
+  const scale = fit(size.value.width / width, size.value.height / height)
   const visible = preview.id === active.value?.id
   return {
     width: `${width}px`, height: `${height}px`,
     transform: `translate(-50%, -50%) scale(${scale})`,
-    backgroundColor: 'transparent',
+    backgroundColor: props.fillContainer ? preview.background : 'transparent',
     opacity: visible ? 1 : 0,
     pointerEvents: visible ? 'auto' as const : 'none' as const,
   }
@@ -161,7 +197,9 @@ function viewportStyle(preview: PreviewFrame) {
 
 onBeforeUnmount(() => {
   cancelPendingPaint()
-  clearLoadTimers()
+  clearLoadTimer()
   pending.value = null
+  fade.value?.cancel()
+  fade.value = null
 })
 </script>

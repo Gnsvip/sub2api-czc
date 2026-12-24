@@ -13,14 +13,16 @@ function previewDocument(fragment: string) {
 }
 
 const wideHTML = previewDocument(`<svg xmlns="http://www.w3.org/2000/svg" id="wide" viewBox="0 0 1600 900">
-  <rect id="canvas" width="1600" height="900" fill="none"/>
+  <rect id="canvas" width="1600" height="900" fill="#9edcda"/>
+  <circle cx="800" cy="450" r="300" fill="#138474"/>
   <rect id="bottom-right" x="1570" y="870" width="20" height="20" fill="tomato"/>
   <circle id="rider" cy="450" r="25" cx="40" fill="teal"><animate attributeName="cx" values="40;200;40" dur="2s" repeatCount="indefinite"/></circle>
 </svg>`)
 
 const portraitHTML = previewDocument(`<style>@layer artwork{body{background:#e6f4ea}}</style>
 <svg xmlns="http://www.w3.org/2000/svg" id="portrait" width="900px" height="1600px" viewBox="0 0 900 1600">
-  <rect id="canvas" width="900" height="1600" fill="none"/>
+  <rect id="canvas" width="900" height="1600" fill="#fbd8a2"/>
+  <circle cx="450" cy="800" r="220" fill="#d97541"/>
   <rect id="bottom-right" x="870" y="1570" width="20" height="20" fill="tomato"/>
   <svg id="nested" x="100" y="200" width="90" height="160" viewBox="0 0 90 160"><rect width="90" height="160" fill="teal"/></svg>
 </svg>`)
@@ -100,12 +102,14 @@ async function mockAPIs(page: Page) {
   })
 }
 
-async function expectUncropped(page: Page, frame: FrameLocator, id: string, ratio: number) {
+async function expectCoveredArtwork(page: Page, frame: FrameLocator, id: string, ratio: number) {
   await expect(frame.locator(`#${id}`)).toBeVisible()
   // A desktop -> mobile breakpoint animates AppLayout's sidebar margin for
   // 300ms. Its available width can briefly be zero even though the iframe's
   // native SVG is visible. Wait for the selected artwork's layout to settle.
-  await expectContainedViewport(page, ratio)
+  await expectCoverViewport(page, ratio)
+  // Cropping is limited to the outer player. The document itself still
+  // contains every edge marker, the original coordinates and the animation.
   await expect.poll(() => frame.locator(`#${id}`).evaluate(svg => {
     const bounds = svg.getBoundingClientRect()
     const marker = document.getElementById('bottom-right')!.getBoundingClientRect()
@@ -123,7 +127,7 @@ async function expectUncropped(page: Page, frame: FrameLocator, id: string, rati
   }).toBeCloseTo(ratio, 2)
 }
 
-async function expectContainedViewport(page: Page, ratio: number) {
+async function expectCoverViewport(page: Page, ratio: number) {
   await expect.poll(() => page.getByTestId('pelican-animation-preview').evaluate((preview, artworkRatio) => {
     // Inspect finite CSS transitions on layout ancestors, not artwork SMIL.
     // This observes the real transition rather than disabling it or sleeping.
@@ -135,18 +139,19 @@ async function expectContainedViewport(page: Page, ratio: number) {
     const inner = preview.querySelector('iframe[data-preview-state="active"]')?.getBoundingClientRect()
     if (!inner || outer.width <= 0 || outer.height <= 0 || inner.width <= 0 || inner.height <= 0) return false
     const cap = Math.min(window.innerHeight * 0.75, 48 * parseFloat(getComputedStyle(document.documentElement).fontSize))
-    const fitWidth = Math.min(outer.width, outer.height * artworkRatio)
-    const fitHeight = Math.min(outer.height, outer.width / artworkRatio)
+    const fitWidth = Math.max(outer.width, outer.height * artworkRatio)
+    const fitHeight = Math.max(outer.height, outer.width / artworkRatio)
     return Math.abs(outer.height - Math.min(outer.width * 2 / 3, cap)) <= 1 &&
+      Math.abs(outer.width - outer.height * 1.5) <= 1 && getComputedStyle(preview).overflow === 'hidden' &&
       Math.abs(inner.width - fitWidth) <= 1 && Math.abs(inner.height - fitHeight) <= 1 &&
-      inner.left >= outer.left - 1 && inner.top >= outer.top - 1 &&
-      inner.right <= outer.right + 1 && inner.bottom <= outer.bottom + 1 &&
+      inner.left <= outer.left + 1 && inner.top <= outer.top + 1 &&
+      inner.right >= outer.right - 1 && inner.bottom >= outer.bottom - 1 &&
       Math.abs(inner.left + inner.width / 2 - outer.left - outer.width / 2) < 1 &&
       Math.abs(inner.top + inner.height / 2 - outer.top - outer.height / 2) < 1
   }, ratio)).toBe(true)
 }
 
-test('鹈鹕预览按画面比例缩放且只运行选中的安全动画', async ({ page }, testInfo) => {
+test('用户预览等比铺满横竖图，保持原文档和动画沙箱', async ({ page }, testInfo) => {
   await mockAPIs(page)
   await page.goto('/pelican-test')
   const iframe = page.locator('iframe[data-preview-state="active"]')
@@ -155,7 +160,7 @@ test('鹈鹕预览按画面比例缩放且只运行选中的安全动画', async
   await expect(iframe).toHaveAttribute('sandbox', '')
   await expect(iframe).toHaveAttribute('referrerpolicy', 'no-referrer')
   await expect(iframe).toHaveAttribute('srcdoc', wideHTML)
-  await expectUncropped(page, frame, 'wide', 1600 / 900)
+  await expectCoveredArtwork(page, frame, 'wide', 1600 / 900)
   await expect(frame.locator('body')).toHaveCSS('margin', '0px')
   await expect(frame.locator('body')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await expect(frame.locator('animate')).toHaveCount(1)
@@ -165,11 +170,11 @@ test('鹈鹕预览按画面比例缩放且只运行选中的安全动画', async
   // The whole native iframe viewport scales, including SVGs without viewBox.
   // The outer stage stays put even when the selected drawing is portrait.
   await page.setViewportSize({ width: 360, height: 800 })
-  await expectUncropped(page, frame, 'wide', 1600 / 900)
+  await expectCoveredArtwork(page, frame, 'wide', 1600 / 900)
   const wideFrame = await page.getByTestId('pelican-animation-preview').boundingBox()
   await page.screenshot({ path: testInfo.outputPath('pelican-wide-mobile.png'), fullPage: true })
   await page.getByRole('button', { name: /11-15 15:30/ }).click()
-  await expectUncropped(page, frame, 'portrait', 900 / 1600)
+  await expectCoveredArtwork(page, frame, 'portrait', 900 / 1600)
   const portraitFrame = await page.getByTestId('pelican-animation-preview').boundingBox()
   expect(portraitFrame).toEqual(wideFrame)
   await expect(iframe).toHaveCount(1)
@@ -186,12 +191,12 @@ test('鹈鹕预览按画面比例缩放且只运行选中的安全动画', async
   await page.screenshot({ path: testInfo.outputPath('pelican-portrait-mobile.png'), fullPage: true })
 
   await page.getByRole('button', { name: /11-15 15:00/ }).click()
-  await expectUncropped(page, frame, 'differing-dimensions', 800 / 600)
+  await expectCoveredArtwork(page, frame, 'differing-dimensions', 800 / 600)
   await expect(iframe).toHaveCount(1)
   await expect(page.locator('iframe')).toHaveCount(1)
 
   await page.getByRole('button', { name: /11-15 14:30/ }).click()
-  await expectUncropped(page, frame, 'native-coordinates', 1200 / 800)
+  await expectCoveredArtwork(page, frame, 'native-coordinates', 1200 / 800)
   const nativeFrame = await page.getByTestId('pelican-animation-preview').boundingBox()
   expect(nativeFrame).toEqual(wideFrame)
   await expect(frame.locator('#native-coordinates')).not.toHaveAttribute('viewBox')
@@ -208,7 +213,7 @@ test('鹈鹕预览按画面比例缩放且只运行选中的安全动画', async
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.setViewportSize({ width: 1440, height: 660 })
   await page.getByRole('button', { name: /11-15 15:30/ }).click()
-  await expectUncropped(page, frame, 'portrait', 900 / 1600)
+  await expectCoveredArtwork(page, frame, 'portrait', 900 / 1600)
   const capped = await page.getByTestId('pelican-animation-preview').boundingBox()
   expect(capped!.height).toBeCloseTo(495, 0)
 })
@@ -228,7 +233,7 @@ test('切换时间时保持预览框位置和大小，原图在固定区域内�
   const preview = page.getByTestId('pelican-animation-preview')
   const active = page.locator('iframe[data-preview-state="active"]')
   const frame = page.frameLocator('iframe[data-preview-state="active"]')
-  await expectUncropped(page, frame, 'wide', 1600 / 900)
+  await expectCoveredArtwork(page, frame, 'wide', 1600 / 900)
   const originalBox = await preview.boundingBox()
   const originalStyle = await active.getAttribute('style')
   const detailsBox = await page.getByTestId('pelican-details').boundingBox()
@@ -258,13 +263,33 @@ test('切换时间时保持预览框位置和大小，原图在固定区域内�
   expect(loadingBox).toEqual(originalBox)
   await page.screenshot({ path: testInfo.outputPath('pelican-switch-loading.png') })
 
+  // Observe the real transition before letting the slow document finish.
+  // The outgoing animation must remain fully opaque under the incoming one.
+  await pending.evaluate(node => {
+    const host = node.parentElement!
+    const observe = () => {
+      if (!node.isConnected || node.dataset.previewState !== 'pending') return
+      const effect = node.getAnimations()[0]?.effect
+      if (effect instanceof KeyframeEffect) {
+        const old = host.querySelector('iframe[data-preview-state="active"]')
+        const frames = effect.getKeyframes()
+        if (old && getComputedStyle(old).opacity === '1' && effect.getTiming().duration === 180 &&
+            frames.every(frame => 'opacity' in frame && !('transform' in frame))) {
+          host.setAttribute('data-opaque-underlay', 'true')
+        }
+      }
+      requestAnimationFrame(observe)
+    }
+    requestAnimationFrame(observe)
+  })
   releaseImage()
-  await expectUncropped(page, frame, 'bordered', 900 / 600)
+  await expectCoveredArtwork(page, frame, 'bordered', 900 / 600)
+  await expect(preview).toHaveAttribute('data-opaque-underlay', 'true')
   await expect(preview).toHaveAttribute('aria-busy', 'false')
   await expect(page.locator('iframe')).toHaveCount(1)
   await expect(active).toHaveAttribute('sandbox', '')
   await expect(preview).toHaveCSS('background-color', 'rgb(233, 239, 228)')
-  await expect(active).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await expect(active).toHaveCSS('background-color', 'rgb(233, 239, 228)')
   const loadedBox = await preview.boundingBox()
   expect(loadedBox).toEqual(originalBox)
   expect(await page.getByTestId('pelican-details').boundingBox()).toEqual(detailsBox)
@@ -275,7 +300,7 @@ test('切换时间时保持预览框位置和大小，原图在固定区域内�
   // animations alive. Stale load callbacks also have a controlled unit check.
   await page.getByRole('button', { name: /11-15 15:30/ }).click()
   await page.getByRole('button', { name: /11-15 14:30/ }).click()
-  await expectUncropped(page, frame, 'native-coordinates', 1200 / 800)
+  await expectCoveredArtwork(page, frame, 'native-coordinates', 1200 / 800)
   await expect(page.locator('iframe')).toHaveCount(1)
   await expect(preview).toHaveAttribute('aria-busy', 'false')
   expect(await preview.boundingBox()).toEqual(originalBox)

@@ -27,7 +27,7 @@ func (r *hourlyPelicanRepo) Settings(context.Context) ([]IntelligentTestSetting,
 	return []IntelligentTestSetting{{TestType: "pelican", Enabled: true, Config: IntelligentTestConfig{ScheduleEnabled: true, GroupID: 42}}}, nil
 }
 func (r *hourlyPelicanRepo) FirstAdminUserID(context.Context) (int64, error) { return r.adminID, nil }
-func (r *hourlyPelicanRepo) ListPelicanCandidates(_ context.Context, groupID int64) ([]PelicanCandidate, error) {
+func (r *hourlyPelicanRepo) ListPelicanCandidates(_ context.Context, groupID int64, _ string) ([]PelicanCandidate, error) {
 	r.candidateGroupID = groupID
 	if len(r.candidates) > 0 {
 		return r.candidates, nil
@@ -67,7 +67,7 @@ func TestRunScheduledPelicanEnqueuesRandomAnimalPrompt(t *testing.T) {
 	require.Contains(t, []int64{11, 12}, repo.enqueued[0].AccountIDs[0])
 	require.Equal(t, []string{"pelican"}, repo.enqueued[0].TestTypes)
 	require.Empty(t, repo.enqueued[0].Models, "scheduled tests must use the saved model")
-	prompt := repo.enqueued[0].Prompts["pelican"]
+	prompt := IntelligentTestPromptOverride(repo.enqueued[0], "pelican", "")
 	require.Contains(t, prompt, "骑自行车的2D动画")
 	require.Contains(t, prompt, `width="1200" height="800" viewBox="0 0 1200 800"`)
 	require.Contains(t, prompt, "不要使用任何skill")
@@ -105,6 +105,42 @@ func TestRunScheduledPelicanLeavesModelToSavedSettings(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestScheduledPelicanAccountScope(t *testing.T) {
+	oauth := PelicanCandidate{ID: 11, HasHealthyHTTP: true}
+	key := PelicanCandidate{ID: 12, IsAPIKey: true}
+	for _, tc := range []struct {
+		scope      string
+		candidates []PelicanCandidate
+		tried      int64
+		want       int64
+	}{
+		{"", []PelicanCandidate{key}, 0, 12},
+		{"both", []PelicanCandidate{oauth, key}, 11, 12},
+		{"both", []PelicanCandidate{oauth, key}, 12, 11},
+		{"oauth", []PelicanCandidate{oauth, key}, 0, 11},
+		{"apikey", []PelicanCandidate{oauth, key}, 0, 12},
+		{"oauth", []PelicanCandidate{key}, 0, 0},
+		{"apikey", []PelicanCandidate{oauth}, 0, 0},
+	} {
+		cfg := IntelligentTestConfig{ScheduleEnabled: true, GroupID: 42, Model: "custom", Animals: "鹈鹕", AccountScope: tc.scope}
+		repo := &hourlyPelicanRepo{adminID: 3, candidates: tc.candidates,
+			setting: &IntelligentTestSetting{TestType: "pelican", Enabled: true, Config: cfg}}
+		if tc.tried != 0 {
+			repo.attempts = []PelicanSlotAttempt{{AccountID: tc.tried, Status: "failed"}}
+		}
+		(&IntelligentTestService{repo: repo}).runScheduledPelicanAt(context.Background(), pelicanNoonBeijing(t))
+		if tc.want == 0 {
+			require.Empty(t, repo.enqueued)
+			continue
+		}
+		require.Len(t, repo.enqueued, 1)
+		req := repo.enqueued[0]
+		require.Equal(t, []int64{tc.want}, req.AccountIDs)
+		require.Empty(t, req.Models)
+		require.Equal(t, "鹈鹕", intelligentJudgeAnimal(IntelligentTestPromptOverride(req, "pelican", cfg.Animals)))
 	}
 }
 

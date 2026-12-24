@@ -46,17 +46,39 @@ func TestIntelligentAnimalHTMLPromptInsertsName(t *testing.T) {
 	require.Contains(t, prompt, "不要依赖我本地的AGENTS.md")
 }
 
+func TestPelicanCustomAnimalSettingsAndRescore(t *testing.T) {
+	svc := &IntelligentTestService{}
+	cfg := IntelligentTestConfig{Evaluator: "svg_structure", Prompt: "draw", TimeoutSeconds: 600,
+		AccountScope: "apikey", Animals: " 鹈鹕，长尾山雀,鹈鹕、雪山灰狼 "}
+	require.NoError(t, validateIntelligentTestConfig(&cfg, DefaultIntelligentTestEvaluators(), true))
+	require.Equal(t, "鹈鹕、长尾山雀、雪山灰狼", cfg.Animals)
+	for _, name := range []string{"鹈鹕", "长尾山雀", "雪山灰狼", "鹈鹕"} {
+		prompt := svc.pelicanPromptFor("pelican", name)
+		require.Equal(t, name, intelligentJudgeAnimal(prompt))
+	}
+	for i := 0; i < 12; i++ {
+		previous := svc.lastAnimal
+		selected := intelligentJudgeAnimal(svc.pelicanPromptFor("pelican", cfg.Animals))
+		require.Contains(t, []string{"鹈鹕", "长尾山雀", "雪山灰狼"}, selected)
+		require.NotEqual(t, previous, selected)
+	}
+	cfg.Animals = "鹈鹕<script>"
+	require.Error(t, validateIntelligentTestConfig(&cfg, DefaultIntelligentTestEvaluators(), true))
+	cfg.Animals, cfg.AccountScope = "", "unknown"
+	require.Error(t, validateIntelligentTestConfig(&cfg, DefaultIntelligentTestEvaluators(), true))
+}
+
 func TestAdminPelicanRunPicksRandomAnimal(t *testing.T) {
 	t.Parallel()
 	svc := &IntelligentTestService{}
 	req := svc.withAdminPelicanAnimal(IntelligentTestEnqueue{TestTypes: []string{"pelican", "candy"}})
 	require.Empty(t, req.Prompts)
 	require.NotNil(t, req.PromptFor)
-	prompt := req.PromptFor(1, "pelican")
+	prompt := req.PromptFor("pelican", "")
 	require.Contains(t, prompt, "骑自行车的2D动画")
 	require.Contains(t, prompt, `width="1200" height="800" viewBox="0 0 1200 800"`)
 	require.NotEmpty(t, intelligentJudgeAnimal(prompt), "prompt %q should name a known subject", prompt)
-	require.Empty(t, req.PromptFor(1, "candy"))
+	require.Empty(t, req.PromptFor("candy", ""))
 	kept := svc.withAdminPelicanAnimal(IntelligentTestEnqueue{TestTypes: []string{"pelican"}, Prompts: map[string]string{"pelican": "keep"}})
 	require.Equal(t, "keep", kept.Prompts["pelican"])
 	require.Nil(t, kept.PromptFor)
@@ -69,13 +91,13 @@ func TestAdminPelicanBatchPicksDifferentAnimals(t *testing.T) {
 	t.Parallel()
 	svc := &IntelligentTestService{}
 	req := svc.withAdminPelicanAnimal(IntelligentTestEnqueue{TestTypes: []string{"pelican"}})
-	first := IntelligentTestPromptOverride(req, 11, "pelican")
-	second := IntelligentTestPromptOverride(req, 12, "pelican")
+	first := IntelligentTestPromptOverride(req, "pelican", "")
+	second := IntelligentTestPromptOverride(req, "pelican", "")
 	require.NotEqual(t, first, second)
 	require.Equal(t, "keep-all", IntelligentTestPromptOverride(IntelligentTestEnqueue{
 		Prompts:   map[string]string{"pelican": "keep-all"},
 		PromptFor: req.PromptFor,
-	}, 13, "pelican"))
+	}, "pelican", "鹈鹕"))
 }
 
 func TestPelicanSlotKeyTruncatesToThirtyMinutes(t *testing.T) {

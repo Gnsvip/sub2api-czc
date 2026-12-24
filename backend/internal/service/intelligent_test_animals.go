@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"math/rand/v2"
+	"regexp"
 	"strings"
 )
 
@@ -64,6 +65,34 @@ var intelligentAnimeCharacters = []string{
 	"樱桃小丸子", "野原新之助", "阿童木", "月野兔", "龙猫", "皮卡丘",
 }
 
+// Keep the subject compatible with the visual judge's input validation.
+var intelligentAnimalName = regexp.MustCompile(`^[A-Za-z\x{3400}-\x{9fff}]{1,24}$`)
+
+func intelligentAnimalNames(raw string) []string {
+	return strings.FieldsFunc(raw, func(r rune) bool {
+		return strings.ContainsRune(",，、;；\n\r\t ", r)
+	})
+}
+
+func normalizeIntelligentAnimals(raw string) (string, error) {
+	var names []string
+	seen := make(map[string]bool)
+	for _, name := range intelligentAnimalNames(raw) {
+		if !intelligentAnimalName.MatchString(name) {
+			return "", intelligentTestBad("每个动物名限 1–24 个汉字或英文字母，请用逗号、顿号或空格分隔")
+		}
+		key := strings.ToLower(name)
+		if !seen[key] {
+			seen[key] = true
+			names = append(names, name)
+		}
+	}
+	if len(names) > 100 {
+		return "", intelligentTestBad("最多填写 100 种动物")
+	}
+	return strings.Join(names, "、"), nil
+}
+
 func intelligentAnimalHTMLPrompt(animal string) string {
 	animal = strings.TrimSpace(animal)
 	if animal == "" {
@@ -74,6 +103,14 @@ func intelligentAnimalHTMLPrompt(animal string) string {
 
 // Use the requested animal, never infer the task from the generated drawing.
 func intelligentJudgeAnimal(prompt string) string {
+	// Recover custom subjects from our fixed template before matching known
+	// suffixes (e.g. a custom 雪山灰狼 must keep its full name on re-score).
+	prefix, suffix, _ := strings.Cut(intelligentAnimalHTMLPromptTmpl, "%s")
+	if rest, ok := strings.CutPrefix(strings.TrimSpace(prompt), prefix); ok {
+		if name, _, found := strings.Cut(rest, suffix); found && intelligentAnimalName.MatchString(name) {
+			return name
+		}
+	}
 	matched := ""
 	for _, subjects := range [][]string{intelligentTestAnimals, intelligentRidingAnimals, intelligentAnimeCharacters} {
 		for _, animal := range subjects {
@@ -88,8 +125,21 @@ func intelligentJudgeAnimal(prompt string) string {
 	return matched
 }
 
-func pickIntelligentTestAnimal(exclude string) string {
+func pickIntelligentTestAnimal(exclude string, custom ...string) string {
 	exclude = strings.TrimSpace(exclude)
+	if len(custom) == 1 {
+		return custom[0]
+	}
+	if len(custom) > 1 {
+		// Names are unique after validation. Skip the previous choice
+		// without ever falling through into the built-in pool.
+		for i, name := range custom {
+			if name == exclude {
+				return custom[(i+1+randIntN(len(custom)-1))%len(custom)]
+			}
+		}
+		return custom[randIntN(len(custom))]
+	}
 	// Mix the original pelican task with riding animals only.
 	pool := intelligentRidingAnimals
 	if randIntN(4) == 0 && exclude != "鹈鹕" {

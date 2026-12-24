@@ -34,6 +34,7 @@ AND EXISTS(SELECT 1 FROM test_settings s WHERE s.test_type=t.test_type AND s.ena
  AND (COALESCE(t.config_snapshot->>'source','') <> 'pelican-schedule' OR (
    s.config->>'schedule_enabled'='true'
    AND s.config->>'group_id'=t.config_snapshot->>'group_id'
+   AND COALESCE(NULLIF(s.config->>'account_scope',''),'both')=COALESCE(NULLIF(t.config_snapshot->>'account_scope',''),'both')
    AND EXISTS(SELECT 1 FROM account_groups ag JOIN groups g ON g.id=ag.group_id
      WHERE ag.account_id=t.account_id AND g.id=(s.config->>'group_id')::bigint
        AND g.deleted_at IS NULL AND g.status='active')
@@ -136,9 +137,10 @@ func (r *intelligentTestRepository) Enqueue(ctx context.Context, actor int64, re
 			if override := strings.TrimSpace(req.Models[kind]); override != "" {
 				cfg.Model = override
 			}
-			if override := service.IntelligentTestPromptOverride(req, id, kind); override != "" {
+			if override := service.IntelligentTestPromptOverride(req, kind, cfg.Animals); override != "" {
 				cfg.Prompt = override
 			}
+			cfg.Animals = "" // The prompt records the chosen animal, not the entire pool.
 			if source := strings.TrimSpace(req.Source); source != "" {
 				cfg.Source = source
 			}

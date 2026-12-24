@@ -95,6 +95,30 @@ describe('auto-pelican visual scores', () => {
     wrapper.unmount()
   })
 
+  it('selects API keys and custom animals without changing the stored test model', async () => {
+    vi.mocked(intelligentTestsAPI.saveSetting).mockImplementationOnce(async setting => setting)
+    const initial = structuredClone(settings[0])
+    initial.config.model = 'draw'
+    initial.default_animals = ['鹈鹕', '松鼠']
+    const wrapper = mount(TestSettingsPanel, { props: { settings: [initial] } })
+    expect(wrapper.text()).toContain('OAuth、Setup Token 和 API Key')
+    expect(wrapper.get<HTMLInputElement>('input[value="both"]').element.checked).toBe(true)
+    await wrapper.get('input[value="oauth"]').setValue()
+    await wrapper.get('input[value="apikey"]').setValue()
+    await wrapper.get('details button').trigger('click')
+    expect(wrapper.text()).toContain('每次固定测试「鹈鹕」')
+    await wrapper.get('#pelican-animals').setValue('松鼠，长尾山雀,松鼠')
+    expect(wrapper.text()).toContain('从填写的 2 种动物中随机抽取')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(intelligentTestsAPI.saveSetting).toHaveBeenLastCalledWith(expect.objectContaining({ config: expect.objectContaining({
+      account_scope: 'apikey', animals: '松鼠、长尾山雀', model: 'draw'
+    }) }))
+    await wrapper.findAll('button').find(b => b.text() === '恢复默认')!.trigger('click')
+    expect(wrapper.text()).toContain('当前使用默认名单随机抽取')
+    wrapper.unmount()
+  })
+
   it('preserves the editable prompt when enabling visual scores separately from Astra', async () => {
     vi.mocked(intelligentTestsAPI.saveSetting).mockImplementationOnce(async setting => setting)
     const initial = structuredClone(settings[0])

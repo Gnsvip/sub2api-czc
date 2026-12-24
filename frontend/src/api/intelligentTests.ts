@@ -56,6 +56,8 @@ export interface TestConfig {
   visual_judge_enabled?: boolean
   visual_pass_score?: number
   schedule_enabled?: boolean
+  account_scope?: 'both' | 'oauth' | 'apikey'
+  animals?: string
   group_id?: number
   answer_type?: 'auto' | 'number' | 'text'
   answer_unit?: string
@@ -65,6 +67,7 @@ export interface TestConfig {
   expected_answer?: string; timeout_seconds: number
 }
 export interface TestSetting {
+  default_animals?: string[]
   visual_judge_ready?: boolean
   test_type: string; name?: string; enabled: boolean; user_visible: boolean
   config: TestConfig; updated_at?: string

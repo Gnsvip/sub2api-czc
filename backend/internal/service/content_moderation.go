@@ -1426,7 +1426,14 @@ func (s *ContentModerationService) GetLog(ctx context.Context, logID int64) (*Co
 		if err != nil {
 			return nil, err
 		}
-		count, err := repo.CurrentModerationPenaltyCount(ctx, *items[0].UserID, cfg)
+		var count int
+		if reader, ok := s.repo.(interface {
+			CurrentUsagePolicyCount(context.Context, int64, int) (int, error)
+		}); ok && items[0].Action == ContentModerationActionUsagePolicy {
+			count, err = reader.CurrentUsagePolicyCount(ctx, *items[0].UserID, cfg.ViolationWindowHours)
+		} else {
+			count, err = repo.CurrentModerationPenaltyCount(ctx, *items[0].UserID, cfg)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -3257,29 +3264,30 @@ func maskSecretTail(secret string) string {
 
 // CyberPolicyRecordInput 是一次 cyber_policy / claude_safeguard 硬阻断或安全拒答的风控记录入参。
 type CyberPolicyRecordInput struct {
-	Provider        string                          `json:"provider,omitempty"`
-	Action          string                          `json:"action,omitempty"`
-	Category        string                          `json:"category,omitempty"`
-	Prompt          string                          `json:"-"`
-	LogOnly         bool                            `json:"log_only,omitempty"` // Trusted platform user: retain evidence without penalties or notifications.
-	RequestID       string                          `json:"request_id"`
-	UserID          int64                           `json:"user_id"`
-	UserEmail       string                          `json:"user_email"`
-	APIKeyID        int64                           `json:"api_key_id"`
-	APIKeyName      string                          `json:"api_key_name"`
-	GroupID         *int64                          `json:"group_id,omitempty"`
-	GroupName       string                          `json:"group_name"`
-	Endpoint        string                          `json:"endpoint"`
-	Model           string                          `json:"model"`
-	UpstreamMessage string                          `json:"-"`
-	UpstreamBody    string                          `json:"-"`
-	UpstreamStatus  int                             `json:"upstream_status"`
-	UpstreamInTok   int                             `json:"upstream_input_tokens"`
-	UpstreamOutTok  int                             `json:"upstream_output_tokens"`
-	Protocol        string                          `json:"protocol"`
-	Scope           *ContentModerationScopeSnapshot `json:"scope,omitempty"`
-	RawRequest      ContentModerationRawRequest     `json:"-"`
-	UserRole        string                          `json:"user_role"`
+	usageDisposition UsagePolicyDecision
+	Provider         string                          `json:"provider,omitempty"`
+	Action           string                          `json:"action,omitempty"`
+	Category         string                          `json:"category,omitempty"`
+	Prompt           string                          `json:"-"`
+	LogOnly          bool                            `json:"log_only,omitempty"` // Trusted platform user: retain evidence without penalties or notifications.
+	RequestID        string                          `json:"request_id"`
+	UserID           int64                           `json:"user_id"`
+	UserEmail        string                          `json:"user_email"`
+	APIKeyID         int64                           `json:"api_key_id"`
+	APIKeyName       string                          `json:"api_key_name"`
+	GroupID          *int64                          `json:"group_id,omitempty"`
+	GroupName        string                          `json:"group_name"`
+	Endpoint         string                          `json:"endpoint"`
+	Model            string                          `json:"model"`
+	UpstreamMessage  string                          `json:"-"`
+	UpstreamBody     string                          `json:"-"`
+	UpstreamStatus   int                             `json:"upstream_status"`
+	UpstreamInTok    int                             `json:"upstream_input_tokens"`
+	UpstreamOutTok   int                             `json:"upstream_output_tokens"`
+	Protocol         string                          `json:"protocol"`
+	Scope            *ContentModerationScopeSnapshot `json:"scope,omitempty"`
+	RawRequest       ContentModerationRawRequest     `json:"-"`
+	UserRole         string                          `json:"user_role"`
 }
 
 // RecordCyberPolicyEvent 对一次 cyber_policy 硬阻断立即执行账户处置，随后写入风控归档
@@ -3432,28 +3440,35 @@ func (s *ContentModerationService) RecordUsagePolicyConversation(ctx context.Con
 		errBody = strings.TrimSpace(errBody + "\n" + b)
 	}
 	log := &ContentModerationLog{
-		RequestID:       in.RequestID,
-		UserID:          userID,
-		UserEmail:       in.UserEmail,
-		APIKeyID:        apiKeyID,
-		APIKeyName:      in.APIKeyName,
-		GroupID:         cloneInt64Ptr(in.GroupID),
-		GroupName:       in.GroupName,
-		Endpoint:        in.Endpoint,
-		Provider:        "openai",
-		Model:           in.Model,
-		Mode:            "post_upstream",
-		Action:          ContentModerationActionUsagePolicy,
-		Flagged:         true,
-		HighestCategory: "usage_policy",
-		HighestScore:    1.0,
-		Error:           trimRunes(redactContentModerationSecrets(errBody), maxModerationErrorRunes),
-		CreatedAt:       time.Now(),
-		Protocol:        in.Protocol,
-		Transport:       defaultContentModerationString(in.RawRequest.Transport, "http"),
-		RequestStage:    defaultContentModerationString(in.RawRequest.Stage, "http"),
-		RequestTarget:   in.RawRequest.Target,
-		ArchiveStatus:   ContentModerationArchiveStatusNone,
+		RequestID:               in.RequestID,
+		UserID:                  userID,
+		UserEmail:               in.UserEmail,
+		APIKeyID:                apiKeyID,
+		APIKeyName:              in.APIKeyName,
+		GroupID:                 cloneInt64Ptr(in.GroupID),
+		GroupName:               in.GroupName,
+		Endpoint:                in.Endpoint,
+		Provider:                "openai",
+		Model:                   in.Model,
+		Mode:                    "post_upstream",
+		Action:                  ContentModerationActionUsagePolicy,
+		DispositionStatus:       in.usageDisposition.Status,
+		DispositionTransitioned: in.usageDisposition.Status == "disabled",
+		AutoBanned:              in.usageDisposition.Banned(),
+		ViolationCount:          in.usageDisposition.Count,
+		Flagged:                 true,
+		HighestCategory:         "usage_policy",
+		HighestScore:            1.0,
+		Error:                   trimRunes(redactContentModerationSecrets(errBody), maxModerationErrorRunes),
+		CreatedAt:               time.Now(),
+		Protocol:                in.Protocol,
+		Transport:               defaultContentModerationString(in.RawRequest.Transport, "http"),
+		RequestStage:            defaultContentModerationString(in.RawRequest.Stage, "http"),
+		RequestTarget:           in.RawRequest.Target,
+		ArchiveStatus:           ContentModerationArchiveStatusNone,
+	}
+	if log.AutoBanned {
+		log.DispositionTarget = "user"
 	}
 	if s.archiveRuntime != nil {
 		checkInput := ContentModerationCheckInput{RawRequest: in.RawRequest}

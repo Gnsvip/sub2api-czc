@@ -288,6 +288,7 @@ export interface ContentModerationLog {
   current_violation_count?: number
   violation_count?: number
   auto_banned?: boolean
+  disposition_status?: string
   email_sent?: boolean
   user_status?: string
   queue_delay_ms?: number | null

@@ -303,6 +303,22 @@ describe('admin RiskControlView', () => {
     wrapper.unmount()
   })
 
+  it('distinguishes an upstream refusal from the recorded local cooldown', async () => {
+    const items = ['allowlisted', 'auto_ban_disabled', 'below_threshold', 'disabled', 'extended'].map((status, i) => ({
+      ...auditLog(), id: 100 + i, action: 'usage_policy', disposition_status: status, auto_banned: i >= 3,
+    }))
+    listLogs.mockResolvedValue({ items, total: items.length, page: 1, page_size: 20, pages: 1 })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.findAll('[data-test="audit-decision-label"]').map((el) => el.text())).toEqual(
+      items.map(() => 'admin.riskControl.usagePolicy.refused')
+    )
+    expect(wrapper.findAll('[data-test="audit-decision-meta"]').map((el) => el.text())).toEqual(
+      ['trusted', 'off', 'below', 'temporary', 'extended'].map((name) => 'admin.riskControl.usagePolicy.' + name)
+    )
+    wrapper.unmount()
+  })
+
   it('renders image safety rejections as log-only hits, not audit errors', async () => {
     const row: ContentModerationLog = {
       engine_meta: null, id: 1, request_id: 'req-1', user_id: 100, user_email: 'u@example.com',

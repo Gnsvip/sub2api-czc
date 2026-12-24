@@ -17,20 +17,16 @@ import (
 )
 
 const (
-	usagePolicyFlagPhrase           = "flagged as potentially violating our usage policy"
-	defaultUsagePolicyBanThreshold  = 1
-	usagePolicyUserBanDuration      = 5 * time.Minute
-	usagePolicyUnbanPollInterval    = 5 * time.Second
-	usagePolicyUnbanBatchSize       = 100
-	usagePolicySkipReasonDisabled   = "already_disabled"
-	usagePolicySkipReasonThreshold  = "below_threshold"
-	usagePolicySkipReasonAutoBanOff = "auto_ban_disabled"
-	usagePolicySkipReasonNoUser     = "missing_user"
+	usagePolicyFlagPhrase          = "flagged as potentially violating our usage policy"
+	defaultUsagePolicyBanThreshold = defaultContentModerationBanThreshold
+	UsagePolicyUserBanDuration     = 5 * time.Minute
+	usagePolicyUnbanPollInterval   = 5 * time.Second
+	usagePolicyUnbanBatchSize      = 100
 
 	UsagePolicyClientErrorType = "invalid_prompt"
 	UsagePolicyClientErrorCode = "invalid_prompt"
 	UsagePolicyClientStatus    = http.StatusBadRequest
-	UsagePolicyClientNotice    = "已违反 OpenAI 使用政策，请立即停止本次会话。账户已禁用，冷却 5 分钟后自动解禁。"
+	UsagePolicyClientNotice    = "上游因使用政策拒绝了本次请求。"
 )
 
 // UsagePolicyConfig is stored as settings.usage_policy_config JSON.
@@ -59,8 +55,6 @@ type UsagePolicyViolation struct {
 	StatusCode         *int
 	UpstreamStatusCode *int
 	ErrorMessage       string
-	AutoBanned         bool
-	SkipReason         string
 	CreatedAt          time.Time
 }
 
@@ -87,11 +81,18 @@ type UsagePolicyStats struct {
 	Config         *UsagePolicyConfig   `json:"config"`
 }
 
+// UsagePolicyDecision is the committed result, not a prediction from the HTTP response.
+type UsagePolicyDecision struct {
+	Status    string
+	Count     int
+	Threshold int
+}
+
+func (d UsagePolicyDecision) Banned() bool { return d.Status == "disabled" || d.Status == "extended" }
+
 type UsagePolicyRepository interface {
-	InsertViolation(ctx context.Context, v *UsagePolicyViolation) (id int64, inserted bool, count int, err error)
-	UpdateViolationDisposition(ctx context.Context, id int64, autoBanned bool, skipReason string) error
+	RecordViolation(ctx context.Context, v *UsagePolicyViolation) (UsagePolicyDecision, bool, error)
 	ListKeyStats(ctx context.Context) ([]UsagePolicyKeyStat, error)
-	DisableUserForUsagePolicy(ctx context.Context, userID int64, until time.Time) (transitioned bool, err error)
 	UnbanDueUsers(ctx context.Context, limit int) ([]int64, error)
 }
 
@@ -154,7 +155,7 @@ func (s *UsagePolicyService) SetConversationArchiver(archiver UsagePolicyConvers
 	s.archiver = archiver
 }
 
-func (s *UsagePolicyService) archiveFromEntry(ctx context.Context, entry *OpsInsertErrorLogInput) {
+func (s *UsagePolicyService) archiveFromEntry(ctx context.Context, entry *OpsInsertErrorLogInput, decision UsagePolicyDecision) {
 	if entry == nil {
 		return
 	}
@@ -162,14 +163,18 @@ func (s *UsagePolicyService) archiveFromEntry(ctx context.Context, entry *OpsIns
 	if entry.ConversationInput != nil {
 		input = *entry.ConversationInput
 	}
-	s.ArchiveConversation(ctx, entry, input)
+	s.archiveConversation(ctx, entry, input, decision)
 }
 
 func (s *UsagePolicyService) ArchiveConversation(ctx context.Context, entry *OpsInsertErrorLogInput, input ContentModerationCheckInput) {
+	s.archiveConversation(ctx, entry, input, UsagePolicyDecision{})
+}
+
+func (s *UsagePolicyService) archiveConversation(ctx context.Context, entry *OpsInsertErrorLogInput, input ContentModerationCheckInput, decision UsagePolicyDecision) {
 	if s == nil || s.archiver == nil || entry == nil || !IsUsagePolicyViolation(entry) {
 		return
 	}
-	in := CyberPolicyRecordInput{
+	in := CyberPolicyRecordInput{usageDisposition: decision,
 		RequestID:       entry.RequestID,
 		UserEmail:       input.UserEmail,
 		APIKeyName:      input.APIKeyName,
@@ -229,7 +234,61 @@ func parseUsagePolicyConfig(raw string) (*UsagePolicyConfig, error) {
 	return cfg, nil
 }
 
+// UsagePolicyRules uses the same switch, threshold and time window as the
+// Risk Control form. The legacy endpoint may opt out but cannot override it.
+func UsagePolicyRules(values map[string]string, userID int64) (cfg UsagePolicyConfig, hours int, skip string) {
+	if values[SettingKeyRiskControlEnabled] != "true" {
+		return cfg, 0, "risk_control_disabled"
+	}
+	legacy, err := parseUsagePolicyConfig(values[SettingKeyUsagePolicyConfig])
+	if err != nil {
+		return UsagePolicyConfig{Enabled: true}, 0, "settings_invalid"
+	}
+	if !legacy.Enabled {
+		return UsagePolicyConfig{BanThreshold: legacy.BanThreshold}, 0, "policy_disabled"
+	}
+	cfg.Enabled = true
+	var shared struct {
+		AutoBanEnabled bool `json:"auto_ban_enabled"`
+		BanThreshold   int  `json:"ban_threshold"`
+		Window         int  `json:"violation_window_hours"`
+	}
+	shared.BanThreshold = defaultContentModerationBanThreshold
+	shared.Window = defaultContentModerationViolationWindowHours
+	raw := strings.TrimSpace(values[SettingKeyContentModerationConfig])
+	if raw != "" {
+		if err = json.Unmarshal([]byte(raw), &shared); err != nil {
+			return cfg, 0, "settings_invalid"
+		}
+	}
+	cfg.BanThreshold = shared.BanThreshold
+	allowed, err := ParseCyberPolicyUserAllowlist(values[SettingKeyCyberPolicyUserAllowlist])
+	if err != nil || shared.Window < 1 || shared.Window > 8760 || shared.BanThreshold < 1 || shared.BanThreshold > 1000 {
+		return cfg, 0, "settings_invalid"
+	}
+	if _, ok := allowed[userID]; ok {
+		return cfg, shared.Window, "allowlisted"
+	}
+	if !shared.AutoBanEnabled || !legacy.AutoBanEnabled {
+		return cfg, shared.Window, "auto_ban_disabled"
+	}
+	cfg.AutoBanEnabled = true
+	return cfg, shared.Window, ""
+}
+
 func (s *UsagePolicyService) GetConfig(ctx context.Context) (*UsagePolicyConfig, error) {
+	if s == nil || s.settingRepo == nil {
+		return &UsagePolicyConfig{}, nil
+	}
+	values, err := s.settingRepo.GetMultiple(ctx, []string{SettingKeyRiskControlEnabled, SettingKeyUsagePolicyConfig, SettingKeyContentModerationConfig, SettingKeyCyberPolicyUserAllowlist})
+	if err != nil {
+		return nil, err
+	}
+	cfg, _, _ := UsagePolicyRules(values, 0)
+	return &cfg, nil
+}
+
+func (s *UsagePolicyService) legacyConfig(ctx context.Context) (*UsagePolicyConfig, error) {
 	if s == nil || s.settingRepo == nil {
 		return defaultUsagePolicyConfig(), nil
 	}
@@ -247,7 +306,7 @@ func (s *UsagePolicyService) UpdateConfig(ctx context.Context, input UpdateUsage
 	if s == nil || s.settingRepo == nil {
 		return nil, infraerrors.InternalServer("USAGE_POLICY_SETTINGS_UNAVAILABLE", "usage policy settings are unavailable")
 	}
-	cfg, err := s.GetConfig(ctx)
+	cfg, err := s.legacyConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -268,7 +327,7 @@ func (s *UsagePolicyService) UpdateConfig(ctx context.Context, input UpdateUsage
 	if err := s.settingRepo.Set(ctx, SettingKeyUsagePolicyConfig, string(payload)); err != nil {
 		return nil, err
 	}
-	return cfg, nil
+	return s.GetConfig(ctx)
 }
 
 func (s *UsagePolicyService) GetStats(ctx context.Context) (*UsagePolicyStats, error) {
@@ -322,22 +381,18 @@ func (s *UsagePolicyService) ObserveErrorLogs(ctx context.Context, entries []*Op
 			slog.Error("usage_policy.observe_panic", "panic", rec)
 		}
 	}()
-	if !s.isRiskControlEnabled(ctx) {
-		return
-	}
-	cfg, err := s.GetConfig(ctx)
-	if err != nil || cfg == nil || !cfg.Enabled {
-		return
-	}
 	for _, entry := range entries {
-		s.handleEntry(ctx, cfg, entry)
+		if !IsUsagePolicyViolation(entry) {
+			continue
+		}
+		if !s.isRiskControlEnabled(ctx) {
+			return
+		}
+		s.handleEntry(ctx, entry)
 	}
 }
 
-func (s *UsagePolicyService) handleEntry(ctx context.Context, cfg *UsagePolicyConfig, entry *OpsInsertErrorLogInput) {
-	if !IsUsagePolicyViolation(entry) {
-		return
-	}
+func (s *UsagePolicyService) handleEntry(ctx context.Context, entry *OpsInsertErrorLogInput) {
 	if entry.UserID == nil || *entry.UserID <= 0 {
 		return
 	}
@@ -370,55 +425,23 @@ func (s *UsagePolicyService) handleEntry(ctx context.Context, cfg *UsagePolicyCo
 		violation.CreatedAt = time.Now()
 	}
 
-	id, inserted, count, err := s.repo.InsertViolation(ctx, violation)
+	decision, inserted, err := s.repo.RecordViolation(ctx, violation)
 	if err != nil {
-		slog.Error("usage_policy.insert_failed", "user_id", *entry.UserID, "error", err)
+		slog.Error("usage_policy.record_failed", "user_id", violation.UserID, "error", err)
 		return
 	}
 	if !inserted {
 		return
 	}
-	s.archiveFromEntry(ctx, entry)
-	skipReason, autoBanned := s.applyBan(ctx, cfg, *entry.UserID, count)
-	if skipReason != "" || autoBanned {
-		if err := s.repo.UpdateViolationDisposition(ctx, id, autoBanned, skipReason); err != nil {
-			slog.Error("usage_policy.update_disposition_failed", "id", id, "user_id", *entry.UserID, "error", err)
+	if decision.Banned() {
+		if s.authCacheInvalidator != nil {
+			s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, violation.UserID)
 		}
+		slog.Warn("usage_policy.user_disabled", "user_id", violation.UserID, "duration", UsagePolicyUserBanDuration.String(), "count", decision.Count, "threshold", decision.Threshold, "request_id", violation.RequestID)
+	} else if decision.Status == "settings_invalid" {
+		slog.Warn("usage_policy.settings_invalid", "user_id", violation.UserID)
 	}
-	if autoBanned {
-		slog.Warn("usage_policy.user_disabled",
-			"user_id", *entry.UserID,
-			"duration", usagePolicyUserBanDuration.String(),
-			"count", count,
-			"threshold", cfg.BanThreshold,
-			"request_id", violation.RequestID,
-		)
-	}
-}
-
-func (s *UsagePolicyService) applyBan(ctx context.Context, cfg *UsagePolicyConfig, userID int64, count int) (skipReason string, autoBanned bool) {
-	if cfg == nil || !cfg.AutoBanEnabled {
-		return usagePolicySkipReasonAutoBanOff, false
-	}
-	if cfg.BanThreshold <= 0 || count < cfg.BanThreshold {
-		return usagePolicySkipReasonThreshold, false
-	}
-	if userID <= 0 {
-		return usagePolicySkipReasonNoUser, false
-	}
-	until := time.Now().UTC().Add(usagePolicyUserBanDuration)
-	transitioned, err := s.repo.DisableUserForUsagePolicy(ctx, userID, until)
-	if err != nil {
-		slog.Error("usage_policy.disable_user_failed", "user_id", userID, "error", err)
-		return "", false
-	}
-	if !transitioned {
-		return usagePolicySkipReasonDisabled, false
-	}
-	if s.authCacheInvalidator != nil {
-		s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
-	}
-	return "", true
+	s.archiveFromEntry(ctx, entry, decision)
 }
 
 func (s *UsagePolicyService) unbanLoop() {
@@ -570,7 +593,8 @@ func UsagePolicyClientError(body []byte, extra ...string) (string, bool) {
 }
 
 func appendUsagePolicyClientNotice(msg string) string {
-	msg = strings.TrimSpace(msg)
+	// Old relays can echo the previous gateway's unconditional ban notice.
+	msg = strings.TrimSpace(strings.ReplaceAll(msg, "已违反 OpenAI 使用政策，请立即停止本次会话。账户已禁用，冷却 5 分钟后自动解禁。", ""))
 	if strings.Contains(msg, UsagePolicyClientNotice) {
 		return msg
 	}

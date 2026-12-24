@@ -766,6 +766,7 @@
                 <span class="text-sm text-gray-700 dark:text-gray-300">{{ t('admin.riskControl.autoBan') }}</span>
                 <Toggle v-model="configForm.auto_ban_enabled" data-test="auto-ban-enabled" />
               </label>
+              <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.riskControl.usagePolicy.summary') }}</p>
               <fieldset :disabled="!configForm.auto_ban_enabled" class="space-y-2" data-test="cyber-policy-modes">
                 <legend class="text-sm font-medium">{{ t('admin.riskControl.cyberPolicyMode') }}</legend>
                 <label v-for="mode in cyberPolicyModes" :key="mode" class="flex items-center gap-2 text-sm">
@@ -1608,7 +1609,7 @@ const selectedLogMeta = computed(() => {
   if (!row) return []
   return [
     { label: t('admin.riskControl.currentViolationCount'), value: row.current_violation_count == null ? '-' : String(row.current_violation_count) },
-    { label: t('admin.riskControl.eventViolationCount'), value: String(row.violation_count ?? 0) },
+    { label: t('admin.riskControl.eventViolationCount'), value: row.action === 'usage_policy' && !row.violation_count ? '-' : String(row.violation_count ?? 0) },
     { label: t('admin.riskControl.auditRequestID'), value: row.request_id || '-' },
     { label: t('admin.riskControl.auditDecisionSource'), value: row.decision_source || '-' },
     {
@@ -1616,7 +1617,7 @@ const selectedLogMeta = computed(() => {
       value: `${row.deepseek_category || row.highest_category || '-'} / ${confidenceText(row)}`,
     },
     { label: t('admin.riskControl.reviewOutcome'), value: resultLabel(row) },
-    { label: t('admin.riskControl.reviewConsensus'), value: decisionMeta(row) || '-' },
+    { label: row.action === 'usage_policy' ? t('admin.riskControl.usagePolicy.local') : t('admin.riskControl.reviewConsensus'), value: decisionMeta(row) || '-' },
   ]
 })
 
@@ -2448,6 +2449,7 @@ function auditDecisionState(row: ContentModerationLog): AuditDecisionState {
 }
 
 function resultLabel(row: ContentModerationLog): string {
+  if (row.action === 'usage_policy') return t('admin.riskControl.usagePolicy.refused')
   if (row.action === 'claude_safeguard') return t('admin.riskControl.action.claudeSafeguard')
   if (row.action === 'openai_safety') return t('admin.riskControl.action.openaiSafety')
   if (row.action === 'cyber_policy') return t('admin.riskControl.action.cyberPolicy')
@@ -2488,6 +2490,21 @@ function resultClass(row: ContentModerationLog): string {
 }
 
 function decisionMeta(row: ContentModerationLog): string {
+  if (row.action === 'usage_policy') {
+    if (row.auto_banned) return t(row.disposition_status === 'extended'
+      ? 'admin.riskControl.usagePolicy.extended'
+      : 'admin.riskControl.usagePolicy.temporary')
+    switch (row.disposition_status) {
+      case 'allowlisted': return t('admin.riskControl.usagePolicy.trusted')
+      case 'auto_ban_disabled': return t('admin.riskControl.usagePolicy.off')
+      case 'below_threshold': return t('admin.riskControl.usagePolicy.below')
+      case 'settings_invalid': return t('admin.riskControl.usagePolicy.invalid')
+      case 'before_unban':
+      case 'expired': return t('admin.riskControl.usagePolicy.stale')
+      case 'already_disabled': return t('admin.riskControl.usagePolicy.unchanged')
+      default: return t('admin.riskControl.usagePolicy.unknown')
+    }
+  }
   const state = auditDecisionState(row)
   if (state === 'restricted_confirmed') {
     const votes = restrictedVoteStats(row)

@@ -517,15 +517,19 @@ func (s *OpenAIGatewayService) clearOpenAIAccountModelTransientState(accountID i
 }
 
 func (s *OpenAIGatewayService) isOpenAIAccountModelRuntimeBlocked(account *Account, requestedModel string) bool {
+	return s.openAIAccountModelBlock(account, requestedModel) != openAIBlockNone
+}
+
+func (s *OpenAIGatewayService) openAIAccountModelBlock(account *Account, requestedModel string) openAIAccountBlock {
 	if s == nil || account == nil {
-		return false
+		return openAIBlockNone
 	}
 	state := s.getOpenAIAccountModelTransientState()
 	if state == nil {
-		return false
+		return openAIBlockNone
 	}
 	canonicalModel := canonicalOpenAIAccountSchedulingModel(account, requestedModel)
-	return state.isBlocked(account.ID, openAIAccountModelTransientModel(canonicalModel), time.Now())
+	return state.blockReason(account.ID, openAIAccountModelTransientModel(canonicalModel), time.Now())
 }
 
 func accountPersistedSchedulingCooldownActive(account *Account) bool {
@@ -598,7 +602,11 @@ func (s *OpenAIGatewayService) clearOpenAIAccountRuntimeBlockIfUnchanged(account
 	s.openaiAccountRuntimeBlockGeneration.Store(accountID, s.openaiAccountRuntimeBlockSequence.Add(1))
 }
 
-// isOpenAIAccountRequestRuntimeBlocked treats persisted cooldown fields on the
+func (s *OpenAIGatewayService) isOpenAIAccountRequestRuntimeBlocked(account *Account, requestedModel string, requireCompact bool) bool {
+	return s.openAIAccountRequestBlock(context.Background(), account, requestedModel, requireCompact) != openAIBlockNone
+}
+
+// openAIAccountRequestBlock treats persisted cooldown fields on the
 // scheduling Account as source of truth. When TempUnschedulableUntil,
 // RateLimitResetAt, and OverloadUntil are all inactive, a stale local account
 // block is dropped with generation+deadline CAS. Model-scoped transient blocks
@@ -607,30 +615,39 @@ func (s *OpenAIGatewayService) clearOpenAIAccountRuntimeBlockIfUnchanged(account
 // requireCompact 必须与 Forward 的 /responses/compact 判定同源（两侧都来自
 // IsOpenAIResponsesCompactPath）：门票门控按真正出站的模型名判定，否则 compact
 // 请求会被按客户端原始模型误拦（见 openAICodexTicketOutboundModel）。
-func (s *OpenAIGatewayService) isOpenAIAccountRequestRuntimeBlocked(account *Account, requestedModel string, requireCompact bool) bool {
+func (s *OpenAIGatewayService) openAIAccountRequestBlock(ctx context.Context, account *Account, requestedModel string, requireCompact bool) openAIAccountBlock {
 	if s.isExcelBPSCoolingDown(account, requestedModel) || s.isExcelBPSModelCoolingDown(account, requestedModel) {
-		return true
+		return openAIBlockHard
 	}
 	if s == nil {
-		return false
+		return openAIBlockNone
 	}
 	// The token provider already refuses this exact credential version. Keep
 	// it out of both sticky and ordinary selection; reauthorization changes
 	// the fingerprint and becomes eligible without a persistent account block.
 	if s.openAITokenProvider != nil && s.openAITokenProvider.refreshAPI.openAIRefreshFailure(account) != nil {
-		return true
+		return openAIBlockHard
 	}
 	if s.openAICodexTicketBlocksAccount(account, requestedModel) {
-		return true
+		return openAIBlockHard
 	}
 	snapshot := s.peekOpenAIAccountRuntimeBlock(account)
 	if snapshot.blocked {
 		if accountPersistedSchedulingCooldownActive(account) {
-			return true
+			return openAIBlockHard
 		}
 		s.clearOpenAIAccountRuntimeBlockIfUnchanged(account.ID, snapshot)
 	}
-	return s.isOpenAIAccountModelRuntimeBlocked(account, requestedModel)
+	block := s.openAIAccountModelBlock(account, requestedModel)
+	if block == openAIBlockRoute && isOpenAIOAuthAccount(account) {
+		if pass, _ := ctx.Value(openAIRouteLimitPassKey{}).(*openAIRouteLimitPass); pass != nil {
+			if pass.fallback {
+				return openAIBlockNone
+			}
+			pass.skipped.Store(true)
+		}
+	}
+	return block
 }
 
 func (s *OpenAIGatewayService) recordOpenAIOAuth429() {

@@ -3000,6 +3000,117 @@ func TestOpenAIGatewayService_SelectAccountWithScheduler_UsesAccountPriorityWith
 	}
 }
 
+func TestOpenAI429RouteFallbackUsesOriginalScheduler(t *testing.T) {
+	const requested = "gpt-5.1"
+	for _, mode := range []string{"legacy", "batch", "advanced"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+			cfg := newSchedulerTestSubscriptionPriorityConfig()
+			cfg.Gateway.Scheduling.LoadBatchEnabled = mode != "legacy"
+			accounts := []Account{
+				{ID: 41001, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true, Concurrency: 1, Priority: 1, Extra: astraHealthyTestExtra(nil)},
+				{ID: 41002, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true, Concurrency: 1, Priority: 2, Extra: astraHealthyTestExtra(nil)},
+			}
+			cache := &schedulerTestGatewayCache{sessionBindings: map[string]int64{"openai:route-sticky": 41002}}
+			svc := &OpenAIGatewayService{
+				cfg: cfg, cache: cache,
+				accountRepo:        schedulerTestOpenAIAccountRepo{accounts: accounts},
+				concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{}),
+				rateLimitService:   newOpenAIAdvancedSchedulerRateLimitService(strconv.FormatBool(mode == "advanced"), "false", "false"),
+			}
+			// Failures are keyed by the outbound model. Keep passing the client
+			// alias to selection to exercise the same mapping as /v1/responses.
+			model := canonicalOpenAIAccountSchedulingModel(&accounts[0], requested)
+			require.NotEmpty(t, model)
+			require.Equal(t, model, canonicalOpenAIAccountSchedulingModel(&accounts[1], requested))
+			pick := func(session string, excluded map[int64]struct{}, want int64) {
+				t.Helper()
+				got, decision, err := svc.SelectAccountWithScheduler(context.Background(), nil, "", session, requested, excluded, OpenAIUpstreamTransportAny, false)
+				if want == 0 {
+					require.ErrorIs(t, err, ErrNoAvailableAccounts)
+					require.Nil(t, got)
+					return
+				}
+				require.NoError(t, err)
+				require.NotNil(t, got)
+				if got.ReleaseFunc != nil {
+					defer got.ReleaseFunc()
+				}
+				require.NotNil(t, got.Account)
+				require.Equal(t, want, got.Account.ID)
+				if session != "" {
+					require.True(t, decision.StickySessionHit)
+				}
+			}
+			state := svc.getOpenAIAccountModelTransientState()
+			now := time.Now()
+			state.recordRouteLimit(41001, model, now, time.Minute)
+			pick("", nil, 41002) // Healthy priority 2 wins over limited priority 1.
+			if mode == "legacy" {
+				svc.concurrencyService = NewConcurrencyService(schedulerTestConcurrencyCache{acquireResults: map[int64]bool{41002: false}})
+				got, _, err := svc.SelectAccountWithScheduler(context.Background(), nil, "", "", requested, nil, OpenAIUpstreamTransportAny, false)
+				require.NoError(t, err)
+				require.NotNil(t, got)
+				require.NotNil(t, got.WaitPlan)
+				require.Equal(t, int64(41002), got.WaitPlan.AccountID)
+				svc.concurrencyService = NewConcurrencyService(schedulerTestConcurrencyCache{})
+			}
+			accounts[1].Priority = 1
+			pick("", nil, 41002)
+			accounts[1].Priority = 2
+			state.recordRouteLimit(41002, model, now, time.Minute)
+			pick("", nil, 41001)
+			pick("route-sticky", nil, 41002)
+			pick("", map[int64]struct{}{41001: {}}, 41002)
+			pick("", map[int64]struct{}{41001: {}, 41002: {}}, 0)
+			svc.ReportOpenAIAccountScheduleResult(&accounts[0], model, true, nil)
+			require.True(t, state.isBlocked(41001, model, now.Add(30*time.Second)))
+			require.True(t, state.isBlocked(41002, model, now.Add(30*time.Second)))
+
+			// Neither a simultaneous hard cooldown nor an account-wide pause is relaxed.
+			state.recordFailure(41001, model, now)
+			state.recordFailure(41001, model, now)
+			pick("", nil, 41002)
+			reset := now.Add(time.Hour)
+			accounts[1].RateLimitResetAt = &reset
+			pick("", nil, 0)
+			accounts[1].RateLimitResetAt = nil
+			accounts[1].Schedulable = false
+			pick("", nil, 0)
+			accounts[1].Schedulable = true
+			require.False(t, state.isBlocked(41002, model, now.Add(2*time.Minute)))
+			state.recordSuccess(41001, model)
+			pick("", nil, 41002) // Back to normal as soon as one route recovers.
+		})
+	}
+}
+
+func TestOpenAI429RouteFallbackSingleSetupToken(t *testing.T) {
+	resetOpenAIAdvancedSchedulerSettingCacheForTest()
+	t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+	account := Account{ID: 41003, Platform: PlatformOpenAI, Type: AccountTypeSetupToken, Status: StatusActive, Schedulable: true, Concurrency: 1, Extra: astraHealthyTestExtra(nil)}
+	svc := &OpenAIGatewayService{
+		cfg:                &config.Config{},
+		accountRepo:        schedulerTestOpenAIAccountRepo{accounts: []Account{account}},
+		concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{}),
+	}
+	const model = "gpt-5.1"
+	svc.getOpenAIAccountModelTransientState().recordRouteLimit(account.ID, canonicalOpenAIAccountSchedulingModel(&account, model), time.Now(), time.Minute)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	got, _, err := svc.SelectAccountWithScheduler(ctx, nil, "", "", model, nil, OpenAIUpstreamTransportAny, false)
+	require.Error(t, err)
+	require.Nil(t, got)
+	got, _, err = svc.SelectAccountWithScheduler(context.Background(), nil, "", "", model, nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	if got.ReleaseFunc != nil {
+		defer got.ReleaseFunc()
+	}
+	require.Equal(t, account.ID, got.Account.ID)
+	require.True(t, svc.isOpenAIAccountModelRuntimeBlocked(&account, model))
+}
+
 func TestOpenAIAccountScheduler_SkipsAccountBlockedForRequestedModel(t *testing.T) {
 	now := time.Now()
 	account := &Account{ID: 21633, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}

@@ -1278,7 +1278,7 @@ func (s *defaultOpenAIAccountScheduler) shouldReleaseOpenAITiboDegradedSticky(ct
 		if s.service.openAITiboSchedulerTier(candidate, req.RequestedModel, now) != 0 {
 			continue
 		}
-		if s.service.isOpenAIAccountRequestRuntimeBlocked(candidate, req.RequestedModel, req.RequireCompact) ||
+		if s.service.openAIAccountRequestBlock(ctx, candidate, req.RequestedModel, req.RequireCompact) != openAIBlockNone ||
 			!s.isAccountRequestCompatible(ctx, candidate, req) || !s.isAccountTransportCompatible(candidate, req.RequiredTransport, req.RequestedModel) {
 			continue
 		}
@@ -1684,7 +1684,7 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 			filterStats.exclude(excelBPSModelPermissionFilterReason)
 			continue
 		}
-		if s.service.isOpenAIAccountRequestRuntimeBlocked(account, req.RequestedModel, req.RequireCompact) {
+		if s.service.openAIAccountRequestBlock(ctx, account, req.RequestedModel, req.RequireCompact) != openAIBlockNone {
 			observeOpenAIExpiry(ctx, account, "runtime_blocked", nil)
 			filterStats.exclude("runtime_blocked")
 			continue
@@ -2077,7 +2077,7 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 			return false, excelBPSModelPermissionFilterReason
 		}
 	}
-	if s != nil && s.service != nil && s.service.isOpenAIAccountRequestRuntimeBlocked(account, req.RequestedModel, req.RequireCompact) {
+	if s != nil && s.service != nil && s.service.openAIAccountRequestBlock(ctx, account, req.RequestedModel, req.RequireCompact) != openAIBlockNone {
 		return false, "runtime_blocked"
 	}
 	if s != nil && s.service != nil && s.service.isOpenAIProxyStreamQuarantined(ctx, account) {
@@ -2455,13 +2455,16 @@ func (s *OpenAIGatewayService) SelectAccountWithSchedulerForImages(
 	return selection, decision, err
 }
 
-// selectAccountWithScheduler wraps selectAccountWithSchedulerBySize with a
-// fail-open second pass for the proxy stream circuit (#5056): when the only
-// reason no account is available is that every candidate sits behind a
-// quarantined proxy, the quarantine must degrade to a preference instead of
-// zeroing out capacity. The retry re-runs the exact same selection with the
-// quarantine checks bypassed, so healthy proxies always win the first pass
-// and quarantined ones only serve when nothing else can.
+type openAIRouteLimitPassKey struct{}
+
+type openAIRouteLimitPass struct {
+	skipped  atomic.Bool
+	fallback bool
+}
+
+// Run the entire scheduler, including image size and proxy preferences, before
+// relaxing route cooldowns. Never replace a valid wait plan or retry an error
+// unrelated to pool exhaustion. The caller's exclusions apply to both passes.
 func (s *OpenAIGatewayService) selectAccountWithScheduler(
 	ctx context.Context,
 	groupID *int64,
@@ -2478,15 +2481,29 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 	useUpstreamTokenCost bool,
 ) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
 	ctx = WithPublicModelSupportMiss404(ctx)
-	selection, decision, err := s.selectAccountWithSchedulerBySize(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
-	if err == nil || openAIProxyStreamQuarantineBypassed(ctx) {
-		return selection, decision, err
+	selectBySize := func(passCtx context.Context) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+		return s.selectAccountWithSchedulerBySize(passCtx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
 	}
-	if !errors.Is(err, ErrNoAvailableAccounts) && !errors.Is(err, ErrNoAvailableCompactAccounts) {
-		return selection, decision, err
-	}
-	// The circuit only ever quarantines PlatformOpenAI accounts.
 	if NormalizeOpenAICompatiblePlatform(platform) != PlatformOpenAI {
+		return selectBySize(ctx)
+	}
+	pass := &openAIRouteLimitPass{}
+	selection, decision, err := s.selectWithProxyFallback(context.WithValue(ctx, openAIRouteLimitPassKey{}, pass), requestedModel, selectBySize)
+	if !pass.skipped.Load() || selection != nil || ctx.Err() != nil || !openAISelectionPoolExhausted(err) || errors.Is(err, ErrModelNotSupportedByAccounts) {
+		return selection, decision, err
+	}
+	fallbackCtx := context.WithValue(ctx, openAIRouteLimitPassKey{}, &openAIRouteLimitPass{fallback: true})
+	return s.selectWithProxyFallback(fallbackCtx, requestedModel, selectBySize)
+}
+
+func openAISelectionPoolExhausted(err error) bool {
+	return errors.Is(err, ErrNoAvailableAccounts) || errors.Is(err, ErrNoAvailableCompactAccounts)
+}
+
+// Proxy stream quarantine is an independent preference (#5056).
+func (s *OpenAIGatewayService) selectWithProxyFallback(ctx context.Context, requestedModel string, selectBySize openAIAccountSelectFunc) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+	selection, decision, err := selectBySize(ctx)
+	if err == nil || openAIProxyStreamQuarantineBypassed(ctx) || !openAISelectionPoolExhausted(err) {
 		return selection, decision, err
 	}
 	blocked := s.getOpenAIProxyStreamCircuit().activeBlockCount(time.Now())
@@ -2494,7 +2511,7 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 		return selection, decision, err
 	}
 	s.logOpenAIProxyStreamQuarantineFailOpen(requestedModel, blocked)
-	return s.selectAccountWithSchedulerBySize(withOpenAIProxyStreamQuarantineBypass(ctx), groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
+	return selectBySize(withOpenAIProxyStreamQuarantineBypass(ctx))
 }
 
 // selectAccountWithSchedulerBySize runs selectAccountWithSchedulerOnce once per

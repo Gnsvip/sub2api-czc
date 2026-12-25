@@ -123,7 +123,7 @@
               <tr
                 class="border-t border-gray-100 transition-colors dark:border-dark-700"
                 :class="enableBreakdown ? 'cursor-pointer hover:bg-gray-50 dark:hover:bg-dark-700/40' : ''"
-                @click="enableBreakdown && toggleBreakdown('model', model.model)"
+                @click="enableBreakdown && toggleBreakdown(model.model)"
               >
                 <td
                   class="max-w-[100px] truncate py-1.5 font-medium"
@@ -131,7 +131,7 @@
                   :title="model.model"
                 >
                   <span class="inline-flex items-center gap-1">
-                    <svg v-if="enableBreakdown && expandedKey === `model-${model.model}`" class="h-3 w-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+                    <svg v-if="enableBreakdown && expandedModel === model.model" class="h-3 w-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
                     <svg v-else-if="enableBreakdown" class="h-3 w-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
                     {{ model.model }}
                   </span>
@@ -152,7 +152,7 @@
                   ${{ formatCost(model.cost) }}
                 </td>
               </tr>
-              <tr v-if="expandedKey === `model-${model.model}`">
+              <tr v-if="enableBreakdown && expandedModel === model.model">
                 <td :colspan="distributionColspan" class="p-0">
                   <UserBreakdownSubTable
                     :items="breakdownItems"
@@ -243,14 +243,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Chart as ChartJS, ArcElement, Tooltip, Legend } from 'chart.js'
 import { Doughnut } from 'vue-chartjs'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import UserBreakdownSubTable from './UserBreakdownSubTable.vue'
 import type { ModelStat, UserSpendingRankingItem, UserBreakdownItem } from '@/types'
-import { getUserBreakdown } from '@/api/admin/dashboard'
+import { getUserBreakdown, type UserBreakdownParams } from '@/api/admin/dashboard'
 
 ChartJS.register(ArcElement, Tooltip, Legend)
 
@@ -279,7 +279,7 @@ const props = withDefaults(defineProps<{
   rankingError?: boolean
   startDate?: string
   endDate?: string
-  filters?: Record<string, any>
+  filters?: UserBreakdownParams
 }>(), {
   upstreamModelStats: () => [],
   mappingModelStats: () => [],
@@ -299,33 +299,12 @@ const props = withDefaults(defineProps<{
   rankingError: false
 })
 
-const expandedKey = ref<string | null>(null)
+const expandedModel = ref<string | null>(null)
 const breakdownItems = ref<UserBreakdownItem[]>([])
 const breakdownLoading = ref(false)
 
-const toggleBreakdown = async (type: string, id: string) => {
-  const key = `${type}-${id}`
-  if (expandedKey.value === key) {
-    expandedKey.value = null
-    return
-  }
-  expandedKey.value = key
-  breakdownLoading.value = true
-  breakdownItems.value = []
-  try {
-    const res = await getUserBreakdown({
-      ...props.filters,
-      start_date: props.startDate,
-      end_date: props.endDate,
-      model: id,
-      model_source: props.source,
-    })
-    breakdownItems.value = res.users || []
-  } catch {
-    breakdownItems.value = []
-  } finally {
-    breakdownLoading.value = false
-  }
+const toggleBreakdown = (model: string) => {
+  expandedModel.value = expandedModel.value === model ? null : model
 }
 
 const emit = defineEmits<{
@@ -354,16 +333,50 @@ const chartColors = [
   '#a855f7'
 ]
 
+const sourceStats = computed(() => props.source === 'upstream'
+  ? props.upstreamModelStats
+  : props.source === 'mapping'
+    ? props.mappingModelStats
+    : props.modelStats
+)
+
+const breakdownQuery = computed<UserBreakdownParams | null>(() => {
+  const model = expandedModel.value
+  if (model === null || !props.enableBreakdown || props.loading || activeView.value !== 'model_distribution') return null
+  if (!sourceStats.value?.some(row => row.model === model)) return null
+
+  // Prefer the same range as the parent query, including exact rolling timestamps.
+  return {
+    start_date: props.startDate,
+    end_date: props.endDate,
+    ...props.filters,
+    model,
+    model_source: props.source
+  }
+})
+
+watch(breakdownQuery, async (query, _, onCleanup) => {
+  breakdownItems.value = []
+  breakdownLoading.value = !!query
+  if (!query) return
+
+  let stale = false
+  onCleanup(() => { stale = true })
+  try {
+    const { users } = await getUserBreakdown(query)
+    if (!stale) breakdownItems.value = users || []
+  } catch {
+    // Keep the cleared table on failure.
+  } finally {
+    if (!stale) breakdownLoading.value = false
+  }
+})
+
 const displayModelStats = computed(() => {
-  const sourceStats = props.source === 'upstream'
-    ? props.upstreamModelStats
-    : props.source === 'mapping'
-      ? props.mappingModelStats
-      : props.modelStats
-  if (!sourceStats?.length) return []
+  if (!sourceStats.value?.length) return []
 
   const metricKey = props.metric === 'actual_cost' ? 'actual_cost' : 'total_tokens'
-  return [...sourceStats].sort((a, b) => toFiniteNumber(b[metricKey]) - toFiniteNumber(a[metricKey]))
+  return [...sourceStats.value].sort((a, b) => toFiniteNumber(b[metricKey]) - toFiniteNumber(a[metricKey]))
 })
 
 const chartData = computed(() => {

@@ -144,20 +144,23 @@ export default defineConfig(({ mode }) => {
          */
         manualChunks(id: string) {
           // Avoid a separate round trip for each small module on the shared layout.
-          if (/\/src\/components\/layout\/(AppLayout|AppHeader|AppSidebar|SidebarUsageSummary|AppearanceMenu)\.vue/.test(id)) {
+          if (/\/src\/components\/(layout\/(AppLayout|AppHeader|AppSidebar|SidebarUsageSummary|AppearanceMenu)|common\/VipBadge)\.vue/.test(id)) {
             return 'console-layout'
           }
+          if (/\/src\/(utils\/docUrl|composables\/useClipboard)\.ts$/.test(id)) return 'site-tools'
           if (/\/src\/components\/common\/(DateRangePicker|Select)\.vue/.test(id)) return 'table-controls'
           // Keep the virtualized grid and its controls in one round trip, off the dashboard.
-          if (/\/src\/(components\/(common\/(Pagination|DataTable|SearchInput)|layout\/TablePageLayout)\.vue|composables\/use(TableSelection|PersistedPageSize)\.ts)/.test(id)) return 'list-grid'
+          if (/\/src\/(components\/(common\/(Pagination|DataTable|SearchInput)|layout\/TablePageLayout)\.vue|composables\/use(TableSelection|PersistedPageSize)\.ts|utils\/tablePreferences\.ts)/.test(id)) return 'list-grid'
           if (/\/@tanstack\/(vue-virtual|virtual-core)\//.test(id)) return 'list-grid'
-          if (/\/src\/(composables\/useStepUp|api\/totp)\.ts$/.test(id)) return 'step-up'
-          // Keep each async chart with its own Vue wrapper. Only the model chart needs admin APIs.
-          if (id.includes('/src/components/charts/ModelDistributionChart.vue')) return 'model-chart'
+          if (/\/src\/(composables\/useStepUp\.ts|api\/totp\.ts|components\/auth\/TotpStepUpDialog\.vue)/.test(id)) return 'step-up'
+          if (/\/src\/(composables\/useLocalizedGroups|api\/(groups|keys)|utils\/maskApiKey)\.ts$/.test(id)) return 'user-key-tools'
+          // Keep admin breakdowns out of the ordinary dashboard's token chart.
+          if (/\/src\/components\/charts\/(ModelDistributionChart|UserBreakdownSubTable)\.vue/.test(id)) return 'model-chart'
+          if (/\/src\/components\/charts\/(Group|Endpoint)DistributionChart\.vue/.test(id)) return 'usage-charts'
           if (id.includes('/src/components/charts/TokenUsageTrend.vue')) return 'token-chart'
           if (/\/src\/(components\/common\/(GroupBadge|PlatformIcon|GroupOptionItem)\.vue|utils\/peak-rate\.ts)/.test(id)) return 'group-labels'
           if (/\/src\/components\/common\/(ConfirmDialog|BaseDialog|EmptyState|Toggle)\.vue/.test(id)) return 'dialog-controls'
-          if (/\/src\/(components\/(account\/UsageProgressBar|common\/HelpTooltip)\.vue|utils\/(platformColors|proxyExpiry|formatters)\.ts|constants\/platforms\.ts)/.test(id)) return 'account-display'
+          if (/\/src\/(components\/(account\/UsageProgressBar|common\/HelpTooltip)\.vue|utils\/(platformColors|proxyExpiry|formatters|floatingPanel)\.ts|constants\/platforms\.ts)/.test(id)) return 'account-display'
           if (/\/src\/api\/admin\/(index|accounts|groups|payment|affiliates)\.ts$/.test(id)) {
             return 'console-admin-api'
           }

@@ -37,7 +37,8 @@ export function useRoutePrefetch(router: Router, access: Access) {
     const load = component as () => Promise<unknown>
     pending.add(path)
     try {
-      await Promise.all([load(), preloadRouteLocale(target, access.isAdmin)])
+      // Start shared translations ahead of the first view's small dependencies.
+      await Promise.all([preloadRouteLocale(target, access.isAdmin), load()])
     } catch {
       if (active === path) active = ''
     } finally {

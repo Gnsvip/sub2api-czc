@@ -160,7 +160,7 @@ async function visit(admin, latency, compare = false) {
   await context.close()
 }
 
-async function navigationChecks() {
+async function navigationChecks(file) {
   const checks = []
   const userChecks = []
   for (const mode of ['guest', 'user', 'admin', 'admin-hover']) {
@@ -231,7 +231,7 @@ async function navigationChecks() {
     await page.close()
   }
   checks.push(...userChecks)
-  writeFileSync(out + '/navigation.json', JSON.stringify(checks, null, 2))
+  writeFileSync(out + '/' + file, JSON.stringify(checks, null, 2))
   if (checks.some(x => x.errors.length)) process.exitCode = 1
 }
 try {
@@ -240,7 +240,11 @@ try {
   for (const admin of [false, true]) await visit(admin, 250, true)
   if (results.some(x => !x.ready || !x.fcp || !x.lcp || x.errors.length)) process.exitCode = 1
   normalized = false
-  await navigationChecks()
+  // Use independent contexts for every pass. Preserve the first trace and
+  // both repeats so a single fast or slow Playwright click cannot hide jitter.
+  for (const file of ['navigation.json', 'navigation-2.json', 'navigation-3.json']) {
+    await navigationChecks(file)
+  }
 } finally {
   await browser.close()
   server.close()

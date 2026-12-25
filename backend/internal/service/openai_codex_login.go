@@ -696,5 +696,8 @@ func (s *OpenAIOAuthService) CompleteCodexLogin(ctx context.Context, id int64, w
 	if s.codexLoginCredentialsChanged != nil {
 		s.codexLoginCredentialsChanged(ctx, a)
 	}
+	if astra.Definitive() && s.codexLoginAstraCommitted != nil {
+		s.codexLoginAstraCommitted(context.WithoutCancel(ctx), a.ID, astra)
+	}
 	return &ExcelLoginTask{ID: id, AccountID: a.ID, OAuthProfile: "codex", Status: "succeeded", Stage: CodexLoginCompletionStage(safe, astra, freePlan)}, nil
 }

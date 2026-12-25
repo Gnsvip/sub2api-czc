@@ -935,19 +935,26 @@ func TestCodexLoginAstraGateBeforeCredentialCommit(t *testing.T) {
 			} else if tc.initial {
 				repo.task.WorkspaceReview = CodexWorkspaceReview{Mode: "initial", Reason: "unique_premium", Selected: "acct-1", Choices: []CodexWorkspaceChoice{{ID: "personal", Plan: "free"}, {ID: "acct-1", Plan: codexBusinessPremium}}}
 			}
-			verified, probed := false, false
+			verified := false
+			probes, published := 0, 0
+			grant.oauth.codexLoginAstraCommitted = func(_ context.Context, id int64, result *CodexLoginAstraResult) {
+				require.Equal(t, int64(42), id)
+				require.Equal(t, 1, repo.finished)
+				require.Same(t, repo.astra, result)
+				published++
+			}
 			grant.oauth.codexLoginVerify = func(context.Context, *Account) error { verified = true; return nil }
 			credentials := codexLoginTestCredentials(t, openai.ClientID, "acct-1", "user-1", "user@example.com", tc.plan)
 			credentials["plan_type"] = tc.reportedPlan
 			if !tc.unavailable {
 				grant.oauth.codexLoginAstraProbe = func(ctx context.Context, candidate *Account) CodexLoginAstraResult {
-					probed = true
+					probes++
 					require.True(t, verified)
 					require.Zero(t, repo.finished, "no new token or routing state is committed before the probe")
 					require.Equal(t, credentials["access_token"], candidate.GetCredential("access_token"))
 					_, bounded := ctx.Deadline()
 					require.True(t, bounded)
-					return CodexLoginAstraResult{Verdict: tc.verdict, SampledAt: time.Now()}
+					return CodexLoginAstraResult{Verdict: tc.verdict, StartedAt: time.Now(), SampledAt: time.Now()}
 				}
 			}
 			result, err := grant.oauth.CompleteCodexLogin(context.Background(), 9, "worker", credentials)
@@ -955,7 +962,11 @@ func TestCodexLoginAstraGateBeforeCredentialCommit(t *testing.T) {
 			require.Equal(t, "succeeded", result.Status)
 			require.Equal(t, tc.stage, result.Stage)
 			require.True(t, verified, "Free still requires successful identity and connectivity verification")
-			require.Equal(t, !tc.initial && !tc.unavailable && tc.plan != "free", probed)
+			if !tc.initial && !tc.unavailable && tc.plan != "free" {
+				require.Equal(t, 1, probes)
+			} else {
+				require.Zero(t, probes)
+			}
 			require.Equal(t, 1, repo.finished)
 			require.Equal(t, credentials["access_token"], repo.write["access_token"])
 			require.Equal(t, tc.plan, repo.write["plan_type"])
@@ -967,6 +978,16 @@ func TestCodexLoginAstraGateBeforeCredentialCommit(t *testing.T) {
 				require.Equal(t, tc.verdict == "healthy", repo.astra.Healthy())
 				require.Equal(t, tc.verdict == "healthy" || tc.verdict == "degraded", repo.astra.Definitive())
 			}
+			if !repo.astra.Definitive() {
+				require.Zero(t, published)
+				return
+			}
+			require.Equal(t, 1, published)
+			repo.allowFinish, repo.finished = false, 0
+			_, err = grant.oauth.CompleteCodexLogin(context.Background(), 9, "worker", credentials)
+			require.Error(t, err)
+			require.Equal(t, 1, repo.finished)
+			require.Equal(t, 1, published, "a failed compare-and-swap cannot publish a verdict")
 		})
 	}
 }

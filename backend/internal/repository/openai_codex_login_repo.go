@@ -298,12 +298,14 @@ func (r *openAIExcelOAuthRepository) FinishCodexLogin(ctx context.Context, id in
 	}
 	var lockedReview []byte
 	var preferred string
-	err = tx.QueryRowContext(ctx, `SELECT t.workspace_review,c.preferred_workspace_id FROM openai_excel_login_tasks t JOIN openai_codex_login_configs c ON c.account_id=t.account_id JOIN accounts a ON a.id=t.account_id
+	var manual bool
+	err = tx.QueryRowContext(ctx, `SELECT t.workspace_review,c.preferred_workspace_id,COALESCE(t.expected_account_state->'manual_authorization'='true'::jsonb,FALSE)
+ FROM openai_excel_login_tasks t JOIN openai_codex_login_configs c ON c.account_id=t.account_id JOIN accounts a ON a.id=t.account_id
  WHERE t.id=$1 AND t.oauth_profile='codex' AND t.worker_id=$2 AND t.status='running' AND t.created_at>NOW()-INTERVAL '30 minutes' AND c.revision=t.config_revision
  AND MD5(a.credentials::text)=t.expected_credentials_hash
  AND `+codexLoginTaskWithinExpirySQL+`
  AND `+codexLoginAccountStateSQL+`=(t.expected_account_state-'manual_authorization')
- AND (COALESCE(a.credentials->>'chatgpt_account_id','')<>'' OR c.preferred_workspace_id='' OR c.preferred_workspace_id=$3) FOR UPDATE OF c,t`, id, worker, tokenInfo.ChatGPTAccountID).Scan(&lockedReview, &preferred)
+ AND (COALESCE(a.credentials->>'chatgpt_account_id','')<>'' OR c.preferred_workspace_id='' OR c.preferred_workspace_id=$3) FOR UPDATE OF c,t`, id, worker, tokenInfo.ChatGPTAccountID).Scan(&lockedReview, &preferred, &manual)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -347,13 +349,10 @@ func (r *openAIExcelOAuthRepository) FinishCodexLogin(ctx context.Context, id in
 		if err := json.Unmarshal(extraJSON, &extra); err != nil {
 			return false, err
 		}
-		if history := astra.History(extra[service.OpenAIAstraPolicyExtraKey]); history != nil {
-			probeExtra[service.OpenAIAstraPolicyExtraKey] = history
-			if !astra.Healthy() && (recoverState || status == service.StatusActive) {
-				if err := applyDegradedLoginGroup(ctx, tx, accountID, astra, extra, probeExtra); err != nil {
-					return false, err
-				}
-			}
+		autoRecovery := recoverState && !manual
+		move := autoRecovery || (!astra.Healthy() && (recoverState || status == service.StatusActive))
+		if err := applyCodexLoginAstra(ctx, tx, accountID, astra, extra, probeExtra, autoRecovery, move); err != nil {
+			return false, err
 		}
 	}
 	probeJSON, err := json.Marshal(probeExtra)
@@ -388,17 +387,26 @@ func (r *openAIExcelOAuthRepository) FinishCodexLogin(ctx context.Context, id in
 	return true, tx.Commit()
 }
 
-// Move before publishing the recovered account. Waiting for the next periodic
-// probe could route degraded traffic to normal groups. The account is locked
-// and the new definitive point has already passed the history check.
-func applyDegradedLoginGroup(ctx context.Context, tx *sql.Tx, id int64, astra *service.CodexLoginAstraResult, extra, write map[string]any) error {
-	if extra[service.OpenAIAstraProbeEnabledExtraKey] == false || astra.StartedAt.IsZero() {
+// Order both the verdict and group move under the same lock as the credential
+// write. An older probe finishing late must not publish a contradictory result.
+func applyCodexLoginAstra(ctx context.Context, tx *sql.Tx, id int64, astra *service.CodexLoginAstraResult, extra, write map[string]any, autoRecovery, move bool) error {
+	history := astra.History(extra[service.OpenAIAstraPolicyExtraKey], autoRecovery)
+	if history == nil {
+		return nil
+	}
+	if !move || astra.StartedAt.IsZero() {
+		write[service.OpenAIAstraPolicyExtraKey] = history
 		return nil
 	}
 	sample := service.TiboAutoGroupSample{Verdict: astra.Verdict, StartedAt: astra.StartedAt, CompletedAt: astra.SampledAt}
 	newer, err := newerTiboGroupSample(extra, sample)
 	if err != nil || !newer {
 		return err
+	}
+	write[service.OpenAIAstraPolicyExtraKey] = history
+	write[tiboAutoGroupSampleKey] = tiboGroupSampleMarker(sample)
+	if extra[service.OpenAIAstraProbeEnabledExtraKey] == false {
+		return nil
 	}
 	if extra == nil {
 		extra = make(map[string]any)
@@ -407,7 +415,6 @@ func applyDegradedLoginGroup(ctx context.Context, tx *sql.Tx, id int64, astra *s
 	if err != nil {
 		return err
 	}
-	write[tiboAutoGroupSampleKey] = tiboGroupSampleMarker(sample)
 	if !moved {
 		return nil
 	}

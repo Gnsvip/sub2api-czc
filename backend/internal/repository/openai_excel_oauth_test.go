@@ -809,6 +809,63 @@ INSERT INTO groups(id) VALUES (42),(97),(82),(66)`)
 				})
 			}
 		})
+		t.Run("automatic recovery confirms Astra and restores original groups during cooldown", func(t *testing.T) {
+			const id int64 = 1430
+			newAccount(id, true, false)
+			_, err := db.Exec(`INSERT INTO account_groups(account_id,group_id,priority) VALUES ($1,42,1),($1,97,2),($1,66,3)`, id)
+			require.NoError(t, err)
+			recoverWith := func(verdict string, started time.Time, manual bool) time.Time {
+				t.Helper()
+				_, err := db.Exec(`UPDATE accounts SET status='error',error_message='Unauthorized (401): expired credentials',
+ schedulable=FALSE,extra=extra||'{"openai_codex_auth_auto_paused":true}'::jsonb WHERE id=$1`, id)
+				require.NoError(t, err)
+				task, err := repo.QueueCodexLogin(ctx, id, manual)
+				require.NoError(t, err)
+				require.NotNil(t, task)
+				claimed, err := repo.ClaimCodexLogin(ctx, "recovery-groups")
+				require.NoError(t, err)
+				require.NotNil(t, claimed)
+				require.Equal(t, task.ID, claimed.ID)
+				probe := &service.CodexLoginAstraResult{Verdict: verdict, StartedAt: started, SampledAt: time.Now()}
+				ok, err := repo.FinishCodexLogin(ctx, task.ID, "recovery-groups", codexCandidate, probe)
+				require.NoError(t, err)
+				require.True(t, ok)
+				return probe.SampledAt
+			}
+			read := func(wantGroups, wantVerdict string, checked time.Time, points int) string {
+				t.Helper()
+				var groups, verdict, stamp, until string
+				var schedulable bool
+				var count int
+				require.NoError(t, db.QueryRow(`SELECT schedulable,policy->>'verdict',policy->>'checked_at',
+ COALESCE(policy->>'degraded_cooldown_until',''),jsonb_array_length(policy->'recent_samples')
+ FROM (SELECT schedulable,extra->'codex_tibo_verdict:http' AS policy FROM accounts WHERE id=$1) AS a`, id).
+					Scan(&schedulable, &verdict, &stamp, &until, &count))
+				require.True(t, schedulable)
+				require.Equal(t, wantVerdict, verdict)
+				require.Equal(t, checked.UTC().Format(time.RFC3339Nano), stamp)
+				require.Equal(t, points, count)
+				require.NoError(t, db.QueryRow(`SELECT string_agg(group_id::text||':'||priority::text,',' ORDER BY group_id) FROM account_groups WHERE account_id=$1`, id).Scan(&groups))
+				require.Equal(t, wantGroups, groups)
+				return until
+			}
+			degraded := recoverWith("degraded", time.Now().Add(-time.Second), false)
+			deadline := read("66:3,82:1", "degraded", degraded, 1)
+			until, err := time.Parse(time.RFC3339Nano, deadline)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, until.Sub(degraded), 8*time.Hour)
+			require.LessOrEqual(t, until.Sub(degraded), 12*time.Hour)
+			// Finishing later is not enough to supersede a newer probe.
+			recoverWith("healthy", degraded.Add(-time.Minute), false)
+			require.Equal(t, deadline, read("66:3,82:1", "degraded", degraded, 1))
+			recoverWith("healthy", time.Now(), true)
+			require.Equal(t, deadline, read("66:3,82:1", "degraded", degraded, 2))
+			healthy := recoverWith("healthy", time.Now(), false)
+			require.Empty(t, read("42:1,66:3,97:2", "healthy", healthy, 3))
+			var events int
+			require.NoError(t, db.QueryRow(`SELECT count(*) FROM scheduler_outbox WHERE account_id=$1 AND event_type=$2`, id, service.SchedulerOutboxEventAccountGroupsChanged).Scan(&events))
+			require.Equal(t, 2, events)
+		})
 		t.Run("fresh Astra result gates recovery and retains successful authorization", func(t *testing.T) {
 			for i, tc := range []struct {
 				name, verdict   string

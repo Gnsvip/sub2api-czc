@@ -710,6 +710,7 @@ func NewOpenAIGatewayService(
 				return err
 			}
 			oauth.codexLoginAstraProbe = svc.probeCodexLoginAstra
+			oauth.codexLoginAstraCommitted = svc.syncCodexLoginAstra
 		}
 	}
 	svc.logOpenAIWSModeBootstrap()

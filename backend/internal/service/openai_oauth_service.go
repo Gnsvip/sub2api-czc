@@ -20,6 +20,7 @@ type OpenAIOAuthService struct {
 	codexLoginCredentialsChanged func(context.Context, *Account)
 	codexLoginVerify             func(context.Context, *Account) error
 	codexLoginAstraProbe         func(context.Context, *Account) CodexLoginAstraResult
+	codexLoginAstraCommitted     func(context.Context, int64, *CodexLoginAstraResult)
 	excelGrants                  *OpenAIExcelOAuthService
 	sessionStore                 *openai.SessionStore
 	proxyRepo                    ProxyRepository

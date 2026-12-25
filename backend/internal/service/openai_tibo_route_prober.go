@@ -208,12 +208,19 @@ func (s *OpenAIGatewayService) recordOpenAITiboSample(state *openAITiboAccountSt
 	now := time.Now()
 	state.mu.Lock()
 	r := state.route(route)
+	done := r.done
+	r.inflight, r.done = false, nil
+	if !sample.startedAt.IsZero() && sample.startedAt.Before(r.recoveredAt) {
+		state.mu.Unlock()
+		if done != nil {
+			close(done)
+		}
+		return
+	}
 	before := r.effective(now, cfg)
 	transition := r.observe(sample, now, cfg)
 	r.interval = cfg.interval
 	r.scheduleNext(route, now, cfg)
-	done := r.done
-	r.inflight, r.done = false, nil
 	if transition.flipped && transition.from != "" {
 		r.flips = append(pruneOpenAITiboWindow(r.flips, now), now)
 	}
@@ -318,12 +325,7 @@ func parseOpenAITiboVerdictRecord(raw any) (openAITiboVerdictRecord, bool) {
 	return record, true
 }
 
-func (s *OpenAIGatewayService) persistOpenAITiboVerdict(accountID int64, route openAITiboRoute, record openAITiboVerdictRecord, samples []openAITiboRecentSample, fresh ...TiboAutoGroupSample) error {
-	if s == nil || s.accountRepo == nil {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+func (record openAITiboVerdictRecord) history(samples []openAITiboRecentSample) map[string]any {
 	value := map[string]any{"model": record.Model, "recent_samples": encodeOpenAITiboRecentSamples(samples)}
 	if record.Verdict.definitive() && !record.CheckedAt.IsZero() {
 		value["verdict"] = string(record.Verdict)
@@ -333,7 +335,16 @@ func (s *OpenAIGatewayService) persistOpenAITiboVerdict(accountID int64, route o
 			value["degraded_cooldown_until"] = record.DegradedCooldownUntil.UTC().Format(time.RFC3339Nano)
 		}
 	}
-	updates := map[string]any{openAITiboVerdictExtraKey(route): value}
+	return value
+}
+
+func (s *OpenAIGatewayService) persistOpenAITiboVerdict(accountID int64, route openAITiboRoute, record openAITiboVerdictRecord, samples []openAITiboRecentSample, fresh ...TiboAutoGroupSample) error {
+	if s == nil || s.accountRepo == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	updates := map[string]any{openAITiboVerdictExtraKey(route): record.history(samples)}
 	var err error
 	if repo, ok := s.accountRepo.(TiboAutoGroupRepository); ok && len(fresh) == 1 {
 		err = repo.PersistTiboProbeResult(ctx, accountID, updates, fresh[0])
@@ -437,6 +448,43 @@ func (r *openAITiboRouteState) restoreSamples(raw any, now time.Time) {
 		r.persistedSampleAt, r.lastSampleAt = last.At, last.At
 		r.lastSample = openAITiboProbeSample{verdict: last.Verdict}
 	}
+}
+
+// Only publish a verdict that the login transaction actually confirmed. A
+// manual login or superseded sample can append history without confirming it.
+func (s *OpenAIGatewayService) syncCodexLoginAstra(ctx context.Context, id int64, result *CodexLoginAstraResult) {
+	account, err := s.latestOpenAITiboAccount(ctx, id)
+	if err != nil {
+		logger.L().Warn("openai_tibo reload after Codex login failed", zap.Int64("account_id", id), zap.Error(err))
+		return
+	}
+	raw := account.Extra[OpenAIAstraPolicyExtraKey]
+	record, ok := parseOpenAITiboVerdictRecord(raw)
+	if !ok || !record.CheckedAt.Equal(result.SampledAt) || string(record.Verdict) != result.Verdict {
+		return
+	}
+	now := time.Now()
+	cfg := s.openAITiboConfigForAccount(account)
+	hold := s.openAITiboHoldFor(s.withOpenAIQuotaAutoPauseContext(ctx), account, now)
+	state := s.openAITiboAccountState(id)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	r := &state.http
+	if !record.CheckedAt.After(r.recoveredAt) || (r.lastSampleAt.After(record.CheckedAt) &&
+		(r.lastSample.startedAt.IsZero() || !r.lastSample.startedAt.Before(result.StartedAt))) {
+		return
+	}
+	// Retain hourly budgets, counters and any in-flight completion channel.
+	r.pending, r.pendingSince, r.dwellDeferred = nil, time.Time{}, false
+	r.unknownStreak, r.clientErrorStreak = 0, 0
+	r.recoveredAt, r.interval = record.CheckedAt, cfg.interval
+	r.restoreVerdict(record, record.cooldownUntil(id))
+	r.restoreSamples(raw, now)
+	r.applyHold(hold)
+	if r.degradedCooldownUntil.IsZero() {
+		r.nextProbeAt = record.CheckedAt.Add(openAITiboCadenceDelay(cfg))
+	}
+	state.lastUsedAt = now
 }
 
 // seedOpenAITiboStateLocked adopts persisted verdicts for routes this process

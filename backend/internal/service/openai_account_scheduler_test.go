@@ -3001,7 +3001,7 @@ func TestOpenAIGatewayService_SelectAccountWithScheduler_UsesAccountPriorityWith
 }
 
 func TestOpenAI429RouteFallbackUsesOriginalScheduler(t *testing.T) {
-	const model = "gpt-5.1"
+	const requested = "gpt-5.1"
 	for _, mode := range []string{"legacy", "batch", "advanced"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
@@ -3018,9 +3018,14 @@ func TestOpenAI429RouteFallbackUsesOriginalScheduler(t *testing.T) {
 				concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{}),
 				rateLimitService:   newOpenAIAdvancedSchedulerRateLimitService(strconv.FormatBool(mode == "advanced"), "false", "false"),
 			}
+			// Failures are keyed by the outbound model. Keep passing the client
+			// alias to selection to exercise the same mapping as /v1/responses.
+			model := canonicalOpenAIAccountSchedulingModel(&accounts[0], requested)
+			require.NotEmpty(t, model)
+			require.Equal(t, model, canonicalOpenAIAccountSchedulingModel(&accounts[1], requested))
 			pick := func(session string, excluded map[int64]struct{}, want int64) {
 				t.Helper()
-				got, decision, err := svc.SelectAccountWithScheduler(context.Background(), nil, "", session, model, excluded, OpenAIUpstreamTransportAny, false)
+				got, decision, err := svc.SelectAccountWithScheduler(context.Background(), nil, "", session, requested, excluded, OpenAIUpstreamTransportAny, false)
 				if want == 0 {
 					require.ErrorIs(t, err, ErrNoAvailableAccounts)
 					require.Nil(t, got)
@@ -3043,7 +3048,7 @@ func TestOpenAI429RouteFallbackUsesOriginalScheduler(t *testing.T) {
 			pick("", nil, 41002) // Healthy priority 2 wins over limited priority 1.
 			if mode == "legacy" {
 				svc.concurrencyService = NewConcurrencyService(schedulerTestConcurrencyCache{acquireResults: map[int64]bool{41002: false}})
-				got, _, err := svc.SelectAccountWithScheduler(context.Background(), nil, "", "", model, nil, OpenAIUpstreamTransportAny, false)
+				got, _, err := svc.SelectAccountWithScheduler(context.Background(), nil, "", "", requested, nil, OpenAIUpstreamTransportAny, false)
 				require.NoError(t, err)
 				require.NotNil(t, got)
 				require.NotNil(t, got.WaitPlan)
@@ -3090,7 +3095,7 @@ func TestOpenAI429RouteFallbackSingleSetupToken(t *testing.T) {
 		concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{}),
 	}
 	const model = "gpt-5.1"
-	svc.getOpenAIAccountModelTransientState().recordRouteLimit(account.ID, model, time.Now(), time.Minute)
+	svc.getOpenAIAccountModelTransientState().recordRouteLimit(account.ID, canonicalOpenAIAccountSchedulingModel(&account, model), time.Now(), time.Minute)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	got, _, err := svc.SelectAccountWithScheduler(ctx, nil, "", "", model, nil, OpenAIUpstreamTransportAny, false)

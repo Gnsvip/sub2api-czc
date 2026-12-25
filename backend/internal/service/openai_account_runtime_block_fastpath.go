@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/tidwall/gjson"
 )
 
 const (
@@ -35,10 +37,22 @@ const (
 	openAIOAuth429Quota5h
 	openAIOAuth429Quota7d
 	openAIOAuth429QuotaReset
+	openAIOAuth429UsageLimit
+	openAIOAuth429Route
 )
 
-// classifyOpenAIOAuth429 区分账号配额耗尽信号与普通瞬时 429。只有窗口达到
-// 100% 或响应体明确给出 reset 时间时，才视为配额限流信号。
+const openAIRouteLimitCode = "route_rate_limit_exceeded"
+
+func isOpenAIRouteLimit(body []byte) bool {
+	for _, path := range []string{"error.code", "response.error.code", "detail.code", "code"} {
+		if strings.EqualFold(strings.TrimSpace(gjson.GetBytes(body, path).String()), openAIRouteLimitCode) {
+			return true
+		}
+	}
+	return false
+}
+
+// Explicit quota evidence takes priority over a short-lived route rejection.
 func classifyOpenAIOAuth429(headers http.Header, responseBody []byte) (openAIOAuth429Disposition, *time.Time) {
 	if snapshot := ParseCodexRateLimitHeaders(headers); snapshot != nil {
 		if normalized := snapshot.Normalize(); normalized != nil {
@@ -66,6 +80,14 @@ func classifyOpenAIOAuth429(headers http.Header, responseBody []byte) (openAIOAu
 	if resetUnix := parseOpenAIRateLimitResetTime(responseBody); resetUnix != nil {
 		resetAt := time.Unix(*resetUnix, 0)
 		return openAIOAuth429QuotaReset, &resetAt
+	}
+	for _, path := range []string{"error.code", "error.type", "response.error.code", "response.error.type"} {
+		if strings.EqualFold(strings.TrimSpace(gjson.GetBytes(responseBody, path).String()), "usage_limit_reached") {
+			return openAIOAuth429UsageLimit, nil
+		}
+	}
+	if isOpenAIRouteLimit(responseBody) {
+		return openAIOAuth429Route, nil
 	}
 	return openAIOAuth429Transient, nil
 }
@@ -103,7 +125,8 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 	}
 	// Capacity shedding describes this request, not account health. Keep the
 	// account schedulable while the request-local retry budget handles recovery.
-	if account != nil && account.Platform == PlatformOpenAI && isOpenAIRequestScopedCapacityShed("", responseBody) {
+	routeLimit := statusCode == http.StatusTooManyRequests && isOpenAIOAuthAccount(account) && isOpenAIRouteLimit(responseBody)
+	if !routeLimit && account != nil && account.Platform == PlatformOpenAI && isOpenAIRequestScopedCapacityShed("", responseBody) {
 		// An explicit model-scoped rule overrides the default retry policy without
 		// turning a request-level overload into an account-wide health failure.
 		model := firstRequestedModel(canonicalModel)
@@ -138,7 +161,7 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 		return false
 	}
 
-	if isOpenAIImageRateLimitError(statusCode, responseBody) {
+	if !routeLimit && isOpenAIImageRateLimitError(statusCode, responseBody) {
 		if s != nil && s.rateLimitService != nil {
 			_ = s.rateLimitService.HandleOpenAIImageRateLimit(stateCtx, account, statusCode, headers, responseBody)
 		}
@@ -176,6 +199,22 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 		return true
 	}
 	if statusCode == http.StatusTooManyRequests {
+		if routeLimit {
+			if disposition, _ := classifyOpenAIOAuth429(headers, responseBody); disposition == openAIOAuth429Route {
+				// Explicit account rules above win. Do not feed route rejections
+				// into the account-wide 429 counter or same-account retry window.
+				delay, _ := parseUpstreamRetryAfterDelay(headers, responseBody)
+				if delay <= 0 {
+					delay = openAIModelTransientShortCooldown
+				}
+				model := firstRequestedModel(canonicalModel)
+				if !openAI429CooldownDisabledForAccount(account) && model != "" {
+					s.getOpenAIAccountModelTransientState().recordRouteLimit(account.ID, model, time.Now(), delay)
+					slog.Warn("openai_route_rate_limited", "account_id", account.ID, "model", model, "cooldown_ms", delay.Milliseconds())
+				}
+				return false
+			}
+		}
 		s.markOpenAIOAuth429RateLimited(stateCtx, account, headers, responseBody)
 	}
 	if s.rateLimitService == nil {

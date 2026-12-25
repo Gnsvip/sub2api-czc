@@ -706,3 +706,49 @@ func TestShouldStopOpenAIOAuth429Failover_TracksOneGrokFollowupAttempt(t *testin
 	require.False(t, svc.ShouldStopOpenAIOAuth429Failover(account, http.StatusTooManyRequests, 0, &state))
 	require.False(t, svc.ShouldStopOpenAIOAuth429Failover(apiKeyAccount, http.StatusTooManyRequests, 2, &state))
 }
+
+func TestOpenAI429RouteCooldownIndependentOfOtherSuccess(t *testing.T) {
+	const model = "gpt-6.3-astra"
+	for _, typ := range []string{AccountTypeOAuth, AccountTypeSetupToken} {
+		t.Run(typ, func(t *testing.T) {
+			account := &Account{ID: 12859, Platform: PlatformOpenAI, Type: typ}
+			svc := &OpenAIGatewayService{}
+			body := []byte(`{"error":{"code":"route_rate_limit_exceeded","message":"Rate limit exceeded"}}`)
+			headers := http.Header{"Retry-After": {"45"}}
+			now := time.Now()
+			require.False(t, svc.handleOpenAIAccountUpstreamError(context.Background(), account, 429, headers, body, model))
+			failure := svc.newOpenAIAccountFailoverError(account, 429, headers, body, "Rate limit exceeded", false, false)
+			require.True(t, failure.ShouldRetryNextAccount())
+			require.False(t, failure.RetryableOnSameAccount)
+			require.Zero(t, failure.SameAccountRetryDeadline)
+			require.Equal(t, 45*time.Second, failure.UpstreamRetryAfter)
+			require.Zero(t, svc.openAIOAuth429RetryDeadline(account))
+			require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
+			require.True(t, svc.isOpenAIAccountRequestRuntimeBlocked(account, model, false))
+			require.False(t, svc.isOpenAIAccountRequestRuntimeBlocked(account, "gpt-6.2-astra", false))
+			svc.ReportOpenAIAccountScheduleResult(account, model, true, nil)
+			svc.handleOpenAIAccountUpstreamError(context.Background(), account, 429, nil, body, model)
+			state := svc.getOpenAIAccountModelTransientState()
+			require.True(t, state.isBlocked(account.ID, model, now.Add(40*time.Second)))
+			require.False(t, state.isBlocked(account.ID, model, now.Add(46*time.Second)))
+			require.False(t, state.isBlocked(12860, model, now))
+		})
+	}
+}
+
+func TestOpenAI429RouteStreamAndQuotaClassification(t *testing.T) {
+	account := &Account{ID: 12859, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	svc := &OpenAIGatewayService{}
+	body := []byte(`{"type":"response.failed","response":{"error":{"code":"route_rate_limit_exceeded"}}}`)
+	headers := http.Header{"Retry-After": {"60"}, "X-Codex-Primary-Used-Percent": {"100"}}
+	status, disabled := svc.handleOpenAIStreamTerminalAccountSideEffects(nil, account, body, "", headers, "gpt-6.3-astra")
+	require.Equal(t, 429, status)
+	require.False(t, disabled)
+	require.True(t, svc.getOpenAIAccountModelTransientState().isBlocked(account.ID, "gpt-6.3-astra", time.Now().Add(50*time.Second)))
+	disposition, _ := classifyOpenAIOAuth429(headers, body)
+	require.NotEqual(t, openAIOAuth429Route, disposition, "actual HTTP quota evidence takes priority")
+	disposition, _ = classifyOpenAIOAuth429(nil, []byte(`{"error":{"message":"route_rate_limit_exceeded"}}`))
+	require.Equal(t, openAIOAuth429Transient, disposition)
+	disposition, _ = classifyOpenAIOAuth429(nil, []byte(`{"error":{"code":"usage_limit_reached"}}`))
+	require.Equal(t, openAIOAuth429UsageLimit, disposition)
+}

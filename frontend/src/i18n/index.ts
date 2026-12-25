@@ -79,7 +79,10 @@ let active: Pack[] = ['common']
 let pending: Pack[] | undefined
 let switchId = 0
 
-type PackTarget = Pick<RouteLocationNormalized, 'name' | 'path' | 'meta'>
+// router.resolve() can return null for an unnamed match before navigation.
+type PackTarget = Pick<RouteLocationNormalized, 'path' | 'meta'> & {
+  name?: RouteLocationNormalized['name'] | null
+}
 function routePacks(to: PackTarget, isAdmin: boolean): Pack[] {
   const packs: Pack[] = ['common']
   if (isAdmin) packs.push('staff')

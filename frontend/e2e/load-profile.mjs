@@ -174,6 +174,8 @@ async function navigationChecks() {
           ['/admin/accounts', 'main input'], ['/admin/usage', '[data-testid="usage-detail-tab"]'], ['/admin/dashboard', 'main .card .text-xl']]
       : role === 'guest' ? [['/login', 'input[type="password"]'], ['/register', 'input[type="password"]']]
         : [['/dashboard', 'main .card .text-xl']]
+    // After returning to the dashboard, repeat the same direct clicks with loaded chunks.
+    if (mode === 'admin') routes.push(...routes.slice(1))
     for (const [path, selector] of routes) {
       let start = Date.now()
       const from = requests.length

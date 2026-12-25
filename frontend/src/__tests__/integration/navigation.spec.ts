@@ -89,8 +89,6 @@ const TestApp = defineComponent({
 
 describe('Navigation Integration Tests', () => {
   let router: Router
-  let originalRequestIdleCallback: typeof window.requestIdleCallback
-  let originalCancelIdleCallback: typeof window.cancelIdleCallback
 
   beforeEach(() => {
     // 设置 Pinia
@@ -101,22 +99,11 @@ describe('Navigation Integration Tests', () => {
 
     // 创建新的路由实例
     router = createTestRouter()
-
-    // Mock requestIdleCallback
-    originalRequestIdleCallback = window.requestIdleCallback
-    originalCancelIdleCallback = window.cancelIdleCallback
-
-    vi.stubGlobal('requestIdleCallback', (cb: IdleRequestCallback) => {
-      const id = setTimeout(() => cb({ didTimeout: false, timeRemaining: () => 50 }), 0)
-      return id
-    })
-    vi.stubGlobal('cancelIdleCallback', (id: number) => clearTimeout(id))
   })
 
   afterEach(() => {
     vi.restoreAllMocks()
-    window.requestIdleCallback = originalRequestIdleCallback
-    window.cancelIdleCallback = originalCancelIdleCallback
+    vi.useRealTimers()
   })
 
   describe('完整页面导航流程', () => {
@@ -192,81 +179,55 @@ describe('Navigation Integration Tests', () => {
   })
 
   describe('路由预加载', () => {
-    it('导航后应该触发相关路由预加载', async () => {
-      const routePrefetch = useRoutePrefetch()
-      const triggerSpy = vi.spyOn(routePrefetch, 'triggerPrefetch')
-
-      // 设置 afterEach 守卫
-      router.afterEach((to) => {
-        routePrefetch.triggerPrefetch(to)
-      })
-
-      const wrapper = mount(TestApp, {
-        global: {
-          plugins: [router]
-        }
-      })
-
-      await router.isReady()
+    async function prepareLinks() {
+      const keys = vi.fn(async () => MockKeys)
+      const usage = vi.fn(async () => MockUsage)
+      router.addRoute({ path: '/keys', name: 'Keys', component: keys })
+      router.addRoute({ path: '/usage', name: 'Usage', component: usage })
+      const prefetch = useRoutePrefetch(router, { isAuthenticated: true, isAdmin: false })
       await router.push('/dashboard')
-      await flushPromises()
+      vi.useFakeTimers()
+      return { keys, usage, prefetch }
+    }
 
-      // 应该触发预加载
-      expect(triggerSpy).toHaveBeenCalled()
-
-      wrapper.unmount()
+    it('导航本身不加载邻页，聚焦时只加载目标路由且不导航', async () => {
+      const { keys, usage, prefetch } = await prepareLinks()
+      const guard = vi.fn(() => true)
+      router.beforeEach(guard)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(keys).not.toHaveBeenCalled()
+      prefetch.schedule('/keys', new Event('focus'))
+      await vi.advanceTimersByTimeAsync(100)
+      expect(keys).toHaveBeenCalledTimes(1)
+      expect(usage).not.toHaveBeenCalled()
+      expect(guard).not.toHaveBeenCalled()
+      expect(router.currentRoute.value.path).toBe('/dashboard')
+      await router.push('/keys')
+      expect(guard).toHaveBeenCalledTimes(1)
+      expect(router.currentRoute.value.path).toBe('/keys')
     })
 
-    it('已预加载的路由不应重复预加载', async () => {
-      const routePrefetch = useRoutePrefetch()
-
-      const wrapper = mount(TestApp, {
-        global: {
-          plugins: [router]
-        }
-      })
-
-      await router.isReady()
-      await router.push('/dashboard')
-      await flushPromises()
-
-      // 手动触发预加载
-      routePrefetch.triggerPrefetch(router.currentRoute.value)
-      await new Promise((resolve) => setTimeout(resolve, 100))
-
-      const prefetchedCount = routePrefetch.prefetchedRoutes.value.size
-
-      // 再次触发相同路由预加载
-      routePrefetch.triggerPrefetch(router.currentRoute.value)
-      await new Promise((resolve) => setTimeout(resolve, 100))
-
-      // 预加载数量不应增加
-      expect(routePrefetch.prefetchedRoutes.value.size).toBe(prefetchedCount)
-
-      wrapper.unmount()
+    it('已预加载的路由不应因鼠标移动重复预加载', async () => {
+      const { keys, prefetch } = await prepareLinks()
+      const mouse = Object.assign(new Event('pointermove'), { pointerType: 'mouse' })
+      prefetch.schedule('/keys', mouse)
+      await vi.advanceTimersByTimeAsync(100)
+      prefetch.schedule('/keys', mouse)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(keys).toHaveBeenCalledTimes(1)
     })
 
-    it('路由变化时应取消之前的预加载任务', async () => {
-      const routePrefetch = useRoutePrefetch()
-
-      const wrapper = mount(TestApp, {
-        global: {
-          plugins: [router]
-        }
-      })
-
-      await router.isReady()
-
-      // 触发预加载
-      routePrefetch.triggerPrefetch(router.currentRoute.value)
-
-      // 立即导航到新路由（这会在内部调用 cancelPendingPrefetch）
-      routePrefetch.triggerPrefetch({ path: '/keys' } as any)
-
-      // 由于 triggerPrefetch 内部调用 cancelPendingPrefetch，检查是否有预加载被正确管理
-      expect(routePrefetch.prefetchedRoutes.value.size).toBeLessThanOrEqual(2)
-
-      wrapper.unmount()
+    it('快速切换焦点或离开时取消之前的预加载任务', async () => {
+      const { keys, usage, prefetch } = await prepareLinks()
+      prefetch.schedule('/keys', new Event('focus'))
+      prefetch.schedule('/usage', new Event('focus'))
+      await vi.advanceTimersByTimeAsync(100)
+      expect(keys).not.toHaveBeenCalled()
+      expect(usage).toHaveBeenCalledTimes(1)
+      prefetch.schedule('/keys', new Event('focus'))
+      prefetch.cancel()
+      await vi.advanceTimersByTimeAsync(100)
+      expect(keys).not.toHaveBeenCalled()
     })
   })
 

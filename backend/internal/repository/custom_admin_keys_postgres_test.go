@@ -245,6 +245,36 @@ UPDATE accounts SET extra='{"codex_7d_used_percent":100,"codex_7d_reset_at":"209
 	require.NoError(t, err)
 	require.Contains(t, detail.HTML, "<svg>")
 	require.Equal(t, record.Model, detail.Model)
+	// Transport succeeded, but the visual review rejected the animation.
+	// Neither the summary nor a direct detail URL should expose it.
+	_, err = db.Exec(`UPDATE account_tests SET score=35,
+ evaluation='{"evaluator_version":3,"visual_judgement":{"state":"anomalous","score":35,"threshold":70}}' WHERE id=$1`, record.ID)
+	require.NoError(t, err)
+	page, err = svc.UserPelicanTests(ctx, 9, service.IntelligentTestFilter{PelicanSummary: true})
+	require.NoError(t, err)
+	require.Zero(t, page.Total)
+	require.Empty(t, page.Items)
+	_, err = svc.UserPelicanTest(ctx, 9, record.ID)
+	require.ErrorIs(t, err, service.ErrIntelligentTestNotFound)
+	saved, err := repo.Get(ctx, record.ID)
+	require.NoError(t, err)
+	require.Equal(t, record.Result, saved.Result)
+	require.NotNil(t, saved.Score)
+	require.Equal(t, 35.0, *saved.Score)
+	require.Equal(t, "anomalous", saved.Evaluation["visual_judgement"].(map[string]any)["state"])
+
+	// Only a definitive anomaly is hidden. Keep the original judgement for
+	// administrators without letting it suppress a subsequent passing score.
+	for _, state := range []string{"unavailable", "passed"} {
+		_, err = db.Exec(`UPDATE account_tests SET evaluation=evaluation ||
+ jsonb_build_object('original_visual_judgement', '{"state":"anomalous"}'::jsonb,
+ 'visual_judgement', jsonb_build_object('state',$2::text)) WHERE id=$1`, record.ID, state)
+		require.NoError(t, err)
+		detail, err = svc.UserPelicanTest(ctx, 9, record.ID)
+		require.NoError(t, err)
+		require.NotNil(t, detail.VisualJudgement)
+		require.Equal(t, state, detail.VisualJudgement.State)
+	}
 	_, err = db.Exec("UPDATE account_tests SET finished_at=now()-interval '25 hours' WHERE id=$1", record.ID)
 	require.NoError(t, err)
 	_, err = svc.UserPelicanTest(ctx, 9, record.ID)

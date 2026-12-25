@@ -111,7 +111,25 @@ watch(() => pelican.visible, visible => {
 })
 onBeforeUnmount(() => { disposed = true; clearRequests() })
 
-async function selectResult(row: PelicanTestItem) {
+function isVisibleResult(item: PelicanTestItem) {
+  return !isIncomplete(item) && item.visual_judgement?.state !== 'anomalous'
+}
+
+function isNotFound(err: unknown) {
+  const e = err as { status?: number; response?: { status?: number } } | null
+  return (e?.response?.status ?? e?.status) === 404
+}
+
+function selectFirstVisible(refreshOnMissing: boolean) {
+  const first = items.value.find(item => item.has_html ?? !!item.html) ?? items.value[0]
+  if (first) void selectResult(first, refreshOnMissing)
+  else {
+    selected.value = null
+    previewHTML.value = ''
+  }
+}
+
+async function selectResult(row: PelicanTestItem, refreshOnMissing = true) {
   const version = ++selectionVersion
   detailController?.abort()
   selected.value = row
@@ -119,8 +137,8 @@ async function selectResult(row: PelicanTestItem) {
   detailError.value = ''
   // Full records from older servers remain compatible. No animation cache:
   // every selection rechecks visibility, group membership and expiration.
-  if (row.html || row.has_html === false || isIncomplete(row)) {
-    previewHTML.value = isIncomplete(row) ? '' : row.html
+  if (row.html || row.has_html === false) {
+    previewHTML.value = row.html
     return
   }
   const controller = new AbortController()
@@ -129,11 +147,25 @@ async function selectResult(row: PelicanTestItem) {
   try {
     const detail = await pelicanTestsAPI.detail(row.id, controller.signal)
     if (disposed || version !== selectionVersion || !pelican.visible) return
+    if (!isVisibleResult(detail)) {
+      // An older server can return a new judgement after the list was read.
+      items.value = items.value.filter(item => item.id !== row.id)
+      selectFirstVisible(refreshOnMissing)
+      return
+    }
     selected.value = detail
-    previewHTML.value = isIncomplete(detail) ? '' : detail.html
+    previewHTML.value = detail.html
   } catch (err) {
     if (disposed || version !== selectionVersion || controller.signal.aborted || !pelican.visible) return
     previewHTML.value = ''
+    if (refreshOnMissing && isNotFound(err)) {
+      // Recheck the whole list once if a review or expiry hid this detail.
+      selected.value = null
+      items.value = []
+      loading.value = true
+      await loadResults(row.id)
+      return
+    }
     detailError.value = extractApiErrorMessage(err, t('pelicanTest.loadFailed'))
   } finally {
     if (!disposed && version === selectionVersion) detailLoading.value = false
@@ -143,21 +175,18 @@ async function selectResult(row: PelicanTestItem) {
 function resultLabel(item: PelicanTestItem) {
   if (isIncomplete(item)) return t('pelicanTest.incompleteLabel')
   if (item.visual_judgement?.state === 'passed') return t('pelicanTest.passed')
-  if (item.visual_judgement?.state === 'anomalous') return t('pelicanTest.anomalous')
   if (item.visual_judgement?.state === 'unavailable') return t('pelicanTest.pendingScore')
   return t('pelicanTest.unscored')
 }
 
 function resultTone(item: PelicanTestItem) {
   if (item.visual_judgement?.state === 'passed') return 'text-emerald-700 dark:text-emerald-400'
-  if (item.visual_judgement?.state === 'anomalous') return 'text-rose-700 dark:text-rose-400'
   return 'text-gray-500'
 }
 
 function ribbonTone(item: PelicanTestItem) {
   if (isIncomplete(item) || item.visual_judgement?.state === 'unavailable') return 'bg-amber-600'
   if (item.visual_judgement?.state === 'passed') return 'bg-emerald-700'
-  if (item.visual_judgement?.state === 'anomalous') return 'bg-rose-700'
   return 'bg-gray-500'
 }
 
@@ -189,20 +218,21 @@ function formatSlot(value?: string | null) {
   return `${part('month')}-${part('day')} ${part('hour')}:${part('minute')}`
 }
 
-onMounted(async () => {
+async function loadResults(missingID?: number) {
   try {
     const page = await pelicanTestsAPI.list(1, 33, true, listController.signal)
     if (disposed || listController.signal.aborted || !pelican.visible) return
-    items.value = (page.items || []).filter(item => !isIncomplete(item))
-    const first = items.value.find(item => item.has_html ?? !!item.html) ?? items.value[0]
-    if (first) void selectResult(first)
+    items.value = (page.items || []).filter(item => item.id !== missingID && isVisibleResult(item))
+    selectFirstVisible(missingID === undefined)
   } catch (err) {
     if (disposed || listController.signal.aborted || !pelican.visible) return
     items.value = []; selected.value = null
-    if ((err as { response?: { status?: number }; status?: number }).response?.status === 404 || (err as { status?: number }).status === 404) pelican.setVisible(false)
+    if (isNotFound(err)) pelican.setVisible(false)
     error.value = extractApiErrorMessage(err, t('pelicanTest.loadFailed'))
   } finally {
     loading.value = false
   }
-})
+}
+
+onMounted(() => loadResults())
 </script>

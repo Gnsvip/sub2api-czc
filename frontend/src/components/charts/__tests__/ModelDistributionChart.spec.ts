@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 
 import ModelDistributionChart from '../ModelDistributionChart.vue'
 
@@ -39,6 +39,9 @@ vi.mock('vue-i18n', async () => {
     }),
   }
 })
+
+const { getUserBreakdown } = vi.hoisted(() => ({ getUserBreakdown: vi.fn() }))
+vi.mock('@/api/admin/dashboard', () => ({ getUserBreakdown }))
 
 vi.mock('vue-chartjs', () => ({
   Doughnut: {
@@ -100,6 +103,37 @@ describe('ModelDistributionChart', () => {
       dataset: { data: [1000, 500] },
     })
     expect(label).toBe('model-a: 1.00K (66.7%)')
+  })
+
+  it('ignores late breakdowns and does not fetch hidden or collapsed rows', async () => {
+    let resolveFirst!: (value: unknown) => void
+    getUserBreakdown.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve }))
+    const user = { user_id: 1, requests: 1, total_tokens: 50, actual_cost: 0.1, cost: 0.2 }
+    getUserBreakdown.mockResolvedValue({ users: [{ ...user, email: 'current@example.com' }] })
+    const wrapper = mount(ModelDistributionChart, {
+      props: { modelStats, filters: { group_id: 42 } },
+      global: { stubs: { LoadingSpinner: true } }
+    })
+    await wrapper.get('td[title="model-a"]').trigger('click')
+    await wrapper.get('td[title="model-b"]').trigger('click')
+    await flushPromises()
+    expect(getUserBreakdown).toHaveBeenLastCalledWith(expect.objectContaining({
+      group_id: 42, model: 'model-b', model_source: 'requested'
+    }))
+    resolveFirst({ users: [{ ...user, email: 'stale@example.com' }] })
+    await flushPromises()
+    expect(wrapper.text()).toContain('current@example.com')
+    expect(wrapper.text()).not.toContain('stale@example.com')
+
+    await wrapper.setProps({ loading: true, filters: { group_id: 84 } })
+    await wrapper.setProps({ loading: false, modelStats: [modelStats[0]] })
+    expect(getUserBreakdown).toHaveBeenCalledTimes(2)
+    await wrapper.get('td[title="model-a"]').trigger('click')
+    expect(getUserBreakdown).toHaveBeenLastCalledWith(expect.objectContaining({ group_id: 84, model: 'model-a' }))
+    await wrapper.get('td[title="model-a"]').trigger('click')
+    await wrapper.setProps({ filters: { group_id: 42 } })
+    expect(getUserBreakdown).toHaveBeenCalledTimes(3)
+    expect(wrapper.text()).not.toContain('current@example.com')
   })
 
   it('uses actual_cost and reorders rows in actual cost mode', () => {

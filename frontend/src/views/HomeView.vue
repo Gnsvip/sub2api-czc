@@ -92,7 +92,7 @@
 
   <div v-else class="landing" id="home-top">
     <div class="intro">
-      <header ref="landingHeader" class="wrap">
+      <header class="wrap">
         <div class="brand"><img :src="siteLogo || '/logo.svg'" alt="" />{{ siteName }}</div>
         <nav>
           <a href="#quick">{{ t('home.docs') }}</a>
@@ -103,7 +103,7 @@
         </nav>
         <div class="actions">
           <div class="tools">
-            <LocaleSwitcher />
+            <LocaleSwitcher preserve-page-top />
             <button type="button" :aria-label="isDark ? t('home.switchToLight') : t('home.switchToDark')" @click="toggleTheme">
               <Icon :name="isDark ? 'sun' : 'moon'" size="md" />
             </button>
@@ -193,7 +193,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import CharacterStage from '@/components/home/CharacterStage.vue'
 import ProviderIcon from '@/components/user/monitor/ProviderIcon.vue'
 import { resolveApiEndpointFromSettings } from '@/utils/apiEndpoint'
@@ -205,21 +205,7 @@ import Icon from '@/components/icons/Icon.vue'
 import { sanitizeUrl } from '@/utils/url'
 import { resolveDocumentationUrl } from '@/utils/docUrl'
 
-const { t, locale } = useI18n()
-const landingHeader = ref<HTMLElement>()
-
-// Changing the headline height can start a smooth viewport adjustment. Cancel
-// it after layout only when the language changed at the top of the landing page.
-watch(() => locale.value, (_locale, _previous, onCleanup) => {
-  const header = landingHeader.value
-  if (!header || window.scrollY !== 0) return
-  const frame = requestAnimationFrame(() => {
-    if (header.isConnected) {
-      window.scrollTo({ top: 0, behavior: 'instant' })
-    }
-  })
-  onCleanup(() => cancelAnimationFrame(frame))
-})
+const { t } = useI18n()
 
 const authStore = useAuthStore()
 const appStore = useAppStore()

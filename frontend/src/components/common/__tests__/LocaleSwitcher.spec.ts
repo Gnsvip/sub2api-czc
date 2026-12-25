@@ -17,9 +17,9 @@ vi.mock('vue-i18n', () => ({ useI18n: () => ({ locale: { value: 'zh' } }) }))
 
 const reload = vi.fn()
 
-const mountSwitcher = () =>
+const mountSwitcher = (preservePageTop = false) =>
   // Assert the dropdown state without racing its CSS leave animation.
-  mount(LocaleSwitcher, { global: { stubs: { Icon: true, Transition: true } } })
+  mount(LocaleSwitcher, { props: { preservePageTop }, global: { stubs: { Icon: true, Transition: true } } })
 
 const choose = async (wrapper: ReturnType<typeof mountSwitcher>, name: string) => {
   await wrapper.get('button').trigger('click')
@@ -57,5 +57,24 @@ describe('LocaleSwitcher', () => {
     expect(setLocale).not.toHaveBeenCalled()
     expect(reload).not.toHaveBeenCalled()
     expect(wrapper.findAll('button')).toHaveLength(1)
+  })
+  it.each([
+    { landing: true, start: 0, end: 65, expected: 1 },
+    { landing: false, start: 0, end: 65, expected: 0 },
+    { landing: true, start: 52, end: 65, expected: 0 },
+    { landing: true, start: 0, end: 400, expected: 0 }
+  ])('handles focus scrolling before locale selection: %o', async ({ landing, start, end, expected }) => {
+    const scroll = vi.fn()
+    vi.stubGlobal('scrollTo', scroll)
+    vi.stubGlobal('scrollY', start)
+    const wrapper = mountSwitcher(landing)
+    await wrapper.get('button').trigger('click')
+    vi.stubGlobal('scrollY', 65)
+    setLocale.mockImplementationOnce(async () => { vi.stubGlobal('scrollY', end) })
+    await wrapper.findAll('button').find(button => button.text().includes('English'))!.trigger('click')
+    await flushPromises()
+    expect(scroll).toHaveBeenCalledTimes(expected)
+    if (expected) expect(scroll).toHaveBeenCalledWith({ top: 0, behavior: 'instant' })
+    wrapper.unmount()
   })
 })

@@ -35,6 +35,7 @@ type openAIAccountModelTransientEntry struct {
 	failureStreak int
 	lastFailure   time.Time
 	blockUntil    time.Time
+	routeUntil    time.Time // Independent of the transient failure streak and concurrent successes.
 	lastTouched   time.Time
 }
 
@@ -128,14 +129,38 @@ func (s *openAIAccountModelTransientState) recordFailure(accountID int64, model 
 	}
 }
 
+// A provider route deadline is a lower bound. A shorter hint or a successful
+// parallel request cannot make this account+model eligible ahead of it.
+func (s *openAIAccountModelTransientState) recordRouteLimit(accountID int64, model string, now time.Time, delay time.Duration) {
+	key, ok := openAIAccountModelTransientKey(accountID, model)
+	if s == nil || !ok || delay <= 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, exists := s.entries[key]
+	if !exists {
+		s.evictOldestLocked()
+	}
+	if until := now.Add(delay); until.After(entry.routeUntil) {
+		entry.routeUntil = until
+	}
+	entry.lastTouched = now
+	s.entries[key] = entry
+}
+
 func (s *openAIAccountModelTransientState) recordSuccess(accountID int64, model string) {
 	key, ok := openAIAccountModelTransientKey(accountID, model)
 	if s == nil || !ok {
 		return
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if entry := s.entries[key]; !entry.routeUntil.IsZero() && time.Now().Before(entry.routeUntil) {
+		s.entries[key] = openAIAccountModelTransientEntry{routeUntil: entry.routeUntil, lastTouched: entry.lastTouched}
+		return
+	}
 	delete(s.entries, key)
-	s.mu.Unlock()
 }
 
 func (s *openAIAccountModelTransientState) isBlocked(accountID int64, model string, now time.Time) bool {
@@ -153,7 +178,10 @@ func (s *openAIAccountModelTransientState) isBlocked(accountID int64, model stri
 	if !exists {
 		return false
 	}
-	if !entry.lastFailure.IsZero() && now.Sub(entry.lastFailure) > openAIModelTransientStreakTTL {
+	if now.Before(entry.routeUntil) {
+		return true
+	}
+	if entry.lastFailure.IsZero() || now.Sub(entry.lastFailure) > openAIModelTransientStreakTTL {
 		delete(s.entries, key)
 		return false
 	}

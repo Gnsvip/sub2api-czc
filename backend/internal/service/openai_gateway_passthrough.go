@@ -2075,6 +2075,15 @@ func (s *OpenAIGatewayService) handleOpenAIStreamTerminalAccountSideEffects(
 		if statusCode == http.StatusTooManyRequests {
 			// 流式 429 不能继承外层 HTTP 200 的全局 quota 快照。
 			accountHeaders = openAIWSSemantic429Headers(account, model, headers)
+			if isOpenAIRouteLimit(payload) {
+				// The outer 200 quota snapshot is unrelated to the in-band rejection.
+				accountHeaders = http.Header{}
+				for _, key := range []string{"Retry-After", "Retry-After-Ms"} {
+					if hint := headers.Get(key); hint != "" {
+						accountHeaders.Set(key, hint)
+					}
+				}
+			}
 		}
 		return statusCode, s.handleOpenAIAccountUpstreamError(ctx, account, statusCode, accountHeaders, payload, model)
 	default:

@@ -863,6 +863,8 @@ router.beforeEach(async (to, _from, next) => {
   // Restore auth state from localStorage on first navigation (page refresh)
   restoreSession()
   const appStore = useAppStore()
+  // checkAuth already starts a profile request on a hard navigation.
+  if (to.name === 'Dashboard' && _from.matched?.length === 0) to.meta.initialProfileRefresh = true
 
   // Check if route requires authentication
   const requiresAuth = to.meta.requiresAuth !== false // Default to true

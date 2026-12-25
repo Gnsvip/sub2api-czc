@@ -9,7 +9,8 @@ type Pack = 'common' | 'home' | 'auth' | 'user' | 'staff' | 'admin'
 function destination(path: string): Pack {
   if (/^(common|dates|errors|announcements|appearance|stepUp)\./.test(path)) return 'common'
   if (path.startsWith('home.')) return /^home\.(docs|footer|login|registerNow|switchToDark|switchToLight|viewDocs)\b/.test(path) ? 'common' : 'home'
-  if (path === 'auth.signUp' || path === 'profile.totp.loginFailed' || path === 'profile.authBindings.bindSuccess') return 'common'
+  if (path === 'auth.signUp' || path === 'profile.totp.loginFailed' || path === 'profile.authBindings.bindSuccess' ||
+      path === 'adminCompliance.title') return 'common'
   if (/^(auth|legal)\./.test(path)) return 'auth'
   // Shared labels used by user usage charts, filters, order details and AppHeader.
   if (/^admin\.(dashboard\.|usage\.(all|group|billing)|users\.(roles\.|columnSettings|daysRemaining|expired|groups)|groups\.rate)/.test(path)) return 'user'

@@ -22,7 +22,9 @@ import UserDashboardRecentUsage from '@/components/user/dashboard/UserDashboardR
 import type { UsageLog, TrendDataPoint, ModelStat, PlatformQuotaItem } from '@/types'
 import { getMyPlatformQuotas } from '@/api/user'
 import { formatDateLocalInput } from '@/utils/format'
+import { useRoute } from 'vue-router'
 
+const route = useRoute()
 const UserDashboardCharts = defineAsyncComponent(() => import('@/components/user/dashboard/UserDashboardCharts.vue'))
 const authStore = useAuthStore(); const user = computed(() => authStore.user)
 const stats = ref<UserStatsType | null>(null); const loading = ref(false); const loadingUsage = ref(false); const loadingCharts = ref(false)
@@ -54,13 +56,13 @@ const loadRecent = async () => {
   }
 }
 const loadPlatformQuotas = async () => { try { const data = await getMyPlatformQuotas(); platformQuotas.value = data.platform_quotas ?? [] } catch (error) { console.warn('Failed to load platform quotas:', error); platformQuotas.value = [] } }
-const refreshAll = () => {
-  void authStore.refreshUser().catch(error => console.error('Failed to refresh profile:', error))
+const refreshAll = (refreshProfile = true) => {
+  if (refreshProfile) void authStore.refreshUser().catch(error => console.error('Failed to refresh profile:', error))
   void loadStats()
   void loadCharts()
   void loadRecent()
   void loadPlatformQuotas()
 }
 
-onMounted(() => { refreshAll() })
+onMounted(() => { refreshAll(!route.meta.initialProfileRefresh) })
 </script>

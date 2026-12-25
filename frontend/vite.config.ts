@@ -147,6 +147,7 @@ export default defineConfig(({ mode }) => {
           if (/\/src\/components\/layout\/(AppLayout|AppHeader|AppSidebar|SidebarUsageSummary|AppearanceMenu)\.vue/.test(id)) {
             return 'console-layout'
           }
+          if (/\/src\/components\/common\/(DateRangePicker|Select)\.vue/.test(id)) return 'table-controls'
           if (/\/src\/api\/admin\/(index|accounts|groups|payment|affiliates)\.ts$/.test(id)) {
             return 'console-admin-api'
           }
@@ -191,7 +192,8 @@ export default defineConfig(({ mode }) => {
             // Keep payment SDK side effects, Markdown and editors off public routes.
             if (id.includes('/@airwallex/')) return 'vendor-airwallex'
             if (id.includes('/axios/')) return 'vendor-http'
-            if (id.includes('/marked/') || id.includes('/dompurify/')) return 'vendor-markdown'
+            if (id.includes('/marked/')) return 'vendor-markdown'
+            if (id.includes('/dompurify/')) return 'vendor-sanitize'
             // Let Rollup share all other dependencies only between actual consumers.
           }
 

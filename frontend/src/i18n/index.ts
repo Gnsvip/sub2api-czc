@@ -83,11 +83,13 @@ function routePacks(to: RouteLocationNormalized, isAdmin: boolean): Pack[] {
   const packs: Pack[] = ['common']
   if (isAdmin) packs.push('staff')
   if (to.name === 'Home') packs.push('home')
+  else if (to.name === 'Guide') return packs
   else if (/^\/(login|register|forgot-password|reset-password|email-verify|legal|auth)(\/|$)/.test(to.path)) {
     packs.push('auth')
   } else {
-    packs.push('auth', 'user')
-    if (to.meta.requiresAdmin && isAdmin && to.path !== '/admin/dashboard') packs.push('admin')
+    packs.push('user')
+    if (to.name !== 'AdminDashboard' && to.name !== 'Dashboard') packs.push('auth')
+    if (to.meta.requiresAdmin && isAdmin && to.name !== 'AdminDashboard') packs.push('admin')
   }
   return packs
 }

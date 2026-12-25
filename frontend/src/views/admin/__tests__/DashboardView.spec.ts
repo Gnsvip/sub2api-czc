@@ -18,16 +18,11 @@ vi.mock('vue-chartjs', () => ({
   Line: { name: 'Line', props: ['data', 'options'], template: '<div class="line-chart" />' }
 }))
 
-vi.mock('@/api/admin/dashboard', () => ({ getUserBreakdown }))
-
-vi.mock('@/api/admin', () => ({
-  adminAPI: {
-    dashboard: {
-      getSnapshotV2,
-      getUserUsageTrend,
-      getUserSpendingRanking
-    }
-  }
+vi.mock('@/api/admin/dashboard', () => ({
+  getUserBreakdown,
+  getSnapshotV2,
+  getUserUsageTrend,
+  getUserSpendingRanking
 }))
 
 vi.mock('@/stores/app', () => ({

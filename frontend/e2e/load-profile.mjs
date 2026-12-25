@@ -1,4 +1,4 @@
-// Run on the Vite production build. No external requests, servers or real accounts.
+// Serve the production dist and fixture APIs locally. No live account or model calls.
 import { chromium } from '@playwright/test'
 import { createServer } from 'node:http'
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs'
@@ -7,6 +7,7 @@ import { brotliCompressSync, constants } from 'node:zlib'
 import { once } from 'node:events'
 
 const root = '../backend/internal/web/dist'
+const reference = process.env.PROFILE_REVISION === 'reference'
 const out = 'load-profile'
 mkdirSync(out, { recursive: true })
 const config = { site_name: 'Sub2API', registration_enabled: true, backend_mode_enabled: false,
@@ -133,7 +134,7 @@ async function visit(admin, latency, compare = false) {
     const forbidden = admin ? /\/(AccountsView|UsersView)-/ :
       /\.glb|characterScene|home-three|vendor-(airwallex|stripe|chart|markdown)|console-admin|lang-\w+-(user|staff|admin|auth)/
     for (const resource of result.waterfall) {
-      if (forbidden.test(resource.path)) errors.push('Unexpected ' + resource.path)
+      if (!reference && forbidden.test(resource.path)) errors.push('Unexpected ' + resource.path)
     }
     const row = { id, ...result, requests: result.waterfall.filter(r => r.transfer).length,
       bytes: sum(/./), js: sum(/\.js$/), css: sum(/\.css$/), glb: sum(/\.glb$/), errors: errors.splice(0) }
@@ -183,7 +184,8 @@ async function navigationChecks() {
         await page.waitForTimeout(1100)
         const keys = await page.evaluate(() => document.body.innerText.match(/\b(?:nav|admin|auth|usage|dashboard|common|profile|keys|payment)\.[a-zA-Z.]+/g))
         if (keys) errors.push(...keys)
-        if (role !== 'admin' && requests.some(url => /lang-\w+-(staff|admin)|console-admin-api/.test(url))) errors.push('Admin resources')
+        if (!reference && role !== 'admin' && requests.some(url => /lang-\w+-(staff|admin)|console-admin-api/.test(url))) errors.push('Admin resources')
+        if (!reference && role === 'user' && requests.filter(url => url.endsWith('/auth/me')).length !== 1) errors.push('Duplicate profile request')
         checks.push({ path, ready, requests: requests.slice(from), errors: errors.splice(0) })
       } catch (error) {
         checks.push({ path, requests: requests.slice(from), errors: [...errors, error.message] })

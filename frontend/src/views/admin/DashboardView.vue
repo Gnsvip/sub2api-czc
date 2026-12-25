@@ -334,7 +334,7 @@ import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 
 const { t } = useI18n()
-import { adminAPI } from '@/api/admin'
+import * as dashboardAPI from '@/api/admin/dashboard'
 import type {
   DashboardStats,
   TrendDataPoint,
@@ -645,7 +645,7 @@ const loadDashboardSnapshot = async (includeStats: boolean) => {
   }
   chartsLoading.value = true
   try {
-    const response = await adminAPI.dashboard.getSnapshotV2({
+    const response = await dashboardAPI.getSnapshotV2({
       ...dashboardRangeQuery.value,
       granularity: granularity.value,
       include_stats: includeStats,
@@ -686,7 +686,7 @@ const loadUsersTrend = async () => {
   const currentSeq = ++usersTrendLoadSeq
   userTrendLoading.value = true
   try {
-    const response = await adminAPI.dashboard.getUserUsageTrend({
+    const response = await dashboardAPI.getUserUsageTrend({
       ...dashboardRangeQuery.value,
       granularity: granularity.value,
       limit: 12,
@@ -710,7 +710,7 @@ const loadUserSpendingRanking = async () => {
   rankingLoading.value = true
   rankingError.value = false
   try {
-    const response = await adminAPI.dashboard.getUserSpendingRanking({
+    const response = await dashboardAPI.getUserSpendingRanking({
       ...dashboardRangeQuery.value,
       limit: rankingLimit
     })

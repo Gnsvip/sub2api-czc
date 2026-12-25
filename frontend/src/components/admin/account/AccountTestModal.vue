@@ -237,6 +237,8 @@
           >
             <img
               :src="image.url"
+              loading="lazy"
+              decoding="async"
               :alt="t('admin.accounts.imagePreviewAlt', { index: index + 1 })"
               class="max-h-[360px] w-full object-contain"
             />

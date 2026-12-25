@@ -5,16 +5,20 @@ import { createPinia, setActivePinia } from 'pinia'
 import type { DashboardStats } from '@/types'
 import DashboardView from '../DashboardView.vue'
 
-const { getSnapshotV2, getUserUsageTrend, getUserSpendingRanking, routerPush } = vi.hoisted(() => ({
+const { getSnapshotV2, getUserUsageTrend, getUserSpendingRanking, getUserBreakdown, routerPush } = vi.hoisted(() => ({
   getSnapshotV2: vi.fn(),
   getUserUsageTrend: vi.fn(),
   getUserSpendingRanking: vi.fn(),
+  getUserBreakdown: vi.fn(),
   routerPush: vi.fn()
 }))
 
 vi.mock('vue-chartjs', () => ({
+  Doughnut: { template: '<div />' },
   Line: { name: 'Line', props: ['data', 'options'], template: '<div class="line-chart" />' }
 }))
+
+vi.mock('@/api/admin/dashboard', () => ({ getUserBreakdown }))
 
 vi.mock('@/api/admin', () => ({
   adminAPI: {
@@ -91,6 +95,7 @@ describe('admin DashboardView', () => {
     getSnapshotV2.mockReset()
     getUserUsageTrend.mockReset()
     getUserSpendingRanking.mockReset()
+    getUserBreakdown.mockReset()
     routerPush.mockReset()
 
     getSnapshotV2.mockResolvedValue({
@@ -142,7 +147,7 @@ describe('admin DashboardView', () => {
     expect(chart.props('data').datasets[0].data).toEqual([5])
   })
 
-  const mountDashboard = () => mount(DashboardView, {
+  const mountDashboard = (stubModelChart = true) => mount(DashboardView, {
     global: {
       stubs: {
         AppLayout: { template: '<div><slot /></div>' },
@@ -150,7 +155,7 @@ describe('admin DashboardView', () => {
         Icon: true,
         DateRangePicker: true,
         Select: true,
-        ModelDistributionChart: true,
+        ModelDistributionChart: stubModelChart,
         TokenUsageTrend: true,
         Line: true
       }
@@ -194,6 +199,57 @@ describe('admin DashboardView', () => {
       path: '/admin/usage',
       query: { user_id: '42' }
     })
+  })
+
+  it('keeps the expanded model aligned with rolling, today and same-day refresh snapshots', async () => {
+    vi.useFakeTimers()
+    const now = new Date('2026-08-20T14:45:25.123Z')
+    vi.setSystemTime(now)
+    const model = 'model-a'
+    const models = [{ model, requests: 10, total_tokens: 1000, actual_cost: 1620 }]
+    getSnapshotV2.mockResolvedValueOnce({
+      stats: createDashboardStats(), trend: [], models: [{ ...models[0], actual_cost: 6500 }]
+    })
+    getSnapshotV2.mockResolvedValue({ stats: createDashboardStats(), trend: [], models })
+    const breakdown = (actual_cost: number) => ({
+      users: [{ user_id: 1, email: 'test@example.com', requests: 4, total_tokens: 420, actual_cost, cost: actual_cost * 4 }]
+    })
+    getUserBreakdown
+      .mockResolvedValueOnce(breakdown(5400))
+      .mockResolvedValueOnce(breakdown(920.5))
+      .mockResolvedValueOnce(breakdown(923.45))
+
+    const wrapper = mountDashboard(false)
+    await flushPromises()
+    expect(getUserBreakdown).not.toHaveBeenCalled()
+    await wrapper.get('td[title="model-a"]').trigger('click')
+    await flushPromises()
+    const initial = getUserBreakdown.mock.calls[0][0]
+    expect(initial).toMatchObject({
+      model, model_source: 'requested',
+      start_time: '2026-08-19T14:45:25.123Z', end_time: now.toISOString()
+    })
+    expect(initial.start_date).toBeUndefined()
+    expect(initial.end_date).toBeUndefined()
+    expect(wrapper.text()).toContain('$5.40K')
+
+    wrapper.findComponent({ name: 'DateRangePicker' }).vm.$emit('change', {
+      startDate: '2026-08-20', endDate: '2026-08-20', preset: 'today'
+    })
+    await flushPromises()
+    const today = getUserBreakdown.mock.calls[1][0]
+    expect(today).toMatchObject({ model, start_date: '2026-08-20', end_date: '2026-08-20' })
+    expect(today.start_time).toBeUndefined()
+    expect(today.end_time).toBeUndefined()
+    expect(wrapper.text()).not.toContain('$5.40K')
+    expect(wrapper.text()).toContain('$920.50')
+
+    await wrapper.findAll('button').find(button => button.text() === 'common.refresh')!.trigger('click')
+    await flushPromises()
+    expect(getUserBreakdown).toHaveBeenCalledTimes(3)
+    expect(getUserBreakdown).toHaveBeenLastCalledWith(today)
+    expect(wrapper.text()).not.toContain('$920.50')
+    expect(wrapper.text()).toContain('$923.45')
   })
 
   it('keeps calendar-day semantics for non-rolling dashboard ranges', async () => {

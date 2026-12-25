@@ -290,8 +290,7 @@
               :loading="chartsLoading"
               :ranking-loading="rankingLoading"
               :ranking-error="rankingError"
-              :start-date="startDate"
-              :end-date="endDate"
+              :filters="dashboardRangeQuery"
               @ranking-click="goToUserUsage"
             />
             <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" />
@@ -679,6 +678,9 @@ const loadDashboardSnapshot = async (includeStats: boolean) => {
     modelStats.value = response.models || []
   } catch (error) {
     if (currentSeq !== chartLoadSeq) return
+    // Never pair a previous snapshot with a breakdown for the newly selected range.
+    modelStats.value = []
+    trendData.value = []
     appStore.showError(t('admin.dashboard.failedToLoad'))
     console.error('Error loading dashboard snapshot:', error)
   } finally {

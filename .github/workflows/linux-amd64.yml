@@ -3,8 +3,8 @@ name: Verified Linux amd64
 on:
   workflow_dispatch:
     inputs:
-      profile_only:
-        description: 'Measure browser loading only (not release verification)'
+      profile:
+        description: 'Also measure production browser loading on simulated connections'
         type: boolean
         default: false
 
@@ -22,7 +22,7 @@ env:
 
 jobs:
   profile:
-    if: inputs.profile_only
+    if: inputs.profile
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -49,7 +49,6 @@ jobs:
           path: frontend/load-profile/
           retention-days: 14
   backend:
-    if: '!inputs.profile_only'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -114,7 +113,6 @@ jobs:
           retention-days: 7
 
   native-race:
-    if: '!inputs.profile_only'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -134,7 +132,6 @@ jobs:
           retention-days: 7
 
   frontend:
-    if: '!inputs.profile_only'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -194,7 +191,6 @@ jobs:
           retention-days: 7
 
   migration:
-    if: '!inputs.profile_only'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     services:

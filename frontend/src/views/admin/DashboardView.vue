@@ -328,7 +328,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, defineAsyncComponent, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
@@ -347,8 +347,6 @@ import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Icon from '@/components/icons/Icon.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import Select from '@/components/common/Select.vue'
-import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
-import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import {
   buildUsageRangeQuery,
   createLast24HoursRange,
@@ -356,28 +354,14 @@ import {
   type ExactUsageTimeRange
 } from '@/utils/usageTimeRange'
 
-import {
-  Chart as ChartJS,
-  CategoryScale,
-  LinearScale,
-  PointElement,
-  LineElement,
-  Tooltip,
-  Legend,
-  Filler
-} from 'chart.js'
-import { Line } from 'vue-chartjs'
-
-// Register Chart.js components
-ChartJS.register(
-  CategoryScale,
-  LinearScale,
-  PointElement,
-  LineElement,
-  Tooltip,
-  Legend,
-  Filler
-)
+const ModelDistributionChart = defineAsyncComponent(() => import('@/components/charts/ModelDistributionChart.vue'))
+const TokenUsageTrend = defineAsyncComponent(() => import('@/components/charts/TokenUsageTrend.vue'))
+const Line = defineAsyncComponent(async () => {
+  const [chart, components] = await Promise.all([import('chart.js'), import('vue-chartjs')])
+  chart.Chart.register(chart.CategoryScale, chart.LinearScale, chart.PointElement,
+    chart.LineElement, chart.Tooltip, chart.Legend, chart.Filler)
+  return components.Line
+})
 
 const appStore = useAppStore()
 const router = useRouter()

@@ -69,6 +69,20 @@ describe.each(['fetch', 'accept'] as const)('compliance %s across logout', (acti
   })
 })
 
+it('shares a pending guard check with the app watcher, then allows fresh checks', async () => {
+  const pending = deferred()
+  api.getStatus.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(status(false))
+  const store = useAdminComplianceStore()
+  const both = Promise.all([store.fetchStatus(), store.fetchStatus()])
+  expect(api.getStatus).toHaveBeenCalledTimes(1)
+  pending.resolve(status(true))
+  await both
+  expect(store.shouldShow).toBe(true)
+  await store.fetchStatus()
+  expect(api.getStatus).toHaveBeenCalledTimes(2)
+  expect(store.shouldShow).toBe(false)
+})
+
 it('still updates compliance status during a normal fetch and acceptance', async () => {
   api.getStatus.mockResolvedValue(status(true))
   api.accept.mockResolvedValue(status(false))

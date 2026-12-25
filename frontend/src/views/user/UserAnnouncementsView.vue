@@ -22,7 +22,7 @@
           <span v-if="!item.read_at" class="ml-1 rounded-md bg-primary-100 px-2 py-0.5 text-xs text-primary-800">{{ t('announcements.unread') }}</span>
           <time class="mt-1 block text-xs text-gray-500 dark:text-dark-300">{{ formatDateTime(item.created_at) }}</time>
         </summary>
-        <div class="markdown-body mt-4 overflow-x-auto break-words" v-html="renderMarkdown(item.content)" />
+        <AnnouncementBody class="mt-4 overflow-x-auto break-words" :content="item.content" />
       </details>
     </section>
   </AppLayout>
@@ -31,19 +31,16 @@
 <script setup lang="ts">
 import { onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { marked } from 'marked'
-import DOMPurify from 'dompurify'
+import AnnouncementBody from '@/components/common/AnnouncementBody.vue'
 import { useAppStore } from '@/stores/app'
 import { useAnnouncementStore } from '@/stores/announcements'
 import type { UserAnnouncement } from '@/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import { formatDateTime } from '@/utils/format'
-import '@/styles/announcement-markdown.css'
 
 const { t } = useI18n()
 const store = useAnnouncementStore()
 const app = useAppStore()
-const renderMarkdown = (content: string) => DOMPurify.sanitize(marked.parse(content || '', { async: false, breaks: true, gfm: true }))
 onMounted(() => { void store.fetchAnnouncements() })
 
 async function onToggle(event: Event, item: UserAnnouncement) {

@@ -10,10 +10,12 @@ import (
 	htmlpkg "html"
 	"io"
 	"io/fs"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -126,10 +128,7 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 			return
 		}
 
-		// Serve static files normally (hashed assets get long-lived cache headers)
-		applyStaticAssetCacheHeaders(c.Writer.Header(), cleanPath)
-		s.fileServer.ServeHTTP(c.Writer, c.Request)
-		c.Abort()
+		serveStatic(c, s.distFS, s.fileServer, cleanPath)
 	}
 }
 
@@ -353,9 +352,10 @@ func ServeEmbeddedFrontend() gin.HandlerFunc {
 			if tryServeOverrideFile(c, overrideDir, cleanPath) {
 				return
 			}
-			applyStaticAssetCacheHeaders(c.Writer.Header(), cleanPath)
-			fileServer.ServeHTTP(c.Writer, c.Request)
-			c.Abort()
+			if cleanPath == "index.html" {
+				applyHTMLNoCacheHeaders(c.Writer.Header())
+			}
+			serveStatic(c, distFS, fileServer, cleanPath)
 			return
 		}
 
@@ -365,6 +365,59 @@ func ServeEmbeddedFrontend() gin.HandlerFunc {
 		}
 		serveIndexHTML(c, distFS)
 	}
+}
+
+// serveStatic only handles known embedded files after overrides and API bypass.
+// Neither the HTML nonce nor streaming API output passes through a compressor.
+func serveStatic(c *gin.Context, files fs.FS, fallback http.Handler, name string) {
+	if isEmbeddedAssetPath(name) && (strings.HasSuffix(name, ".gz") || strings.HasSuffix(name, ".br")) {
+		serveMissingAsset(c)
+		return
+	}
+	defer c.Abort()
+	if isFingerprintedEmbeddedAssetPath(name) && (c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead) {
+		applyStaticAssetCacheHeaders(c.Writer.Header(), name)
+		switch ext := filepath.Ext(name); ext {
+		case ".js", ".css", ".svg", ".json":
+			c.Writer.Header().Add("Vary", "Accept-Encoding")
+			br, gz, identity := encodingWeights(strings.Join(c.Request.Header.Values("Accept-Encoding"), ","))
+			if c.GetHeader("Range") == "" {
+				choices := []struct {
+					encoding, suffix string
+					weight           float64
+				}{{"br", ".br", br}, {"gzip", ".gz", gz}}
+				if gz > br {
+					choices[0], choices[1] = choices[1], choices[0]
+				}
+				for _, choice := range choices {
+					if choice.weight <= 0 || choice.weight < identity {
+						continue
+					}
+					file, err := files.Open(name + choice.suffix)
+					if err != nil {
+						continue
+					}
+					defer file.Close()
+					reader, ok := file.(io.ReadSeeker)
+					info, err := file.Stat()
+					if !ok || err != nil || info.IsDir() {
+						continue
+					}
+					c.Header("Content-Type", mime.TypeByExtension(ext))
+					c.Header("Content-Encoding", choice.encoding)
+					c.Header("Content-Length", strconv.FormatInt(info.Size(), 10))
+					http.ServeContent(c.Writer, c.Request, name, info.ModTime(), reader)
+					return
+				}
+			}
+			if identity == 0 {
+				c.Header("Cache-Control", "no-store")
+				c.Status(http.StatusNotAcceptable)
+				return
+			}
+		}
+	}
+	fallback.ServeHTTP(c.Writer, c.Request)
 }
 
 func serveMissingAsset(c *gin.Context) {
@@ -423,6 +476,7 @@ func shouldBypassEmbeddedFrontend(path string) bool {
 }
 
 func serveIndexHTML(c *gin.Context, fsys fs.FS) {
+	applyHTMLNoCacheHeaders(c.Writer.Header())
 	file, err := fsys.Open("index.html")
 	if err != nil {
 		c.String(http.StatusNotFound, "Frontend not found")

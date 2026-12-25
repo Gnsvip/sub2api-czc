@@ -22,7 +22,11 @@ const mock = (path) => {
     total_accounts: 3, today_requests: 44, average_duration_ms: 300 }, models: [], trend: [] }
   if (path.endsWith('/users-trend')) return { trend: [] }
   if (path.endsWith('/users-ranking')) return { ranking: [] }
-  if (path.endsWith('/admin/users')) return { items: [], total: 0, page: 1, page_size: 20, pages: 1 }
+  if (/\/(admin\/(users|accounts)|usage)$/.test(path)) return { items: [], total: 0, page: 1, page_size: 20, pages: 1 }
+  if (path.endsWith('/usage/stats') || path.endsWith('/usage/dashboard/stats')) return {
+    total_api_keys: 1234, total_requests: 20, today_requests: 1, total_tokens: 400, today_tokens: 10,
+    total_cost: 1, today_cost: 1, total_actual_cost: 1, today_actual_cost: 1, average_duration_ms: 340, rpm: 1, tpm: 1
+  }
   if (path.endsWith('/admin/settings')) return config
   return []
 }
@@ -57,7 +61,9 @@ const server = createServer((req, res) => {
   } else if (path.startsWith('/api/') || path === '/setup/status') {
     res.setHeader('Content-Type', 'application/json')
     res.setHeader('Cache-Control', 'no-store')
-    res.end(JSON.stringify({ code: 0, data: mock(path), message: 'ok' }))
+    const data = path.endsWith('/auth/me') && req.headers.authorization?.endsWith('test-user')
+      ? { ...user, role: 'user' } : mock(path)
+    res.end(JSON.stringify({ code: 0, data, message: 'ok' }))
   } else if (!extname(path)) {
     res.setHeader('Content-Type', 'text/html; charset=utf-8')
     res.setHeader('Cache-Control', 'no-cache')
@@ -124,6 +130,11 @@ async function visit(admin, latency, compare = false) {
       }
     })
     const sum = pattern => result.waterfall.filter(r => pattern.test(r.path)).reduce((n, r) => n + r.body, 0)
+    const forbidden = admin ? /\/(AccountsView|UsersView)-/ :
+      /\.glb|characterScene|home-three|vendor-(airwallex|stripe|chart|markdown)|console-admin|lang-\w+-(user|staff|admin|auth)/
+    for (const resource of result.waterfall) {
+      if (forbidden.test(resource.path)) errors.push('Unexpected ' + resource.path)
+    }
     const row = { id, ...result, requests: result.waterfall.filter(r => r.transfer).length,
       bytes: sum(/./), js: sum(/\.js$/), css: sum(/\.css$/), glb: sum(/\.glb$/), errors: errors.splice(0) }
     results.push(row)
@@ -133,10 +144,64 @@ async function visit(admin, latency, compare = false) {
   }
   await context.close()
 }
+
+async function navigationChecks() {
+  const checks = []
+  for (const role of ['guest', 'user', 'admin']) {
+    const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1440, height: 900 } })
+    const errors = []
+    const requests = []
+    page.on('pageerror', error => errors.push(error.message))
+    page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()) })
+    page.on('request', req => requests.push(new URL(req.url()).pathname))
+    await page.addInitScript(({ role, user }) => {
+      localStorage.setItem('sub2api_locale', 'zh')
+      if (role !== 'guest') {
+        localStorage.setItem('auth_token', 'test-' + role)
+        localStorage.setItem('auth_user', JSON.stringify({ ...user, role }))
+        localStorage.setItem(role + '_guide_1_' + role + '_v4_interactive', 'true')
+      }
+    }, { role, user })
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Network.enable')
+    await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 250,
+      downloadThroughput: 1250000, uploadThroughput: 625000 })
+    const routes = role === 'admin'
+      ? [['/admin/dashboard', 'main .card .text-xl'], ['/admin/users', '[data-test="filter-settings"]'],
+          ['/admin/accounts', 'main input'], ['/admin/usage', '[data-testid="usage-detail-tab"]'], ['/admin/dashboard', 'main .card .text-xl']]
+      : role === 'guest' ? [['/login', 'input[type="password"]'], ['/register', 'input[type="password"]']]
+        : [['/dashboard', 'main .card .text-xl']]
+    for (const [path, selector] of routes) {
+      const start = Date.now()
+      const from = requests.length
+      try {
+        if (!from || role === 'guest') await page.goto(origin + path)
+        else await page.locator('a[href="' + path + '"]').first().click({ timeout: 5000 })
+        await page.waitForURL(origin + path, { timeout: 10000 })
+        await page.locator(selector).first().waitFor({ timeout: 10000 })
+        const ready = Date.now() - start
+        await page.waitForTimeout(1100)
+        const keys = await page.evaluate(() => document.body.innerText.match(/\b(?:nav|admin|auth|usage|dashboard|common|profile|keys|payment)\.[a-zA-Z.]+/g))
+        if (keys) errors.push(...keys)
+        if (role !== 'admin' && requests.some(url => /lang-\w+-(staff|admin)|console-admin-api/.test(url))) errors.push('Admin resources')
+        checks.push({ path, ready, requests: requests.slice(from), errors: errors.splice(0) })
+      } catch (error) {
+        checks.push({ path, requests: requests.slice(from), errors: [...errors, error.message] })
+        break
+      }
+    }
+    await page.close()
+  }
+  writeFileSync(out + '/navigation.json', JSON.stringify(checks, null, 2))
+  if (checks.some(x => x.errors.length)) process.exitCode = 1
+}
 try {
   for (const latency of [250, 0]) for (const admin of [false, true]) await visit(admin, latency)
+  for (const latency of [200, 300]) await visit(false, latency)
   for (const admin of [false, true]) await visit(admin, 250, true)
   if (results.some(x => !x.ready || !x.fcp || !x.lcp || x.errors.length)) process.exitCode = 1
+  normalized = false
+  await navigationChecks()
 } finally {
   await browser.close()
   server.close()

@@ -56,6 +56,17 @@ function bootstrap() {
   // This must happen after pinia is installed but before router and i18n
   const appStore = useAppStore()
   appStore.initFromInjectedConfig()
+  // Overlap the largest visible image with route chunks. The URL is hashed
+  // by Vite and shared with CharacterStage, including under a custom base.
+  const settings = appStore.cachedPublicSettings
+  if (/^\/(home\/?)?$/.test(location.pathname) && settings && !settings.home_content?.trim() &&
+      !settings.compact_home_enabled && !settings.backend_mode_enabled) {
+    const poster = document.createElement('link')
+    poster.rel = 'preload'
+    poster.as = 'image'
+    poster.href = new URL('./assets/characters/deepseek.webp', import.meta.url).href
+    document.head.appendChild(poster)
+  }
 
   // Set document title immediately after config is loaded
   if (appStore.siteName && appStore.siteName !== 'Sub2API') {

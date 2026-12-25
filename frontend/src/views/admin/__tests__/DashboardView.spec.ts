@@ -139,6 +139,7 @@ describe('admin DashboardView', () => {
     await wrapper.findAll('button').find(button => button.text() === 'admin.dashboard.actualSpending')!.trigger('click')
     expect(getUserUsageTrend).toHaveBeenCalledWith(expect.objectContaining({ metric: 'actual_cost', limit: 12 }))
     await flushPromises()
+    await vi.dynamicImportSettled()
     const chart = wrapper.findComponent({ name: 'Line' })
     expect(chart.props('data').datasets[0].data).toEqual([5])
     expect(chart.props('options').scales.y.ticks.callback(5)).toBe('$5.00')
@@ -221,6 +222,7 @@ describe('admin DashboardView', () => {
 
     const wrapper = mountDashboard(false)
     await flushPromises()
+    await vi.dynamicImportSettled()
     expect(getUserBreakdown).not.toHaveBeenCalled()
     await wrapper.get('td[title="model-a"]').trigger('click')
     await flushPromises()

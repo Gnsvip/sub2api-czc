@@ -145,7 +145,7 @@
             @update:pageSize="handlePageSizeChange"
           />
         </div>
-        <div v-show="activeTab === 'errors'" class="overflow-hidden rounded-b-2xl">
+        <div v-if="errorsMounted" v-show="activeTab === 'errors'" class="overflow-hidden rounded-b-2xl">
           <OpsErrorLogTable
             flat
             :rows="errRows" :total="errTotal" :loading="errLoading"
@@ -899,11 +899,15 @@ const detailTabs = computed(() => [
 ])
 const usageFiltersRef = ref<InstanceType<typeof UsageFilters> | null>(null)
 const rankingMounted = ref(false)
+const errorsMounted = ref(false)
 const rankingRef = ref<InstanceType<typeof UserTokenRanking> | null>(null)
 
 const switchTab = (tab: DetailTab) => {
   activeTab.value = tab
-  if (tab === 'errors' && errRows.value.length === 0) loadAdminErrors()
+  if (tab === 'errors') {
+    errorsMounted.value = true
+    if (!errLoading.value && errRows.value.length === 0) loadAdminErrors()
+  }
   if (tab === 'ranking') rankingMounted.value = true
 }
 

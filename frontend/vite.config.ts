@@ -137,11 +137,19 @@ export default defineConfig(({ mode }) => {
         guide: resolve(__dirname, 'guide-content/index.html'),
       },
       output: {
+        onlyExplicitManualChunks: true,
         /**
          * 手动分包配置
          * 分离第三方库并按功能合并应用代码，避免循环依赖
          */
         manualChunks(id: string) {
+          // Avoid a separate round trip for each small module on the shared layout.
+          if (/\/src\/components\/layout\/(AppLayout|AppHeader|AppSidebar|SidebarUsageSummary|AppearanceMenu)\.vue/.test(id)) {
+            return 'console-layout'
+          }
+          if (/\/src\/api\/admin\/(index|accounts|groups|payment|affiliates)\.ts$/.test(id)) {
+            return 'console-admin-api'
+          }
           if (id.includes('node_modules')) {
             // The optional character renderer should never load with the dashboard.
             if (id.includes('/three/')) return 'home-three'

@@ -214,5 +214,22 @@ func TestOpenAIResponsesRoute429SkipsSameAccountWait(t *testing.T) {
 		h.Responses(c)
 	}
 	require.NoError(t, ctx.Err())
-	require.Equal(t, []int64{1, 2, 2}, upstream.calls, "first request moves to B, next request skips A")
+	require.Equal(t, []int64{1, 2, 2, 1}, upstream.calls, "next request starts on healthy B and only falls back to A after B fails")
+}
+
+func TestOpenAI429RouteFallbackAfterPoolExhaustion(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstream := &imageDialUpstream{}
+	upstream.attempt = func(_ *http.Request, _ int64) (*http.Response, error) {
+		return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"60"}}, Body: io.NopCloser(bytes.NewBufferString(`{"error":{"code":"route_rate_limit_exceeded","message":"Rate limit exceeded"}}`))}, nil
+	}
+	h := newOpenAIResponsesFailoverTestHandler(t, upstream)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for range 2 {
+		c, _ := newOpenAIResponsesFailoverTestContext(t, ctx)
+		h.Responses(c)
+	}
+	require.NoError(t, ctx.Err())
+	require.Equal(t, []int64{1, 2, 1, 2}, upstream.calls, "each request tries both accounts in priority order, once each")
 }

@@ -836,8 +836,10 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 		if vetoed, _ := openAIProfitControlVetoReason(ctx, latest); vetoed {
 			return 0, nil, "", nil
 		}
-		if s.isOpenAIAccountRequestRuntimeBlocked(latest, requestedModel, requireCompact) {
-			dropTransient()
+		if block := s.openAIAccountRequestBlock(ctx, latest, requestedModel, requireCompact); block != openAIBlockNone {
+			if block != openAIBlockRoute {
+				dropTransient()
+			}
 			return 0, nil, "", nil
 		}
 		account = latest

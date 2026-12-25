@@ -129,8 +129,8 @@ func (s *openAIAccountModelTransientState) recordFailure(accountID int64, model 
 	}
 }
 
-// A provider route deadline is a lower bound. A shorter hint or a successful
-// parallel request cannot make this account+model eligible ahead of it.
+// A shorter hint or a successful parallel request must not shorten the
+// first-pass cooldown, even when the scheduler had to use a limited route.
 func (s *openAIAccountModelTransientState) recordRouteLimit(accountID int64, model string, now time.Time, delay time.Duration) {
 	key, ok := openAIAccountModelTransientKey(accountID, model)
 	if s == nil || !ok || delay <= 0 {
@@ -163,10 +163,22 @@ func (s *openAIAccountModelTransientState) recordSuccess(accountID int64, model 
 	delete(s.entries, key)
 }
 
+type openAIAccountBlock uint8
+
+const (
+	openAIBlockNone openAIAccountBlock = iota
+	openAIBlockHard
+	openAIBlockRoute
+)
+
 func (s *openAIAccountModelTransientState) isBlocked(accountID int64, model string, now time.Time) bool {
+	return s.blockReason(accountID, model, now) != openAIBlockNone
+}
+
+func (s *openAIAccountModelTransientState) blockReason(accountID int64, model string, now time.Time) openAIAccountBlock {
 	key, ok := openAIAccountModelTransientKey(accountID, model)
 	if s == nil || !ok {
-		return false
+		return openAIBlockNone
 	}
 	if now.IsZero() {
 		now = time.Now()
@@ -176,18 +188,25 @@ func (s *openAIAccountModelTransientState) isBlocked(accountID int64, model stri
 	defer s.mu.Unlock()
 	entry, exists := s.entries[key]
 	if !exists {
-		return false
+		return openAIBlockNone
+	}
+	// Check both deadlines under one lock. A transient failure always wins
+	// over a concurrent route limit, including during fallback selection.
+	if now.Before(entry.blockUntil) {
+		entry.lastTouched = now
+		s.entries[key] = entry
+		return openAIBlockHard
 	}
 	if now.Before(entry.routeUntil) {
-		return true
+		return openAIBlockRoute
 	}
 	if entry.lastFailure.IsZero() || now.Sub(entry.lastFailure) > openAIModelTransientStreakTTL {
 		delete(s.entries, key)
-		return false
+		return openAIBlockNone
 	}
 	entry.lastTouched = now
 	s.entries[key] = entry
-	return !entry.blockUntil.IsZero() && now.Before(entry.blockUntil)
+	return openAIBlockNone
 }
 
 func (s *openAIAccountModelTransientState) size() int {

@@ -1277,6 +1277,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 			if IsOpenAIImagesRetryableUpstreamError(upstreamErr) && imageCounter.Count() == 0 {
 				return
 			}
+			if isOpenAIUpstreamAccessStateCode(upstreamErr.Code) {
+				dataBytes = buildOpenAIImagesStreamErrorBodyFromUpstream(upstreamErr)
+			}
 		}
 		if !gjson.ValidBytes(dataBytes) {
 			streamErr = newOpenAIUpstreamStreamReadError(fmt.Errorf("invalid image stream JSON"))

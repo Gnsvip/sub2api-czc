@@ -2349,7 +2349,7 @@ func TestOpenAIImagesReplayGuard(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := []byte(fmt.Sprintf(`{"model":"gpt-image-1","prompt":"draw","stream":%t}`, tc.stream))
-			c, _ := newOpenAIImagesTestContext(t, body)
+			c, rec := newOpenAIImagesTestContext(t, body)
 			svc := newOpenAIImagesTestService(&httpUpstreamRecorder{resp: &http.Response{
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Content-Type": {"text/event-stream"}},
@@ -2362,6 +2362,12 @@ func TestOpenAIImagesReplayGuard(t *testing.T) {
 			require.Error(t, err)
 			var failover *UpstreamFailoverError
 			require.False(t, errors.As(err, &failover))
+			if strings.Contains(tc.frames, "deactivated_workspace") {
+				require.NotContains(t, rec.Body.String(), "deactivated_workspace")
+				if !tc.stream {
+					require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+				}
+			}
 			if tc.stream {
 				require.True(t, c.Writer.Written())
 			}

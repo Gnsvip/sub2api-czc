@@ -382,6 +382,11 @@ func TestOpenAIGatewayHandlerImages_AdmissionFailover(t *testing.T) {
 		{"all unavailable", true, false, 402, workspace, 3, 5, []int64{1, 2, 3}, 503},
 		{"one switch", false, true, 402, workspace, 3, 1, []int64{1, 2}, 503},
 		{"no switch", false, false, 402, workspace, 1, 0, []int64{1}, 503},
+		{"revoked OAuth", true, false, 401, `{"error":{"code":"token_revoked"}}`, 1, 2, []int64{1, 2}, 200},
+		{"suspended organization", false, false, 403, `{"error":{"code":"organization_suspended"}}`, 1, 2, []int64{1, 2}, 200},
+		{"API key rate limited", true, true, 429, `{"error":{"code":"rate_limit_exceeded"}}`, 1, 2, []int64{1, 2}, 200},
+		{"user balance", false, false, 0, "", 0, 2, nil, 403},
+		{"job and disabled workspace", true, false, 402, `{"job_id":"accepted","error":{"code":"deactivated_workspace","message":"Payment Required"}}`, 1, 2, []int64{1}, 503},
 		{"route rejection", false, false, 429, `{"error":{"code":"route_rate_limit_exceeded","message":"Rate limit exceeded"}}`, 1, 2, []int64{1, 2}, 200},
 		{"admission overloaded", true, true, 503, `{"error":{"code":"server_overloaded"}}`, 1, 2, []int64{1, 2}, 200},
 		{"policy", true, false, 403, `{"error":{"code":"moderation_blocked","message":"content policy"}}`, 1, 2, []int64{1}, 403},
@@ -424,7 +429,11 @@ func TestOpenAIGatewayHandlerImages_AdmissionFailover(t *testing.T) {
 			cfg := &config.Config{}
 			charges := &compatStreamUsageBillingRepo{}
 			usage := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 4)}
-			billing := service.NewBillingCacheService(newHandlerInflightCache(100), nil, nil, nil, nil, nil, cfg, nil)
+			balance := 100.0
+			if tc.status == 0 {
+				balance = 0
+			}
+			billing := service.NewBillingCacheService(newHandlerInflightCache(balance), nil, nil, nil, nil, nil, cfg, nil)
 			t.Cleanup(billing.Stop)
 			limits := service.NewRateLimitService(repo, nil, cfg, nil)
 			gateway := service.NewOpenAIGatewayService(repo, usage, charges, nil, nil, nil, nil, cfg, nil, nil,
@@ -436,7 +445,10 @@ func TestOpenAIGatewayHandlerImages_AdmissionFailover(t *testing.T) {
 			c.Request = httptest.NewRequest(http.MethodPost, endpoint, strings.NewReader(body))
 			c.Request.Header.Set("Content-Type", "application/json")
 			groupID := int64(66)
-			c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{ID: 99, UserID: 100, GroupID: &groupID, Group: &service.Group{ID: groupID, Platform: service.PlatformOpenAI, AllowImageGeneration: true, RateMultiplier: 1}, User: &service.User{ID: 100}})
+			price := 0.25
+			group := &service.Group{ID: groupID, Platform: service.PlatformOpenAI, AllowImageGeneration: true, RateMultiplier: 1, ImageCountBilling: true,
+				ImagePrice1K: &price, ImagePrice2K: &price, ImagePrice4K: &price, ImagePrice8K: &price}
+			c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{ID: 99, UserID: 100, GroupID: &groupID, Group: group, User: &service.User{ID: 100}})
 			c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 100})
 			h.Images(c)
 			require.Equal(t, tc.want, mock.calls, rec.Body.String())
@@ -455,8 +467,14 @@ func TestOpenAIGatewayHandlerImages_AdmissionFailover(t *testing.T) {
 				}
 				require.NotContains(t, rec.Body.String(), "Payment Required")
 				require.NotContains(t, rec.Body.String(), "deactivated_workspace")
+			} else if tc.status == 401 || strings.Contains(tc.rejection, "organization_suspended") || strings.Contains(tc.rejection, "deactivated_workspace") {
+				require.Equal(t, []int64{1}, repo.disabled)
+				require.NotContains(t, rec.Body.String(), "Payment Required")
 			} else {
 				require.Empty(t, repo.disabled)
+			}
+			if tc.status == 0 {
+				require.Equal(t, "billing_error", gjson.Get(rec.Body.String(), "error.type").String())
 			}
 			if tc.downstream != 200 {
 				require.Zero(t, generated)
@@ -473,6 +491,7 @@ func TestOpenAIGatewayHandlerImages_AdmissionFailover(t *testing.T) {
 			require.Len(t, charges.commands, 1)
 			require.Equal(t, final, charges.commands[0].AccountID)
 			require.Equal(t, 1, charges.commands[0].ImageCount)
+			require.InDelta(t, price, charges.commands[0].BalanceCost, 0.000001)
 		})
 	}
 }

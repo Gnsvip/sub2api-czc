@@ -148,6 +148,13 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 		if upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(responseBody)); upstreamMsg != "" {
 			message = upstreamMsg
 		}
+		if statusCode == http.StatusPaymentRequired {
+			// A generic "Payment Required" message alone obscures the actual
+			// account failure in the administration page.
+			if code := extractUpstreamErrorCode(responseBody); isOpenAIUpstreamAccessStateCode(code) {
+				message = code + ": " + message
+			}
+		}
 		if s != nil && s.rateLimitService != nil {
 			s.rateLimitService.handleAuthError(stateCtx, account, message)
 		}

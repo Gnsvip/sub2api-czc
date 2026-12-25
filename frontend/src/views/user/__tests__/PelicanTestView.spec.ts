@@ -149,27 +149,69 @@ describe('PelicanTestView', () => {
     vi.mocked(pelicanTestsAPI.visibility).mockRejectedValueOnce(new Error('offline'))
     expect(await store.refresh()).toBe(false)
   })
-  it('hides interrupted attempts and shows a complete picture as awaiting a score', async () => {
+  it('hides interrupted and anomalous attempts but keeps pictures awaiting a score', async () => {
     const base = {
       model: 'gpt-6-astra', group_name: 'GPT-PRO', reasoning_effort: 'low',
       prompt: 'draw', created_at: '2026-09-24T06:00:00Z', duration_ms: 90053
     }
     vi.mocked(pelicanTestsAPI.list).mockResolvedValue({
       items: [
+        { ...base, id: 4, status: 'completed', html: '<svg id="rejected"></svg>', visual_judgement: { state: 'anomalous', threshold: 70, score: 35, reason: 'rejected' } },
         { ...base, id: 3, status: 'failed', html: '<html><body><svg><path' },
         { ...base, id: 2, status: 'completed', html: '', preview_issue: 'incomplete' },
         { ...base, id: 1, status: 'completed', html: '<html><svg id="complete"></svg></html>', visual_judgement: { state: 'unavailable', threshold: 50, reason: '评审超时' } }
       ],
-      total: 3, page: 1, page_size: 96
+      total: 4, page: 1, page_size: 96
     })
     const wrapper = mountView()
     await flushPromises()
     await loadPreview(wrapper)
     expect(wrapper.get('iframe').attributes('srcdoc')).toContain('id="complete"')
+    expect(wrapper.text()).not.toContain('异常')
+    expect(wrapper.findAll('button')).toHaveLength(0)
     expect(wrapper.text()).not.toContain('输出未完成')
     expect(wrapper.text()).not.toContain('评分失败')
     expect(wrapper.text()).not.toContain('评审超时')
     expect(wrapper.get('[data-testid="pelican-ribbon"]').text()).toBe('待评分')
+    wrapper.unmount()
+  })
+
+  it('does not show an animation rejected between loading the summary and detail', async () => {
+    const base = {
+      status: 'completed', has_html: true, html: '', model: 'fixture', group_name: 'group',
+      reasoning_effort: 'low', prompt: 'draw', created_at: '2026-09-24T06:00:00Z', duration_ms: 100
+    }
+    vi.mocked(pelicanTestsAPI.list).mockResolvedValueOnce({
+      items: [{ ...base, id: 2 }, { ...base, id: 1, html: '<svg id="remaining"></svg>' }],
+      total: 2, page: 1, page_size: 33
+    })
+    vi.mocked(pelicanTestsAPI.detail).mockResolvedValueOnce({
+      ...base, id: 2, html: '<svg id="rejected"></svg>',
+      visual_judgement: { state: 'anomalous', threshold: 70, score: 35, reason: 'rejected' }
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    await loadPreview(wrapper)
+    expect(wrapper.get('iframe').attributes('srcdoc')).toContain('id="remaining"')
+    expect(wrapper.text()).not.toContain('异常')
+    expect(wrapper.findAll('button')).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it('refreshes a missing detail without hiding the entire page or showing a rejected result', async () => {
+    const row = {
+      id: 1, status: 'completed', has_html: true, html: '', model: 'fixture', group_name: 'group',
+      reasoning_effort: 'low', prompt: 'draw', created_at: '2026-09-24T06:00:00Z', duration_ms: 100
+    }
+    vi.mocked(pelicanTestsAPI.list)
+      .mockResolvedValueOnce({ items: [row], total: 1, page: 1, page_size: 33 })
+      .mockResolvedValueOnce({ items: [], total: 0, page: 1, page_size: 33 })
+    vi.mocked(pelicanTestsAPI.detail).mockRejectedValueOnce({ status: 404 })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.text()).toContain('暂无测试结果')
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(usePelicanStore().visible).toBe(true)
     wrapper.unmount()
   })
 

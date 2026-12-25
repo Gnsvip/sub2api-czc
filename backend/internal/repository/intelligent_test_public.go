@@ -12,10 +12,14 @@ import (
 	"github.com/lib/pq"
 )
 
+// A completed animation can still fail visual review. Keep unscored and
+// pending results visible, and use the latest judgement after a re-score.
+const publicPelicanAssessmentSQL = `(t.evaluation #>> '{visual_judgement,state}') IS DISTINCT FROM 'anomalous'`
+
 // This predicate is shared by list, detail, history and image reads. Visibility
 // is checked from current settings at request time, never from a cached snapshot.
 const publicIntelligentAccessSQL = `a.deleted_at IS NULL AND s.user_visible
- AND (s.test_type <> 'pelican' OR s.enabled)
+ AND (s.test_type <> 'pelican' OR (s.enabled AND ` + publicPelicanAssessmentSQL + `))
  AND EXISTS(SELECT 1 FROM users u WHERE u.id=$1 AND u.status='active' AND u.deleted_at IS NULL
  AND EXISTS(SELECT 1 FROM account_groups ag JOIN groups g ON g.id=ag.group_id
  WHERE ag.account_id=a.id AND g.deleted_at IS NULL AND g.status='active'
@@ -260,6 +264,7 @@ JOIN accounts a ON a.id=t.account_id
 JOIN test_settings s ON s.test_type=t.test_type
 WHERE t.test_type='pelican' AND t.status IN ('completed','success')
   AND s.enabled AND s.user_visible
+  AND ` + publicPelicanAssessmentSQL + `
   AND (s.config->>'group_id')::bigint=$1
   AND t.config_snapshot->>'group_id'=s.config->>'group_id'
   AND a.deleted_at IS NULL

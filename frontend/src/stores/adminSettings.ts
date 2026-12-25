@@ -1,6 +1,5 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { adminAPI } from '@/api'
 import type { CustomMenuItem } from '@/types'
 
 export const useAdminSettingsStore = defineStore('adminSettings', () => {
@@ -57,6 +56,7 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
 
     loading.value = true
     try {
+      const { adminAPI } = await import('@/api/admin')
       const [settings, paymentConfigResp] = await Promise.all([
         adminAPI.settings.getSettings(),
         adminAPI.payment.getConfig()

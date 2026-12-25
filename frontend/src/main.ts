@@ -1,9 +1,10 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
-import router from './router'
+import router, { restoreSession } from './router'
 import i18n, { initI18n } from './i18n'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import { updateFavicon } from '@/utils/branding'
 import { isIOSDevice } from '@/utils/device'
 import { applyAppearance } from '@/utils/appearance'
@@ -40,7 +41,7 @@ function initVitePreloadErrorRecovery() {
   })
 }
 
-async function bootstrap() {
+function bootstrap() {
   // Apply theme class globally before app mount to keep all routes consistent.
   applyAppearance()
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => applyAppearance())
@@ -62,14 +63,14 @@ async function bootstrap() {
   }
   updateFavicon(appStore.siteLogo)
 
-  await initI18n()
-
-  app.use(router)
+  restoreSession()
+  initI18n(router, () => useAuthStore().isAdmin)
   app.use(i18n)
-
-  // 等待路由器完成初始导航后再挂载，避免竞态条件导致的空白渲染
-  await router.isReady()
+  app.use(router)
   app.mount('#app')
+  router.isReady().then(() => document.getElementById('startup')?.remove()).catch(() => {
+    document.getElementById('retry-start')?.removeAttribute('hidden')
+  })
 }
 
 bootstrap()

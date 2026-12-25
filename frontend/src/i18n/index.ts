@@ -1,4 +1,5 @@
 import { createI18n } from 'vue-i18n'
+import type { Router, RouteLocationNormalized } from 'vue-router'
 
 type LocaleCode = 'en' | 'zh'
 
@@ -7,9 +8,25 @@ type LocaleMessages = Record<string, any>
 const LOCALE_KEY = 'sub2api_locale'
 const DEFAULT_LOCALE: LocaleCode = 'en'
 
-const localeLoaders: Record<LocaleCode, () => Promise<{ default: LocaleMessages }>> = {
-  en: () => import('./locales/en'),
-  zh: () => import('./locales/zh')
+type Pack = 'common' | 'home' | 'auth' | 'user' | 'staff' | 'admin'
+type Loader = () => Promise<{ default: LocaleMessages }>
+const localeLoaders: Record<LocaleCode, Record<Pack, Loader>> = {
+  en: {
+    common: () => import('virtual:lang-en-common'),
+    home: () => import('virtual:lang-en-home'),
+    auth: () => import('virtual:lang-en-auth'),
+    user: () => import('virtual:lang-en-user'),
+    staff: () => import('virtual:lang-en-staff'),
+    admin: () => import('virtual:lang-en-admin')
+  },
+  zh: {
+    common: () => import('virtual:lang-zh-common'),
+    home: () => import('virtual:lang-zh-home'),
+    auth: () => import('virtual:lang-zh-auth'),
+    user: () => import('virtual:lang-zh-user'),
+    staff: () => import('virtual:lang-zh-staff'),
+    admin: () => import('virtual:lang-zh-admin')
+  }
 }
 
 function isLocaleCode(value: string): value is LocaleCode {
@@ -40,23 +57,69 @@ export const i18n = createI18n({
   warnHtmlMessage: false
 })
 
-const loadedLocales = new Set<LocaleCode>()
-
-export async function loadLocaleMessages(locale: LocaleCode): Promise<void> {
-  if (loadedLocales.has(locale)) {
-    return
-  }
-
-  const loader = localeLoaders[locale]
-  const module = await loader()
-  i18n.global.setLocaleMessage(locale, module.default)
-  loadedLocales.add(locale)
+const loads = new Map<string, Promise<void>>()
+function ensure(locale: LocaleCode, packs: Pack[]) {
+  return Promise.all(packs.map(pack => {
+    const key = locale + '-' + pack
+    let loading = loads.get(key)
+    if (!loading) {
+      loading = localeLoaders[locale][pack]().then(messages => {
+        i18n.global.mergeLocaleMessage(locale, messages.default)
+      }).catch(error => {
+        loads.delete(key)
+        throw error
+      })
+      loads.set(key, loading)
+    }
+    return loading
+  }))
 }
 
-export async function initI18n(): Promise<void> {
-  const current = getLocale()
-  await loadLocaleMessages(current)
-  document.documentElement.setAttribute('lang', current)
+let active: Pack[] = ['common']
+let pending: Pack[] | undefined
+let switchId = 0
+
+function routePacks(to: RouteLocationNormalized, isAdmin: boolean): Pack[] {
+  const packs: Pack[] = ['common']
+  if (isAdmin) packs.push('staff')
+  if (to.name === 'Home') packs.push('home')
+  else if (/^\/(login|register|forgot-password|reset-password|email-verify|legal|auth)(\/|$)/.test(to.path)) {
+    packs.push('auth')
+  } else {
+    packs.push('auth', 'user')
+    if (to.meta.requiresAdmin && isAdmin && to.path !== '/admin/dashboard') packs.push('admin')
+  }
+  return packs
+}
+
+// Registered after the permission guards. Start translations alongside the
+// matched component and commit both together, keeping the previous view alive.
+export function initI18n(router: Router, isAdmin: () => boolean) {
+  document.documentElement.lang = getLocale()
+  const routes = new WeakMap<RouteLocationNormalized, Pack[]>()
+  router.beforeEach(to => {
+    const packs = routePacks(to, isAdmin())
+    routes.set(to, packs)
+    pending = packs
+    // beforeResolve retries a failed speculative fetch via the normal router error path.
+    void ensure(getLocale(), packs).catch(() => {})
+  })
+  router.beforeResolve(async to => {
+    const packs = routes.get(to)!
+    let locale: LocaleCode
+    do {
+      locale = getLocale()
+      await ensure(locale, packs)
+    } while (locale !== getLocale())
+  })
+  router.afterEach((to, _from, failure) => {
+    const packs = routes.get(to)
+    if (!failure && packs) active = packs
+    if (pending === packs) pending = undefined
+  })
+  router.onError((_error, to) => {
+    if (pending === routes.get(to)) pending = undefined
+  })
 }
 
 export async function setLocale(locale: string): Promise<void> {
@@ -64,7 +127,14 @@ export async function setLocale(locale: string): Promise<void> {
     return
   }
 
-  await loadLocaleMessages(locale)
+  const id = ++switchId
+  let current, next
+  do {
+    current = active
+    next = pending
+    await ensure(locale, [...current, ...(next ?? [])])
+  } while (current !== active || next !== pending)
+  if (id !== switchId) return
   i18n.global.locale.value = locale
   localStorage.setItem(LOCALE_KEY, locale)
   document.documentElement.setAttribute('lang', locale)

@@ -7,13 +7,10 @@ import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { usePelicanStore } from '@/stores/pelican'
-import { useAdminSettingsStore } from '@/stores/adminSettings'
 import { useAdminComplianceStore } from '@/stores/adminCompliance'
 import { useNavigationLoadingState } from '@/composables/useNavigationLoading'
-import { useRoutePrefetch } from '@/composables/useRoutePrefetch'
 import { getSetupStatus } from '@/api/setup'
 import { resolveCompletedSetupRedirectPath } from './setupRedirect'
-import { resolveRouteDocumentTitle } from './title'
 
 /**
  * Route definitions with lazy loading
@@ -822,10 +819,13 @@ const router = createRouter({
  */
 let authInitialized = false
 
-// 初始化导航加载状态和预加载
+export function restoreSession() {
+  if (authInitialized) return
+  useAuthStore().checkAuth()
+  authInitialized = true
+}
+
 const navigationLoading = useNavigationLoadingState()
-// 延迟初始化预加载，传入 router 实例
-let routePrefetch: ReturnType<typeof useRoutePrefetch> | null = null
 export const BACKEND_MODE_ALLOWED_PATHS = ['/login', '/key-usage', '/guide', '/setup', '/payment/result', '/payment/airwallex', '/legal']
 const BACKEND_MODE_CALLBACK_PATHS = [
   '/auth/callback',
@@ -861,19 +861,8 @@ router.beforeEach(async (to, _from, next) => {
   const authStore = useAuthStore()
 
   // Restore auth state from localStorage on first navigation (page refresh)
-  if (!authInitialized) {
-    authStore.checkAuth()
-    authInitialized = true
-  }
-
-  // Set page title
+  restoreSession()
   const appStore = useAppStore()
-  const adminSettingsStore = useAdminSettingsStore()
-  const customMenuItems = [
-    ...(appStore.cachedPublicSettings?.custom_menu_items ?? []),
-    ...(authStore.isAdmin ? adminSettingsStore.customMenuItems : []),
-  ]
-  document.title = resolveRouteDocumentTitle(to, appStore.siteName, customMenuItems)
 
   // Check if route requires authentication
   const requiresAuth = to.meta.requiresAuth !== false // Default to true
@@ -1059,19 +1048,9 @@ router.beforeEach(async (to, _from, next) => {
   next()
 })
 
-/**
- * Navigation guard: End loading and trigger prefetch
- */
-router.afterEach((to) => {
-  // 结束导航加载状态
+// Loading unrelated tables here competes with the active route's API calls.
+router.afterEach(() => {
   navigationLoading.endNavigation()
-
-  // 懒初始化预加载（首次导航时创建，传入 router 实例）
-  if (!routePrefetch) {
-    routePrefetch = useRoutePrefetch(router)
-  }
-  // 触发路由预加载（在浏览器空闲时执行）
-  routePrefetch.triggerPrefetch(to)
 })
 
 /**

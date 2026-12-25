@@ -2,6 +2,31 @@ import { defineConfig, loadEnv, Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import checker from 'vite-plugin-checker'
 import { resolve } from 'path'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
+import { localePacks } from './localePacks'
+
+// Vite, Docker and the release workflow all write the same go:embed tree.
+// HTML is injected at request time and must never have a static encoded copy.
+function compressedAssets(): Plugin {
+  return {
+    name: 'precompress-hashed-assets',
+    apply: 'build',
+    writeBundle({ dir }, bundle) {
+      if (!dir) return
+      for (const name of Object.keys(bundle)) {
+        if (!/^assets\/.*\.(js|css|svg|json)$/.test(name)) continue
+        const file = resolve(dir, name)
+        const raw = readFileSync(file)
+        if (raw.length < 512) continue
+        const br = brotliCompressSync(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 9 } })
+        const gz = gzipSync(raw, { level: 9 })
+        if (br.length < raw.length) writeFileSync(file + '.br', br)
+        if (gz.length < raw.length) writeFileSync(file + '.gz', gz)
+      }
+    }
+  }
+}
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => ({
@@ -88,6 +113,8 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [
       vue(),
+      localePacks(),
+      compressedAssets(),
       checker({
         vueTsc: true
       }),
@@ -153,8 +180,11 @@ export default defineConfig(({ mode }) => {
               return 'vendor-stripe'
             }
 
-            // 其他小型第三方库合并
-            return 'vendor-misc'
+            // Keep payment SDK side effects, Markdown and editors off public routes.
+            if (id.includes('/@airwallex/')) return 'vendor-airwallex'
+            if (id.includes('/axios/')) return 'vendor-http'
+            if (id.includes('/marked/') || id.includes('/dompurify/')) return 'vendor-markdown'
+            // Let Rollup share all other dependencies only between actual consumers.
           }
 
           // 应用代码：按入口点自动分包，不手动干预

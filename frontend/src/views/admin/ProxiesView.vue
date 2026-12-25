@@ -188,6 +188,8 @@
               <div class="flex items-center gap-2">
                 <img
                   v-if="row.country_code"
+                  loading="lazy"
+                  decoding="async"
                   :src="flagUrl(row.country_code)"
                   :alt="row.country || row.country_code"
                   class="h-4 w-6 rounded-sm"

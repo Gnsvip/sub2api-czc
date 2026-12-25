@@ -2612,7 +2612,7 @@ const handleClickOutside = (event: MouseEvent) => {
   }
 }
 
-onMounted(async () => {
+onMounted(() => {
   if (typeof window !== 'undefined') {
     desktopViewportMediaQuery = window.matchMedia(desktopViewportQuery)
     isDesktopViewport.value = desktopViewportMediaQuery.matches
@@ -2628,15 +2628,12 @@ onMounted(async () => {
 
   load()
   loadUpstreamBillingProbeGlobalState()
-  const [, groupsResult] = await Promise.allSettled([
-    loadProxies(),
-    adminAPI.groups.getAll()
-  ])
-  if (groupsResult.status === 'fulfilled') {
-    groups.value = groupsResult.value
-  } else {
-    console.error('Failed to load groups:', groupsResult.reason)
-  }
+  // Slow proxy counts must not block group labels or delay registering
+  // listeners until after a fast navigation has unmounted this page.
+  void loadProxies()
+  void adminAPI.groups.getAll().then(result => {
+    if (!usageBatchDisposed) groups.value = result
+  }).catch(error => console.error('Failed to load groups:', error))
   window.addEventListener('scroll', handleScroll, true)
   window.addEventListener('resize', handleViewportResize)
   document.addEventListener('click', handleClickOutside)

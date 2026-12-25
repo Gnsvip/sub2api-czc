@@ -465,6 +465,14 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHe
 		// A configured model cooldown takes precedence over capacity-shed replay.
 		failoverErr.RetryableOnSameAccount = false
 	}
+	if statusCode == http.StatusTooManyRequests && isOpenAIOAuthAccount(account) && isOpenAIRouteLimit(responseBody) {
+		failoverErr.RetryableOnSameAccount = false
+		failoverErr.RequestScopedTransient = false
+		failoverErr.NextAccountAction = NextAccountRetry
+		failoverErr.Reason = openAIRouteLimitCode
+		failoverErr.UpstreamRetryAfter, _ = parseUpstreamRetryAfterDelay(responseHeaders, responseBody)
+		return failoverErr
+	}
 	if oauth429Retry {
 		failoverErr.SameAccountRetryDeadline = s.openAIOAuth429RetryDeadline(account)
 		failoverErr.SameAccountRetryDelay = openAIOAuth429SameAccountRetryDelay(responseHeaders, failoverErr.SameAccountRetryDeadline)

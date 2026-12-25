@@ -5,6 +5,7 @@ package web
 import (
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 )
 
@@ -15,6 +16,36 @@ const staticAssetsCacheControl = "public, max-age=31536000, immutable"
 // missingAssetCacheControl prevents browsers and CDNs from caching a 404 for a
 // missing file under assets/ during a blue-green or process-level version switch.
 const missingAssetCacheControl = "no-store"
+
+// An unspecified identity weight (-1) allows fallback without overriding
+// explicit compression preferences. A named coding overrides the wildcard.
+func encodingWeights(header string) (br, gzip, identity float64) {
+	weights := make(map[string]float64, 4)
+	for _, item := range strings.Split(strings.ToLower(header), ",") {
+		name, parameter, hasParam := strings.Cut(item, ";")
+		q := 1.0
+		if hasParam {
+			key, value, ok := strings.Cut(parameter, "=")
+			n, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+			if !ok || strings.TrimSpace(key) != "q" || err != nil || !(n >= 0 && n <= 1) {
+				n = 0
+			}
+			q = n
+		}
+		weights[strings.TrimSpace(name)] = q
+	}
+	quality := func(name string) float64 {
+		if q, ok := weights[name]; ok {
+			return q
+		}
+		return weights["*"]
+	}
+	identity, explicit := weights["identity"]
+	if wildcard, ok := weights["*"]; !explicit && (!ok || wildcard != 0) {
+		identity = -1
+	}
+	return quality("br"), quality("gzip"), identity
+}
 
 // isEmbeddedAssetPath reports whether a cleaned URL path is under assets/.
 func isEmbeddedAssetPath(cleanPath string) bool {

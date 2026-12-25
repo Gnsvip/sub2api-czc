@@ -3,7 +3,6 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, ref } from 'vue'
 
 import UsageView from '../UsageView.vue'
-import OpsErrorLogTable from '@/views/admin/ops/components/OpsErrorLogTable.vue'
 
 const { list, exportList, getStats, getSnapshotV2, getById, getModelStats, listErrorLogs, routeQuery, aoaToSheet, sheetAddAoa, saveAs, xlsxWrite } = vi.hoisted(() => {
   vi.stubGlobal('localStorage', {
@@ -167,7 +166,7 @@ const mountRouteFilteredUsageView = () => mount(UsageView, {
     UserBalanceHistoryModal: true, Pagination: true, Select: true,
     DateRangePicker: true, Icon: true, TokenUsageTrend: true,
     ModelDistributionChart: true, GroupDistributionChart: true,
-    EndpointDistributionChart: true, UserTokenRanking: true, OpsErrorLogTable: { template: '<div/>', props: ['rows','loading','total','page','pageSize'] }, OpsErrorDetailModal: true,
+    EndpointDistributionChart: true, UserTokenRanking: true, OpsErrorLogTable: { name: 'OpsErrorLogTable', template: '<div/>', props: ['rows','loading','total','page','pageSize'] }, OpsErrorDetailModal: true,
   } },
 })
 
@@ -210,7 +209,7 @@ describe('admin UsageView route filters', () => {
     const wrapper = mountRouteFilteredUsageView()
     await flushPromises()
     await wrapper.findAll('[data-testid="usage-detail-tab"]')[1].trigger('click')
-    const table = wrapper.findComponent(OpsErrorLogTable)
+    const table = wrapper.getComponent({ name: 'OpsErrorLogTable' })
     table.vm.$emit('update:page', 2)
     await flushPromises()
     expect(listErrorLogs).toHaveBeenCalledTimes(2)
@@ -242,7 +241,7 @@ describe('admin UsageView route filters', () => {
     await flushPromises()
     expect(listErrorLogs).toHaveBeenCalledTimes(2)
     expect(listErrorLogs.mock.calls[1][0].model).toBe('updated-model')
-    expect(wrapper.findComponent(OpsErrorLogTable).props('rows')).toEqual([{ id: 2 }])
+    expect(wrapper.getComponent({ name: 'OpsErrorLogTable' }).props('rows')).toEqual([{ id: 2 }])
     wrapper.unmount()
   })
 

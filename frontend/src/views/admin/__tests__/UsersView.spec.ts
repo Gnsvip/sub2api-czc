@@ -213,16 +213,22 @@ describe('admin UsersView', () => {
     vi.useRealTimers()
   })
 
-  it('shows loading while attribute definitions and the initial user list are pending', async () => {
+  it('shows loading until rows arrive, independently of slow attribute definitions', async () => {
     let finish!: (value: unknown[]) => void
+    let rows!: (value: unknown) => void
     listEnabledDefinitions.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    listUsers.mockReturnValueOnce(new Promise(resolve => { rows = resolve }))
     const wrapper = mountBulkDeleteView()
     await flushPromises()
     expect(wrapper.getComponent(DataTableStub).props('loading')).toBe(true)
-    expect(listUsers).not.toHaveBeenCalled()
+    expect(listUsers).toHaveBeenCalledTimes(1)
+    rows({ items: [createAdminUser()], total: 1, page: 1, page_size: 20, pages: 1 })
+    await flushPromises()
+    expect(wrapper.getComponent(DataTableStub).props('loading')).toBe(false)
+    expect(wrapper.get('[data-test="select-42"]').exists()).toBe(true)
     finish([])
     await flushPromises()
-    expect(listUsers).toHaveBeenCalled()
+    expect(listUsers).toHaveBeenCalledTimes(1)
     expect(wrapper.getComponent(DataTableStub).props('loading')).toBe(false)
     wrapper.unmount()
   })

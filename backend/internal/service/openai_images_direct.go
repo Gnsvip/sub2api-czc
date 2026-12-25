@@ -268,6 +268,9 @@ func (s *OpenAIGatewayService) handleCodexDirectImagesNonStreamingResponse(resp 
 	}
 	results, err := parseCodexDirectImagesResponse(body)
 	if err != nil {
+		if upstreamErr, ok := err.(*OpenAIImagesUpstreamError); ok {
+			upstreamErr.imageOutputObserved = openAIImagesJobAccepted(body)
+		}
 		return OpenAIUsage{}, 0, nil, err
 	}
 	usage, _ := codexDirectImagesUsage(body)

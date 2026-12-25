@@ -259,7 +259,8 @@ describe('HomeView compact mode', () => {
 
     const wrapper = mountHome({ compact_home_enabled: true })
     expect(compactDestination(wrapper)).toBe('/admin/dashboard')
-    expect(authStore.checkAuth).toHaveBeenCalledOnce()
+    // The application restores the session before initial navigation.
+    expect(authStore.checkAuth).not.toHaveBeenCalled()
     expect(appStore.fetchPublicSettings).not.toHaveBeenCalled()
   })
 

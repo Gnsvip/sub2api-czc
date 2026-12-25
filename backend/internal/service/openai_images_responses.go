@@ -46,7 +46,7 @@ type OpenAIImagesUpstreamError struct {
 	// shouldCoolOpenAIImagesToolForError.
 	SynthesizedFromModelText bool
 
-	// Even an explicit failure may follow a completed image or billable usage.
+	// A started task, partial image or billable usage makes replay unsafe.
 	imageOutputObserved bool
 }
 
@@ -104,11 +104,20 @@ func (e *OpenAIImagesUpstreamError) clientMessage() string {
 	return "Upstream request failed"
 }
 
-// IsOpenAIImagesRetryableUpstreamError reports whether an Images error is an
-// upstream server failure that may be retried on another account.
+// IsOpenAIImagesRetryableUpstreamError identifies pre-output rejections. The
+// caller must also check whether any downstream data has been committed.
 func IsOpenAIImagesRetryableUpstreamError(err *OpenAIImagesUpstreamError) bool {
-	return err != nil && err.StatusCode >= http.StatusInternalServerError && !err.imageOutputObserved &&
-		!openAIImagesBusinessError(err) && err.Code != "image_result_unknown"
+	if err == nil || err.imageOutputObserved || err.Code == "image_result_unknown" {
+		return false
+	}
+	if isOpenAIUpstreamAccessStateCode(err.Code) {
+		return true
+	}
+	if openAIImagesBusinessError(err) {
+		return false
+	}
+	return err.StatusCode >= http.StatusInternalServerError || err.StatusCode == http.StatusUnauthorized ||
+		(err.StatusCode == http.StatusTooManyRequests && strings.EqualFold(err.Code, openAIRouteLimitCode))
 }
 
 func openAIImagesSSEErrorStatus(errType, code string) int {
@@ -116,6 +125,8 @@ func openAIImagesSSEErrorStatus(errType, code string) int {
 	code = strings.ToLower(strings.TrimSpace(code))
 
 	switch {
+	case code == "deactivated_workspace":
+		return http.StatusPaymentRequired
 	case strings.Contains(errType, "rate_limit"), strings.Contains(code, "rate_limit"):
 		return http.StatusTooManyRequests
 	case strings.Contains(errType, "authentication"), strings.Contains(code, "invalid_api_key"), code == "unauthorized":
@@ -911,21 +922,29 @@ func openAIImagesUpstreamErrorFromHTTP(statusCode int, header http.Header, body 
 // A proxy may wrap a client error in a retryable HTTP status. Check the
 // structured cause before either the primary or secondary failover decision.
 func openAIImagesTerminalHTTPError(status int, body []byte) bool {
-	if status == http.StatusPaymentRequired || status == http.StatusRequestEntityTooLarge || isOpenAIImagesInsufficientBalance(body) {
+	if openAIImagesJobAccepted(body) || status == http.StatusRequestEntityTooLarge || isOpenAIImagesInsufficientBalance(body) {
+		return true
+	}
+	// A structured credential rejection is an admission failure, even when the
+	// provider labels it "Payment Required". Never infer this from free text.
+	if isOpenAIHTTPUpstreamAccessStateError(status, "", body) {
+		return false
+	}
+	if status == http.StatusPaymentRequired {
 		return true
 	}
 	if isOpenAICompatibleModelNotFoundBody(body) || isOpenAICodexPlanGatedModelError(status, body) || isOpenAIImageCapabilityLossError(status, body) {
 		return false // Existing account-specific model routing.
 	}
 	e := openAIImagesUpstreamErrorFromHTTP(status, nil, body)
-	if openAIImagesBusinessError(e) || isOpenAIUsagePolicyError(e.Message, body) {
+	if hit, _, _ := detectOpenAICyberPolicy(body); hit || openAIImagesBusinessError(e) || isOpenAIUsagePolicyError(e.Message, body) {
 		return true
 	}
 	// A gateway timeout or a bare 5xx does not prove that generation failed.
 	// Keep explicit admission failures (including upstream rate limits).
 	if status == http.StatusRequestTimeout || status >= 500 {
 		switch strings.ToLower(e.Code) {
-		case "upstream_unavailable", "image_generation_unavailable", "rate_limit_exceeded", "server_overloaded", "model_overloaded":
+		case "upstream_unavailable", "image_generation_unavailable", openAIRouteLimitCode, "rate_limit_exceeded", "server_overloaded", "model_overloaded":
 			return false
 		}
 		return status != 529 && !strings.Contains(strings.ToLower(e.ErrorType), "rate_limit") && !isOpenAIRequestScopedCapacityShed(e.Message, body)
@@ -935,7 +954,7 @@ func openAIImagesTerminalHTTPError(status int, body []byte) bool {
 
 func openAIImagesBusinessError(e *OpenAIImagesUpstreamError) bool {
 	switch strings.ToLower(e.Code) {
-	case "invalid_value", "invalid_parameter", "unknown_parameter", "unsupported_parameter", "missing_required_parameter", "invalid_request_error",
+	case "invalid_value", "invalid_parameter", "invalid_prompt", "invalid_image", "invalid_size", "safety_rejection", "content_blocked", "unknown_parameter", "unsupported_parameter", "missing_required_parameter", "invalid_request_error",
 		"insufficient_balance", "insufficient_quota", "billing_hard_limit_reached", "balance_not_enough":
 		return true
 	}
@@ -959,6 +978,67 @@ func openAIImagesBusinessError(e *OpenAIImagesUpstreamError) bool {
 	probe := *e
 	probe.StatusCode = http.StatusBadRequest
 	return e.Code != "response_incomplete" && (IsOpenAIImagesSafetyRefusal(&probe) || isOpenAIImagesContentPolicyRefusal(e.ErrorType))
+}
+
+// A job identifier, work in progress or output makes replay unsafe, even
+// when a relay wraps the result in a retryable HTTP status.
+func openAIImagesJobAccepted(body []byte) bool {
+	if openAIImagesEventHasOutput(body) {
+		return true
+	}
+	for _, path := range []string{"task_id", "job_id", "data.task_id", "data.job_id", "error.task_id", "error.job_id", "response.task_id", "response.job_id"} {
+		if strings.TrimSpace(gjson.GetBytes(body, path).String()) != "" {
+			return true
+		}
+	}
+	for _, path := range []string{"status", "data.status"} {
+		switch strings.ToLower(gjson.GetBytes(body, path).String()) {
+		case "queued", "submitted", "accepted", "processing", "in_progress", "running", "completed", "succeeded":
+			return true
+		}
+	}
+	return gjson.GetBytes(body, "data.0.b64_json").Exists() || gjson.GetBytes(body, "data.0.url").Exists() ||
+		gjson.GetBytes(body, "usage.output_tokens").Int() > 0
+}
+
+// Both native API keys and OAuth (direct or Responses) enter here before
+// writing downstream. Preserve the provider status and request ID for Ops.
+func (s *OpenAIGatewayService) handleOpenAIImagesHTTPFailure(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, body []byte, model, upstreamURL string) (*OpenAIForwardResult, error) {
+	status := resp.StatusCode
+	message := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(body)))
+	accessFailure := isOpenAIHTTPUpstreamAccessStateError(status, message, body)
+	if accessFailure || (!openAIImagesTerminalHTTPError(status, body) && !isOpenAIImagesMainModelError(status, body) &&
+		s.shouldFailoverOpenAIUpstreamResponse(account, status, message, body)) {
+		disabled := s.handleFailoverSideEffects(ctx, resp, account, body, model)
+		failure := s.newOpenAIAccountFailoverError(account, status, resp.Header, body, message, disabled, false)
+		kind := "failover"
+		if accessFailure && openAIImagesJobAccepted(body) {
+			// The credential is still unusable. Never ask a second account to
+			// generate a job the first provider may already have accepted.
+			kind = "http_error"
+			failure.NextAccountAction = NextAccountStop
+			failure.ClientStatusCode = http.StatusServiceUnavailable
+			failure.ClientMessage = "Image task outcome unknown"
+		}
+		event := OpsUpstreamErrorEvent{
+			ProxyID: opsUpstreamProxyID(account), ProxyName: opsUpstreamProxyName(account),
+			Platform: account.Platform, AccountID: account.ID, AccountName: account.Name,
+			UpstreamStatusCode: status, UpstreamRequestID: resp.Header.Get("x-request-id"),
+			UpstreamURL: upstreamURL, Kind: kind, Message: message, Reason: string(failure.Reason),
+			Stage: string(failure.Stage), Scope: string(failure.Scope),
+		}
+		if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
+			limit := s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes
+			if limit <= 0 {
+				limit = 2048
+			}
+			event.Detail = truncateString(string(body), limit)
+		}
+		appendOpsUpstreamError(c, event)
+		return nil, failure
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	return s.handleOpenAIImagesErrorResponse(ctx, resp, c, account, model)
 }
 
 // handleOpenAIImagesErrorResponse is the non-failover error handler for the
@@ -1071,17 +1151,16 @@ func (s *OpenAIGatewayService) handleOpenAIImagesErrorResponse(
 	if len(requestedModel) > 0 {
 		modelForCooldown = strings.TrimSpace(requestedModel[0])
 	}
-	shouldDisable := s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, modelForCooldown)
-	failoverErr := s.newOpenAIAccountFailoverError(
-		account,
-		resp.StatusCode,
-		resp.Header,
-		body,
-		upstreamMsg,
-		shouldDisable,
-		false,
-	)
-	shouldFailover := !openAIImagesTerminalHTTPError(resp.StatusCode, body) && (shouldDisable || (account.IsOpenAIOAuthLike() && resp.StatusCode == http.StatusTooManyRequests && failoverErr.RetryableOnSameAccount))
+	// Terminal client errors must not disable a healthy account or create a
+	// same-account retry window. Explicit balance handling already ran above.
+	var failoverErr *UpstreamFailoverError
+	if !openAIImagesTerminalHTTPError(resp.StatusCode, body) {
+		disabled := s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, modelForCooldown)
+		if disabled {
+			failoverErr = s.newOpenAIAccountFailoverError(account, resp.StatusCode, resp.Header, body, upstreamMsg, true, false)
+		}
+	}
+	shouldFailover := failoverErr != nil
 	kind := "http_error"
 	if shouldFailover {
 		kind = "failover"
@@ -1174,7 +1253,17 @@ func buildOpenAIImagesStreamErrorBody(message string) []byte {
 	return body
 }
 
+// Access failures discovered after the image job started must stay in Ops.
+// A downstream relay could otherwise interpret them as its own billing error.
+func openAIImagesClientError(err *OpenAIImagesUpstreamError) *OpenAIImagesUpstreamError {
+	if err != nil && isOpenAIUpstreamAccessStateCode(err.Code) {
+		return &OpenAIImagesUpstreamError{StatusCode: http.StatusServiceUnavailable, ErrorType: "upstream_error", Message: "Image task outcome unknown"}
+	}
+	return err
+}
+
 func buildOpenAIImagesStreamErrorBodyFromUpstream(err *OpenAIImagesUpstreamError) []byte {
+	err = openAIImagesClientError(err)
 	if err == nil {
 		return buildOpenAIImagesStreamErrorBody("")
 	}
@@ -1197,6 +1286,7 @@ func writeOpenAIImagesUpstreamErrorResponse(c *gin.Context, err *OpenAIImagesUps
 		return false
 	}
 	StopOpenAIImagesJSONKeepaliveCommitted(c)
+	err = openAIImagesClientError(err)
 	errorObj := gin.H{
 		"type":    err.clientErrorType(),
 		"message": err.clientMessage(),
@@ -1423,11 +1513,12 @@ func boundedJSONNonNegativeInt(value gjson.Result) (int, bool) {
 }
 
 func openAIImagesEventHasOutput(data []byte) bool {
-	return gjson.GetBytes(data, "type").String() == "response.image_generation_call.partial_image" ||
+	return strings.HasPrefix(gjson.GetBytes(data, "type").String(), "response.image_generation_call.") ||
+		gjson.GetBytes(data, "item.type").String() == "image_generation_call" ||
+		gjson.GetBytes(data, `response.output.#(type=="image_generation_call")`).Exists() ||
 		gjson.GetBytes(data, "response.tool_usage.image_gen.images").Int() > 0 ||
 		gjson.GetBytes(data, "response.tool_usage.image_gen.output_tokens").Int() > 0 ||
-		gjson.GetBytes(data, "response.usage.output_tokens_details.image_tokens").Int() > 0 ||
-		gjson.GetBytes(data, `response.output.#(type=="image_generation_call").result`).Exists()
+		gjson.GetBytes(data, "response.usage.output_tokens_details.image_tokens").Int() > 0
 }
 
 func (s *OpenAIGatewayService) handleOpenAIImagesOAuthNonStreamingResponse(
@@ -1456,7 +1547,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthNonStreamingResponse(
 		// Inspect only missing-output responses, never reparse a successful image.
 		var completed, emptyCompletion, outputObserved bool
 		forEachOpenAISSEDataPayload(string(body), func(data []byte) {
-			outputObserved = outputObserved || openAIImagesEventHasOutput(data)
+			outputObserved = outputObserved || openAIImagesJobAccepted(data)
 			if gjson.GetBytes(data, "type").String() == "response.completed" {
 				completed = true
 				output := gjson.GetBytes(data, "response.output")
@@ -1535,6 +1626,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 	var imageOutputSizes []string
 	var firstTokenMs *int
 	emitted := make(map[string]struct{})
+	var imageJobStarted bool
 	pendingResults := make([]openAIResponsesImageResult, 0, 1)
 	pendingSeen := make(map[string]struct{})
 	streamMeta := openAIResponsesImageResult{Model: strings.TrimSpace(fallbackModel)}
@@ -1569,6 +1661,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 		if !gjson.ValidBytes(dataBytes) {
 			return
 		}
+		imageJobStarted = imageJobStarted || openAIImagesJobAccepted(dataBytes)
 		if meta, eventCreatedAt, ok := extractOpenAIResponsesImageMetaFromLifecycleEvent(dataBytes); ok {
 			mergeOpenAIResponsesImageMeta(&streamMeta, meta)
 			if eventCreatedAt > 0 {
@@ -1647,7 +1740,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 					textFallbackErr = openAIImagesTextFallbackError(dataBytes)
 				}
 				if textFallbackErr != nil {
-					textFallbackErr.imageOutputObserved = openAIImagesEventHasOutput(dataBytes)
+					textFallbackErr.imageOutputObserved = imageJobStarted
 					retryable := IsOpenAIImagesRetryableUpstreamError(textFallbackErr)
 					setOpsUpstreamError(c, textFallbackErr.clientStatusCode(), textFallbackErr.clientMessage(), summarizeOpenAIImagesNoOutputBody(dataBytes))
 					if !retryable && !clientDisconnected {
@@ -1679,7 +1772,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 			processDataDone = true
 		case "error", "response.failed":
 			if upstreamErr := openAIImagesUpstreamErrorFromSSEPayload(dataBytes); upstreamErr != nil {
-				upstreamErr.imageOutputObserved = len(pendingResults) > 0 || openAIImagesEventHasOutput(dataBytes)
+				upstreamErr.imageOutputObserved = len(pendingResults) > 0 || imageJobStarted
 				retryable := IsOpenAIImagesRetryableUpstreamError(upstreamErr)
 				if !clientDisconnected && (!retryable || c.Writer.Size() != writerSizeBeforeResponse) {
 					s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBodyFromUpstream(upstreamErr))
@@ -2028,50 +2121,23 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 		respBody = s.redactAgentIdentitySensitiveBody(upstreamCtx, account, respBody)
 		endpointUnavailable := resp.StatusCode == http.StatusMethodNotAllowed ||
 			(resp.StatusCode == http.StatusNotFound && !isOpenAICompatibleModelNotFoundBody(respBody))
+		if endpointUnavailable && (isOpenAIHTTPUpstreamAccessStateError(resp.StatusCode, "", respBody) || openAIImagesJobAccepted(respBody)) {
+			endpointUnavailable = false
+		}
 		if direct && parsed.IsEdits() && !isOpenAIImagesForceUnifiedGenerations(ctx) && endpointUnavailable {
 			return s.forwardOpenAIImagesOAuth(withOpenAIImagesForceUnifiedGenerations(ctx), c, account, parsed, channelMappedModel)
 		}
 		if direct && !requiresCodexDirectImages(upstreamModel) && endpointUnavailable {
 			return s.forwardOpenAIImagesOAuth(withOpenAIImagesForceResponses(ctx), c, account, parsed, channelMappedModel)
 		}
-		if !agentIdentityTaskRecoveryWasTried(ctx) && s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, respBody) {
+		if !agentIdentityTaskRecoveryWasTried(ctx) && s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, respBody) && !openAIImagesJobAccepted(respBody) {
 			expectedTaskID := account.GetCredential("task_id")
 			if err := s.recoverAgentIdentityTask(ctx, account, expectedTaskID); err != nil {
 				return nil, fmt.Errorf("agent identity task recovery failed: %w", err)
 			}
 			return s.forwardOpenAIImagesOAuth(markAgentIdentityTaskRecoveryTried(ctx), c, account, parsed, channelMappedModel)
 		}
-		resp.Body = io.NopCloser(bytes.NewReader(respBody))
-		if !direct && isOpenAIImagesMainModelError(resp.StatusCode, respBody) {
-			return s.handleOpenAIImagesErrorResponse(upstreamCtx, resp, c, account, upstreamModel)
-		}
-		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
-		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
-		if !openAIImagesTerminalHTTPError(resp.StatusCode, respBody) && s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody) {
-			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
-				ProxyID:            opsUpstreamProxyID(account),
-				ProxyName:          opsUpstreamProxyName(account),
-				Platform:           account.Platform,
-				AccountID:          account.ID,
-				AccountName:        account.Name,
-				UpstreamStatusCode: resp.StatusCode,
-				UpstreamRequestID:  resp.Header.Get("x-request-id"),
-				UpstreamURL:        safeUpstreamURL(upstreamReq.URL.String()),
-				Kind:               "failover",
-				Message:            upstreamMsg,
-			})
-			shouldDisable := s.handleFailoverSideEffects(upstreamCtx, resp, account, respBody, upstreamModel)
-			return nil, s.newOpenAIAccountFailoverError(
-				account,
-				resp.StatusCode,
-				resp.Header,
-				respBody,
-				upstreamMsg,
-				shouldDisable,
-				!shouldDisable && account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode),
-			)
-		}
-		return s.handleOpenAIImagesErrorResponse(upstreamCtx, resp, c, account, upstreamModel)
+		return s.handleOpenAIImagesHTTPFailure(upstreamCtx, c, account, resp, respBody, upstreamModel, safeUpstreamURL(upstreamReq.URL.String()))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -2311,7 +2377,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthResponseError(
 
 	retryable := IsOpenAIImagesRetryableUpstreamError(upstreamErr)
 	kind := "http_error"
-	if retryable {
+	if retryable || (responseWritten && upstreamErr.imageOutputObserved && upstreamErr.StatusCode >= 500) {
 		kind = "failover"
 		if responseWritten {
 			kind = "retry_exhausted_failover"
@@ -2358,6 +2424,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthResponseError(
 		)
 	}
 	if !retryable || responseWritten {
+		if isOpenAIUpstreamAccessStateCode(upstreamErr.Code) {
+			s.handleOpenAIAccountUpstreamError(ctx, account, upstreamErr.StatusCode, headers, responseBody, requestedModel)
+		}
 		if !responseWritten {
 			writeOpenAIImagesUpstreamErrorResponse(c, upstreamErr)
 		}

@@ -65,6 +65,25 @@ describe('locale key completeness', () => {
   const zhKeys = new Set(flattenLeafKeys(zh))
   const usedKeys = [...new Set(sourceKeys())].sort()
 
+  it('partitions each language once, keeping shared labels usable without admin downloads', async () => {
+    const locales = [
+      [zh, await Promise.all([import('virtual:lang-zh-common'), import('virtual:lang-zh-home'),
+        import('virtual:lang-zh-auth'), import('virtual:lang-zh-user'), import('virtual:lang-zh-staff'), import('virtual:lang-zh-admin')])],
+      [en, await Promise.all([import('virtual:lang-en-common'), import('virtual:lang-en-home'),
+        import('virtual:lang-en-auth'), import('virtual:lang-en-user'), import('virtual:lang-en-staff'), import('virtual:lang-en-admin')])]
+    ] as const
+    for (const [original, modules] of locales) {
+      const packs = modules.map(module => flattenLeafKeys(module.default))
+      expect(packs.flat().sort()).toEqual(flattenLeafKeys(original).sort())
+      const [common, home, auth, user, staff, admin] = packs
+      expect([...common, ...home]).toEqual(expect.arrayContaining(['home.stage.title', 'auth.signUp']))
+      expect([...common, ...auth]).toEqual(expect.arrayContaining(['adminCompliance.title', 'profile.totp.loginFailed']))
+      expect([...common, ...user]).toEqual(expect.arrayContaining(['admin.users.roles.user', 'payment.admin.orderDetail']))
+      expect(staff).toContain('adminCompliance.accept')
+      expect(admin).toContain('admin.accounts.title')
+    }
+  })
+
   it('keeps English and Chinese locale schemas identical', () => {
     expect([...enKeys].filter((key) => !zhKeys.has(key)).sort()).toEqual([])
     expect([...zhKeys].filter((key) => !enKeys.has(key)).sort()).toEqual([])

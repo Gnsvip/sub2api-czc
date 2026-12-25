@@ -159,7 +159,6 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	switchCount := 0
 	profitVetoCount := 0
 	failedAccountIDs := make(map[int64]struct{})
-	sameAccountRetryCount := make(map[int64]int)
 	var lastFailoverErr *service.UpstreamFailoverError
 	var failedAccountID int64
 	stopJSONKeepalive := func() {}
@@ -204,7 +203,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 				return
 			}
 			if lastFailoverErr != nil {
-				h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
+				h.handleImagesFailoverExhausted(c, lastFailoverErr, streamStarted)
 			} else {
 				h.handleFailoverExhaustedSimple(c, 502, streamStarted)
 			}
@@ -212,7 +211,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		}
 		if selection == nil || selection.Account == nil {
 			if lastFailoverErr != nil {
-				h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
+				h.handleImagesFailoverExhausted(c, lastFailoverErr, streamStarted)
 				return
 			}
 			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, clientRequestModel, routingModel, service.PlatformOpenAI)
@@ -343,39 +342,19 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 						)
 						return
 					}
-					if failoverErr.RetryableOnSameAccount {
-						retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
-						if sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) {
-							sameAccountRetryCount[account.ID]++
-							retryDelay := sameAccountRetryDelayFor(failoverErr, sameAccountRetryCount[account.ID])
-							retryFields := appendUpstreamRetryAfterField([]zap.Field{
-								zap.Int64("account_id", account.ID),
-								zap.Int("upstream_status", failoverErr.StatusCode),
-								zap.Int("retry_limit", sameAccountRetryLogLimit(failoverErr, retryLimit)),
-								zap.Int("retry_count", sameAccountRetryCount[account.ID]),
-								zap.Duration("retry_delay", retryDelay),
-								zap.Duration("retry_budget_remaining", sameAccountRetryBudgetRemaining(failoverErr)),
-							}, failoverErr)
-							reqLog.Warn("openai.images.pool_mode_same_account_retry", retryFields...)
-							select {
-							case <-requestCtx.Done():
-								return
-							case <-time.After(retryDelay):
-							}
-							continue
-						}
-					}
+					// Images are non-idempotent. A safe rejection can try another
+					// candidate once, never replay on an already failed account.
 					failedAccountIDs[account.ID] = struct{}{}
 					lastFailoverErr = failoverErr
 					if switchCount >= maxAccountSwitches {
 						reqLog.Warn("openai.images.upstream_failover_exhausted",
 							zap.Int64("account_id", account.ID), zap.Int("switch_count", switchCount))
-						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+						h.handleImagesFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
 					switchCount++
 					if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
-						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+						h.handleImagesFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
 					failedAccountID = account.ID
@@ -475,6 +454,17 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		)
 		return
 	}
+}
+
+// Exhaustion describes group availability, not the final upstream credential.
+// Terminal billing and policy errors never enter this path.
+func (h *OpenAIGatewayHandler) handleImagesFailoverExhausted(c *gin.Context, failure *service.UpstreamFailoverError, streamStarted bool) {
+	if failure.IsExcelBPSImageAdmissionRejection() || failure.Reason == service.ExcelBPSRateLimitedReason {
+		h.handleFailoverExhausted(c, failure, streamStarted)
+		return
+	}
+	applyRateLimitRetryAfter(c, failure, h.cfg)
+	h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "upstream_error", "Upstream service temporarily unavailable", streamStarted)
 }
 
 func (h *OpenAIGatewayHandler) openAIImagesJSONKeepaliveInterval() time.Duration {

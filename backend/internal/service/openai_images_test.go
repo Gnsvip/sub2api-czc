@@ -1290,7 +1290,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthStreamServerErrorAfterFlushDoesN
 	require.False(t, errors.As(err, &failoverErr))
 	var upstreamErr *OpenAIImagesUpstreamError
 	require.ErrorAs(t, err, &upstreamErr)
-	require.True(t, IsOpenAIImagesRetryableUpstreamError(upstreamErr))
+	require.False(t, IsOpenAIImagesRetryableUpstreamError(upstreamErr), "partial image committed")
 	require.True(t, c.Writer.Written())
 	require.Contains(t, rec.Body.String(), "event: image_generation.partial_image")
 	require.Contains(t, rec.Body.String(), "event: error")
@@ -2340,6 +2340,8 @@ func TestOpenAIImagesReplayGuard(t *testing.T) {
 		frames string
 	}{
 		{"image then error", true, `data: {"type":"response.output_item.done","item":{"id":"ig_1","type":"image_generation_call","result":"ZmluYWw=","output_format":"png"}}` + "\n\n" + `data: {"type":"error","error":{"type":"server_error","message":"temporarily unavailable"}}`},
+		{"job started before rejection", false, `data: {"type":"response.image_generation_call.in_progress"}` + "\n\n" + `data: {"type":"error","error":{"code":"deactivated_workspace"}}`},
+		{"stream job started before rejection", true, `data: {"type":"response.output_item.added","item":{"type":"image_generation_call"}}` + "\n\n" + `data: {"type":"response.failed","response":{"error":{"code":"deactivated_workspace"}}}`},
 		{"billed incomplete", false, `data: {"type":"response.incomplete","response":{"tool_usage":{"image_gen":{"output_tokens":40}},"incomplete_details":{"reason":"max_output_tokens"}}}`},
 		{"empty body", false, ""},
 		{"text before disconnect", false, `data: {"type":"response.output_text.delta","delta":"Working"}`},
@@ -2347,7 +2349,7 @@ func TestOpenAIImagesReplayGuard(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := []byte(fmt.Sprintf(`{"model":"gpt-image-1","prompt":"draw","stream":%t}`, tc.stream))
-			c, _ := newOpenAIImagesTestContext(t, body)
+			c, rec := newOpenAIImagesTestContext(t, body)
 			svc := newOpenAIImagesTestService(&httpUpstreamRecorder{resp: &http.Response{
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Content-Type": {"text/event-stream"}},
@@ -2360,6 +2362,12 @@ func TestOpenAIImagesReplayGuard(t *testing.T) {
 			require.Error(t, err)
 			var failover *UpstreamFailoverError
 			require.False(t, errors.As(err, &failover))
+			if strings.Contains(tc.frames, "deactivated_workspace") {
+				require.NotContains(t, rec.Body.String(), "deactivated_workspace")
+				if !tc.stream {
+					require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+				}
+			}
 			if tc.stream {
 				require.True(t, c.Writer.Written())
 			}

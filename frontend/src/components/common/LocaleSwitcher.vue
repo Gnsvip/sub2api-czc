@@ -42,12 +42,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { setLocale, availableLocales } from '@/i18n'
 
+const props = defineProps<{ preservePageTop?: boolean }>()
 const { locale } = useI18n()
+let openedAtTop = false
 
 const isOpen = ref(false)
 const dropdownRef = ref<HTMLElement | null>(null)
@@ -58,6 +60,8 @@ const currentLocale = computed(() => availableLocales.find((l) => l.code === loc
 
 function toggleDropdown() {
   isOpen.value = !isOpen.value
+  // Focusing an option can scroll the page before the locale changes.
+  openedAtTop = isOpen.value && !!props.preservePageTop && window.scrollY === 0
 }
 
 async function selectLocale(code: string) {
@@ -66,9 +70,18 @@ async function selectLocale(code: string) {
     return
   }
   switching.value = true
+  const restoreTop = openedAtTop
+  const selectionY = window.scrollY
   try {
     await setLocale(code)
     isOpen.value = false
+    if (restoreTop) {
+      await nextTick()
+      // Do not pull the reader back if they scrolled while translations loaded.
+      if (dropdownRef.value && window.scrollY === selectionY) {
+        window.scrollTo({ top: 0, behavior: 'instant' })
+      }
+    }
   } finally {
     switching.value = false
   }
@@ -90,14 +103,16 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.dropdown-enter-active,
-.dropdown-leave-active {
-  transition: all 0.15s ease;
-}
+@media (prefers-reduced-motion: no-preference) {
+  /* Fade without moving the target while it is being focused or tapped. */
+  .dropdown-enter-active,
+  .dropdown-leave-active {
+    transition: opacity 0.15s ease;
+  }
 
-.dropdown-enter-from,
-.dropdown-leave-to {
-  opacity: 0;
-  transform: scale(0.95) translateY(-4px);
+  .dropdown-enter-from,
+  .dropdown-leave-to {
+    opacity: 0;
+  }
 }
 </style>

@@ -201,7 +201,7 @@ func TestTiboDegradedCooldownPersistsAndGuardsAutomaticProbes(t *testing.T) {
 	require.NoError(t, err)
 	raw := account.Extra[OpenAIAstraPolicyExtraKey]
 	login := CodexLoginAstraResult{Verdict: "healthy", SampledAt: start.Add(time.Hour)}
-	require.Equal(t, until.Format(time.RFC3339Nano), login.History(raw)["degraded_cooldown_until"])
+	require.Equal(t, until.Format(time.RFC3339Nano), login.History(raw, false)["degraded_cooldown_until"])
 
 	warm := newTiboRouteCase(t, false, false, cookieWSHTTPResponse("True"), cookieWSHTTPResponse("True"))
 	warm.svc.accountRepo = repo

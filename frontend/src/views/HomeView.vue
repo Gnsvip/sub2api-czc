@@ -103,7 +103,7 @@
         </nav>
         <div class="actions">
           <div class="tools">
-            <LocaleSwitcher />
+            <LocaleSwitcher preserve-page-top />
             <button type="button" :aria-label="isDark ? t('home.switchToLight') : t('home.switchToDark')" @click="toggleTheme">
               <Icon :name="isDark ? 'sun' : 'moon'" size="md" />
             </button>
@@ -301,9 +301,6 @@ function initTheme() {
 onMounted(() => {
   initTheme()
 
-  // Check auth state
-  authStore.checkAuth()
-
   // Ensure public settings are loaded (will use cache if already loaded from injected config)
   if (!appStore.publicSettingsLoaded) {
     appStore.fetchPublicSettings()
@@ -312,6 +309,9 @@ onMounted(() => {
 </script>
 
 <style scoped>
+@media (prefers-reduced-motion: reduce) {
+  :global(html:has(#home-top.landing)) { scroll-behavior:auto; }
+}
 .landing {
   --bg:#f5fbf9;--paper:#fff;--ink:#113139;--quiet:#496871;--edge:#d8eae6;--accent:#087f72;
   --on:#fff;--glow:#c9f6e7;--shadow:#0f615529;--haze:#e4faf3;

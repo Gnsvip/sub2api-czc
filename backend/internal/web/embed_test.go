@@ -4,7 +4,9 @@ package web
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/andybalholm/brotli"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,6 +25,68 @@ import (
 
 func init() {
 	gin.SetMode(gin.TestMode)
+}
+
+func TestEmbeddedCompression(t *testing.T) {
+	server, err := NewFrontendServer(&mockSettingsProvider{settings: map[string]string{"site_name": "Test"}})
+	require.NoError(t, err)
+	assets, err := fs.Glob(server.distFS, "assets/app-*.js.br")
+	require.NoError(t, err)
+	require.NotEmpty(t, assets, "Vite must include the precompressed entry in go:embed")
+	name := strings.TrimSuffix(assets[0], ".br")
+	original, err := fs.ReadFile(server.distFS, name)
+	require.NoError(t, err)
+	for label, handler := range map[string]gin.HandlerFunc{"injected": server.Middleware(), "legacy": ServeEmbeddedFrontend()} {
+		t.Run(label, func(t *testing.T) {
+			router := gin.New()
+			router.Use(handler)
+			get := func(method, target, accept, byteRange string) *httptest.ResponseRecorder {
+				w := httptest.NewRecorder()
+				r := httptest.NewRequest(method, "/"+target, nil)
+				r.Header.Set("Accept-Encoding", accept)
+				if byteRange != "" {
+					r.Header.Set("Range", byteRange)
+				}
+				router.ServeHTTP(w, r)
+				return w
+			}
+			for accept, want := range map[string]string{
+				"": "", "gzip, br": "br", "gzip;q=1, br;q=0.1": "gzip",
+				"*;q=1, BR;q=0": "gzip", "br;q=0, gzip;q=0": "", "identity;q=1, br;q=0.3": "",
+			} {
+				w := get(http.MethodGet, name, accept, "")
+				require.Equal(t, http.StatusOK, w.Code, accept)
+				require.Equal(t, want, w.Header().Get("Content-Encoding"), accept)
+				require.Contains(t, w.Header().Get("Content-Type"), "javascript")
+				require.Contains(t, w.Header().Values("Vary"), "Accept-Encoding")
+				require.Equal(t, staticAssetsCacheControl, w.Header().Get("Cache-Control"))
+				var decoded io.Reader = w.Body
+				switch want {
+				case "br":
+					decoded = brotli.NewReader(w.Body)
+				case "gzip":
+					reader, err := gzip.NewReader(w.Body)
+					require.NoError(t, err)
+					defer reader.Close()
+					decoded = reader
+				}
+				data, err := io.ReadAll(decoded)
+				require.NoError(t, err)
+				require.True(t, bytes.Equal(data, original), "decoded asset mismatch for %q", accept)
+			}
+			head := get(http.MethodHead, name, "br", "")
+			require.Equal(t, "br", head.Header().Get("Content-Encoding"))
+			require.Empty(t, head.Body.Bytes())
+			part := get(http.MethodGet, name, "br", "bytes=0-3")
+			require.Equal(t, http.StatusPartialContent, part.Code)
+			require.Equal(t, original[:4], part.Body.Bytes())
+			require.Equal(t, http.StatusNotFound, get(http.MethodGet, name+".br", "", "").Code)
+			require.Equal(t, http.StatusNotAcceptable, get(http.MethodGet, name, "*;q=0", "").Code)
+			html := get(http.MethodGet, "home", "br, gzip", "")
+			require.Empty(t, html.Header().Get("Content-Encoding"))
+			require.Contains(t, html.Header().Get("Cache-Control"), "no-store")
+		})
+	}
 }
 
 func TestBundledGuideEmbeddedRoute(t *testing.T) {

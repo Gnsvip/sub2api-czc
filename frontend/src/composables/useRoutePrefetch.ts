@@ -1,202 +1,96 @@
-/**
- * 路由预加载组合式函数
- * 在浏览器空闲时预加载可能访问的下一个页面，提升导航体验
- *
- * 优化说明：
- * - 不使用静态 import() 映射表，避免增加入口文件大小
- * - 通过路由配置动态获取组件的 import 函数
- * - 只在实际需要预加载时才执行
- */
-import { ref, readonly } from 'vue'
-import type { RouteLocationNormalized, Router } from 'vue-router'
+import type { Router } from 'vue-router'
+import { preloadRouteLocale } from '@/i18n'
 
-/**
- * 组件导入函数类型
- */
-type ComponentImportFn = () => Promise<unknown>
-
-/**
- * 预加载邻接表：定义每个路由应该预加载哪些相邻路由
- * 只存储路由路径，不存储 import 函数，避免打包问题
- */
-const PREFETCH_ADJACENCY: Record<string, string[]> = {
-  // Admin routes - 预加载最常访问的相邻页面
-  '/admin/dashboard': ['/admin/accounts', '/admin/users'],
-  '/admin/accounts': ['/admin/dashboard', '/admin/users'],
-  '/admin/users': ['/admin/groups', '/admin/dashboard'],
-  '/admin/groups': ['/admin/subscriptions', '/admin/users'],
-  '/admin/subscriptions': ['/admin/groups', '/admin/redeem'],
-  // User routes
+// Only ordinary, internal, lazy views. Never speculate on custom links or payment flows.
+const dashboards: Record<string, string[]> = {
   '/dashboard': ['/keys', '/usage'],
-  '/keys': ['/dashboard', '/usage'],
-  '/usage': ['/keys', '/redeem'],
-  '/redeem': ['/usage', '/profile'],
-  '/profile': ['/dashboard', '/keys']
+  '/admin/dashboard': ['/admin/users', '/admin/accounts', '/admin/usage']
 }
+const targets = new Set([...Object.keys(dashboards), ...Object.values(dashboards).flat()])
 
-/**
- * requestIdleCallback 的返回类型
- */
-type IdleCallbackHandle = number | ReturnType<typeof setTimeout>
+type Access = { isAuthenticated: boolean; isAdmin: boolean; isSimpleMode?: boolean }
+type Connection = { saveData?: boolean; effectiveType?: string }
 
-/**
- * requestIdleCallback polyfill (Safari < 15)
- */
-const scheduleIdleCallback = (
-  callback: IdleRequestCallback,
-  options?: IdleRequestOptions
-): IdleCallbackHandle => {
-  if (typeof window.requestIdleCallback === 'function') {
-    return window.requestIdleCallback(callback, options)
-  }
-  return setTimeout(() => {
-    callback({ didTimeout: false, timeRemaining: () => 50 })
-  }, 1000)
-}
-
-const cancelScheduledCallback = (handle: IdleCallbackHandle): void => {
-  if (typeof window.cancelIdleCallback === 'function' && typeof handle === 'number') {
-    window.cancelIdleCallback(handle)
-  } else {
-    clearTimeout(handle)
-  }
-}
-
-/**
- * 路由预加载组合式函数
- *
- * @param router - Vue Router 实例，用于获取路由组件
- */
-export function useRoutePrefetch(router?: Router) {
-  // 当前挂起的预加载任务句柄
-  const pendingPrefetchHandle = ref<IdleCallbackHandle | null>(null)
-
-  // 已预加载的路由集合
-  const prefetchedRoutes = ref<Set<string>>(new Set())
-
-  /**
-   * 从路由配置中获取组件的 import 函数
-   */
-  const getComponentImporter = (path: string): ComponentImportFn | null => {
-    if (!router) return null
-
-    const routes = router.getRoutes()
-    const route = routes.find((r) => r.path === path)
-
-    if (route && route.components?.default) {
-      const component = route.components.default
-      // 检查是否是懒加载组件（函数形式）
-      if (typeof component === 'function') {
-        return component as ComponentImportFn
-      }
-    }
-    return null
+export function useRoutePrefetch(router: Router, access: Access) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let active = ''
+  const pending = new Set<string>()
+  const cancel = () => {
+    clearTimeout(timer)
+    active = ''
   }
 
-  /**
-   * 获取当前路由应该预加载的路由路径列表
-   */
-  const getPrefetchPaths = (route: RouteLocationNormalized): string[] => {
-    return PREFETCH_ADJACENCY[route.path] || []
+  function allowed(path: string) {
+    if (!targets.has(path) || !access.isAuthenticated || document.hidden) return false
+    if (path.startsWith('/admin/') && !access.isAdmin) return false
+    if (access.isSimpleMode && (path === '/admin/users' || path === '/usage')) return false
+    const connection = (navigator as Navigator & { connection?: Connection }).connection
+    return !connection?.saveData && !connection?.effectiveType?.endsWith('2g')
   }
 
-  /**
-   * 执行单个组件的预加载
-   */
-  const prefetchComponent = async (importFn: ComponentImportFn): Promise<void> => {
+  async function preload(path: string) {
+    if (pending.has(path) || path === router.currentRoute.value.path || !allowed(path)) return
+    const target = router.resolve(path)
+    const component = target.matched[target.matched.length - 1]?.components?.default
+    if (typeof component !== 'function') return
+    // Only fetch code and text. Navigation, API calls and guards stay with the router.
+    const load = component as () => Promise<unknown>
+    pending.add(path)
     try {
-      await importFn()
-    } catch (error) {
-      // 静默处理预加载错误
-      if (import.meta.env.DEV) {
-        console.debug('[Prefetch] Failed to prefetch component:', error)
+      // Start shared translations ahead of the first view's small dependencies.
+      await Promise.all([preloadRouteLocale(target, access.isAdmin), load()])
+    } catch {
+      if (active === path) active = ''
+    } finally {
+      pending.delete(path)
+    }
+  }
+
+  function schedule(path: string, event: Event) {
+    if ('pointerType' in event && event.pointerType !== 'mouse') return
+    if (path === active) return
+    cancel()
+    if (!allowed(path)) return
+    active = path
+    timer = setTimeout(() => { void preload(path) }, 90)
+  }
+
+  let frame: number | undefined
+  let idle: number | undefined
+  let delay: ReturnType<typeof setTimeout> | undefined
+  function stopDashboard() {
+    if (frame !== undefined) cancelAnimationFrame(frame)
+    if (idle !== undefined) cancelIdleCallback(idle)
+    clearTimeout(delay)
+    frame = idle = undefined
+  }
+
+  // Invoked after the stats cards mount. Let the first frame paint, then start
+  // one view per idle slot without serializing network round trips.
+  function warmDashboard() {
+    stopDashboard()
+    const path = router.currentRoute.value.path
+    const queue = dashboards[path]?.filter(allowed)
+    if (!queue?.length) return
+    function next() {
+      idle = undefined
+      if (router.currentRoute.value.path !== path || !allowed(path)) return
+      const view = queue.shift()
+      if (view) void preload(view)
+      if (queue.length) delay = setTimeout(whenIdle, 90)
+    }
+    function whenIdle() {
+      if (typeof requestIdleCallback === 'function') {
+        idle = requestIdleCallback(next, { timeout: 500 })
+      } else {
+        delay = setTimeout(next, 32)
       }
     }
+    frame = requestAnimationFrame(() => {
+      frame = undefined
+      whenIdle()
+    })
   }
 
-  /**
-   * 取消挂起的预加载任务
-   */
-  const cancelPendingPrefetch = (): void => {
-    if (pendingPrefetchHandle.value !== null) {
-      cancelScheduledCallback(pendingPrefetchHandle.value)
-      pendingPrefetchHandle.value = null
-    }
-  }
-
-  /**
-   * 触发路由预加载
-   */
-  const triggerPrefetch = (route: RouteLocationNormalized): void => {
-    cancelPendingPrefetch()
-
-    const prefetchPaths = getPrefetchPaths(route)
-    if (prefetchPaths.length === 0) return
-
-    pendingPrefetchHandle.value = scheduleIdleCallback(
-      () => {
-        pendingPrefetchHandle.value = null
-
-        const routePath = route.path
-        if (prefetchedRoutes.value.has(routePath)) return
-
-        // 获取需要预加载的组件 import 函数
-        const importFns: ComponentImportFn[] = []
-        for (const path of prefetchPaths) {
-          const importFn = getComponentImporter(path)
-          if (importFn) {
-            importFns.push(importFn)
-          }
-        }
-
-        if (importFns.length > 0) {
-          Promise.all(importFns.map(prefetchComponent)).then(() => {
-            prefetchedRoutes.value.add(routePath)
-          })
-        }
-      },
-      { timeout: 2000 }
-    )
-  }
-
-  /**
-   * 重置预加载状态
-   */
-  const resetPrefetchState = (): void => {
-    cancelPendingPrefetch()
-    prefetchedRoutes.value.clear()
-  }
-
-  /**
-   * 判断是否为管理员路由
-   */
-  const isAdminRoute = (path: string): boolean => {
-    return path.startsWith('/admin')
-  }
-
-  /**
-   * 获取预加载配置（兼容旧 API）
-   */
-  const getPrefetchConfig = (route: RouteLocationNormalized): ComponentImportFn[] => {
-    const paths = getPrefetchPaths(route)
-    const importFns: ComponentImportFn[] = []
-    for (const path of paths) {
-      const importFn = getComponentImporter(path)
-      if (importFn) importFns.push(importFn)
-    }
-    return importFns
-  }
-
-  return {
-    prefetchedRoutes: readonly(prefetchedRoutes),
-    triggerPrefetch,
-    cancelPendingPrefetch,
-    resetPrefetchState,
-    _getPrefetchConfig: getPrefetchConfig,
-    _isAdminRoute: isAdminRoute
-  }
+  return { schedule, cancel, warmDashboard, stopDashboard }
 }
-
-// 兼容旧测试的导出
-export const _adminPrefetchMap = PREFETCH_ADJACENCY
-export const _userPrefetchMap = PREFETCH_ADJACENCY

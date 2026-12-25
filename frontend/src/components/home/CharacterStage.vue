@@ -87,6 +87,7 @@ const stage = ref<HTMLElement>()
 const ready = ref(false)
 const visible = ref(false)
 const allowed = ref(false)
+const activated = ref(false)
 let player: Awaited<ReturnType<typeof playCharacter>>
 let observer: IntersectionObserver | undefined
 let motion: MediaQueryList | undefined
@@ -108,6 +109,7 @@ function resetCombo() {
 
 function greet() {
   if (switching) return
+  if (allowed.value) activated.value = true
   const hit = combo.tap(performance.now())
   hits.value = hit.count
   window.clearTimeout(heartTimer)
@@ -137,6 +139,7 @@ function press(event: PointerEvent) {
     if (!pointer || pointer.moved) return
     resetCombo()
     holding.value = true
+    if (allowed.value) activated.value = true
     if (allowed.value) spin.hold(performance.now())
   }, 400)
 }
@@ -272,9 +275,9 @@ function lost() {
   surface.renderer = undefined
 }
 
-watch([current, allowed], ([item, enabled], _, onCleanup) => {
+watch([current, allowed, activated], ([item, enabled, interactive], _, onCleanup) => {
   ready.value = false
-  if (!enabled) return
+  if (!enabled || !interactive) return
   const control = new AbortController()
   const stop = watch(visible, (show, _, cancel) => {
     if (!show || player) return
@@ -290,7 +293,7 @@ watch([current, allowed], ([item, enabled], _, onCleanup) => {
         next.setVisible(visible.value)
         ready.value = true
       } catch { /* An unavailable GPU or network leaves the selected poster visible. */ }
-    }, 380)
+    }, 0)
     cancel(() => window.clearTimeout(timer))
   }, { immediate: true })
   onCleanup(() => {

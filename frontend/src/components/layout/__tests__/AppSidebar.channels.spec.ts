@@ -29,6 +29,7 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({})
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('@/i18n', () => ({ preloadRouteLocale: vi.fn().mockResolvedValue([]) }))
 vi.mock('@/stores/pelican', () => ({ usePelicanStore: () => ({ visible: false, refresh: vi.fn(async () => false) }) }))
 vi.mock('../SidebarUsageSummary.vue', () => ({ default: { template: '<span />' } }))
 vi.mock('@/components/common/VersionBadge.vue', () => ({ default: { template: '<span />' } }))

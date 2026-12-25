@@ -324,8 +324,10 @@ test('landing page uses the local guide, loads one scene at a time and respects 
       await expect(menu.getByRole('link', { name: 'Setup guide' })).toHaveAttribute('href', '/guide')
       await expect(menu.getByRole('link', { name: 'Contact' })).toBeInViewport({ ratio: 1 })
       await page.screenshot({ path: info.outputPath('home-english.png'), animations: 'disabled' })
+      await expect(menu.getByRole('link', { name: 'Contact' })).toBeInViewport({ ratio: 1 })
       await expect(stage).toHaveAttribute('data-character', 'claude')
       await changeLanguage(page, 'zh')
+      await expect(menu.getByRole('link', { name: '联系方式' })).toBeInViewport({ ratio: 1 })
       await expect(stage).toHaveAttribute('data-character', 'claude')
       expect(await canvas!.evaluate(el => el.isConnected)).toBe(true)
     }

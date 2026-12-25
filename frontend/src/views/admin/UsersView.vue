@@ -1400,6 +1400,7 @@ const closePlatformQuotaModal = () => {
 }
 let abortController: AbortController | null = null
 let secondaryDataSeq = 0
+let initialDefinitions: Promise<void> | undefined
 
 const loadUsersSecondaryData = async (
   userIds: number[],
@@ -1426,10 +1427,12 @@ const loadUsersSecondaryData = async (
     )
   }
 
-  if (attributeDefinitions.value.length > 0 && hasVisibleAttributeColumns.value) {
+  if (initialDefinitions || hasVisibleAttributeColumns.value) {
     tasks.push(
       (async () => {
         try {
+          await initialDefinitions
+          if (signal?.aborted || !hasVisibleAttributeColumns.value) return
           const attrResponse = await adminAPI.userAttributes.getBatchUserAttributes(userIds)
           if (signal?.aborted) return
           if (typeof expectedSeq === 'number' && expectedSeq !== secondaryDataSeq) return
@@ -1951,8 +1954,8 @@ const handleScroll = () => {
   closeActionMenu()
 }
 
-onMounted(async () => {
-  await loadAttributeDefinitions()
+onMounted(() => {
+  initialDefinitions = loadAttributeDefinitions().finally(() => { initialDefinitions = undefined })
   loadSavedFilters()
   loadSavedColumns()
   loadUsers()

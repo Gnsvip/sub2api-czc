@@ -8,6 +8,15 @@
     <title>Sub2API - AI API Gateway</title>
   </head>
   <body>
+    <div id="startup" role="status" style="display:grid;min-height:100vh;place-content:center;justify-items:center;color:#0d9488">
+      <svg width="36" height="36" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="3" aria-label="Loading">
+        <circle cx="18" cy="18" r="15" opacity=".15"/>
+        <path d="M18 3a15 15 0 0 1 15 15" stroke-linecap="round">
+          <animateTransform attributeName="transform" type="rotate" from="0 18 18" to="360 18 18" dur=".9s" repeatCount="indefinite"/>
+        </path>
+      </svg>
+      <a id="retry-start" href="" hidden>重新加载 / Reload</a>
+    </div>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

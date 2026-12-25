@@ -92,7 +92,7 @@
 
   <div v-else class="landing" id="home-top">
     <div class="intro">
-      <header class="wrap">
+      <header ref="landingHeader" class="wrap">
         <div class="brand"><img :src="siteLogo || '/logo.svg'" alt="" />{{ siteName }}</div>
         <nav>
           <a href="#quick">{{ t('home.docs') }}</a>
@@ -193,7 +193,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import CharacterStage from '@/components/home/CharacterStage.vue'
 import ProviderIcon from '@/components/user/monitor/ProviderIcon.vue'
 import { resolveApiEndpointFromSettings } from '@/utils/apiEndpoint'
@@ -205,7 +205,21 @@ import Icon from '@/components/icons/Icon.vue'
 import { sanitizeUrl } from '@/utils/url'
 import { resolveDocumentationUrl } from '@/utils/docUrl'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const landingHeader = ref<HTMLElement>()
+
+// Changing the headline height can start a smooth viewport adjustment. Cancel
+// it after layout only when the language changed at the top of the landing page.
+watch(() => locale.value, (_locale, _previous, onCleanup) => {
+  const header = landingHeader.value
+  if (!header || window.scrollY !== 0) return
+  const frame = requestAnimationFrame(() => {
+    if (header.isConnected) {
+      window.scrollTo({ top: 0, behavior: 'instant' })
+    }
+  })
+  onCleanup(() => cancelAnimationFrame(frame))
+})
 
 const authStore = useAuthStore()
 const appStore = useAppStore()
@@ -301,9 +315,6 @@ function initTheme() {
 onMounted(() => {
   initTheme()
 
-  // Check auth state
-  authStore.checkAuth()
-
   // Ensure public settings are loaded (will use cache if already loaded from injected config)
   if (!appStore.publicSettingsLoaded) {
     appStore.fetchPublicSettings()
@@ -312,6 +323,9 @@ onMounted(() => {
 </script>
 
 <style scoped>
+@media (prefers-reduced-motion: reduce) {
+  :global(html:has(#home-top.landing)) { scroll-behavior:auto; }
+}
 .landing {
   --bg:#f5fbf9;--paper:#fff;--ink:#113139;--quiet:#496871;--edge:#d8eae6;--accent:#087f72;
   --on:#fff;--glow:#c9f6e7;--shadow:#0f615529;--haze:#e4faf3;

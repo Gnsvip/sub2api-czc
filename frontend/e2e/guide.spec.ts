@@ -247,6 +247,8 @@ test('landing page uses the local guide, loads one scene at a time and respects 
     code: 0, data: { ...publicSettings, backend_mode_enabled: false }
   }))
   const models: string[] = []
+  const engines: string[] = []
+  page.on('request', req => { if (/home-three|characterScene/.test(req.url())) engines.push(req.url()) })
   page.on('request', req => { if (req.url().includes('.glb')) models.push(req.url()) })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/home')
@@ -322,8 +324,10 @@ test('landing page uses the local guide, loads one scene at a time and respects 
       await expect(menu.getByRole('link', { name: 'Setup guide' })).toHaveAttribute('href', '/guide')
       await expect(menu.getByRole('link', { name: 'Contact' })).toBeInViewport({ ratio: 1 })
       await page.screenshot({ path: info.outputPath('home-english.png'), animations: 'disabled' })
+      await expect(menu.getByRole('link', { name: 'Contact' })).toBeInViewport({ ratio: 1 })
       await expect(stage).toHaveAttribute('data-character', 'claude')
       await changeLanguage(page, 'zh')
+      await expect(menu.getByRole('link', { name: '联系方式' })).toBeInViewport({ ratio: 1 })
       await expect(stage).toHaveAttribute('data-character', 'claude')
       expect(await canvas!.evaluate(el => el.isConnected)).toBe(true)
     }
@@ -337,6 +341,10 @@ test('landing page uses the local guide, loads one scene at a time and respects 
     return
   }
   await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.waitForTimeout(800)
+  expect(models).toEqual([])
+  expect(engines).toEqual([])
+  await figure.click()
   await expect(stage.locator('canvas.ready')).toHaveCount(1, { timeout: 15000 })
   await expect(stage.locator('.figure img')).toHaveCount(0)
   expect(await lamp.evaluate(el => getComputedStyle(el, '::before').animationName)).not.toBe('none')

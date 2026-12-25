@@ -24,7 +24,18 @@ export const useAdminComplianceStore = defineStore('adminCompliance', () => {
     return status.value?.ack_phrase_en || FALLBACK_EN_PHRASE
   })
 
-  async function fetchStatus(): Promise<AdminComplianceStatus> {
+  // Initial navigation and the session watcher must await the same decision.
+  let inFlight: Promise<AdminComplianceStatus> | undefined
+  function fetchStatus(): Promise<AdminComplianceStatus> {
+    if (inFlight) return inFlight
+    const request = readStatus().finally(() => {
+      if (inFlight === request) inFlight = undefined
+    })
+    inFlight = request
+    return request
+  }
+
+  async function readStatus(): Promise<AdminComplianceStatus> {
     const version = stateVersion
     loading.value = true
     try {
@@ -74,6 +85,7 @@ export const useAdminComplianceStore = defineStore('adminCompliance', () => {
 
   function reset(): void {
     stateVersion++
+    inFlight = undefined
     status.value = null
     loading.value = false
     submitting.value = false

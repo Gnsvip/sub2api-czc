@@ -18,16 +18,16 @@ vi.mock('vue-chartjs', () => ({
   Line: { name: 'Line', props: ['data', 'options'], template: '<div class="line-chart" />' }
 }))
 
-vi.mock('@/api/admin/dashboard', () => ({ getUserBreakdown }))
+vi.mock('@/api/admin/dashboard', () => ({
+  default: { getSnapshotV2, getUserUsageTrend, getUserSpendingRanking, getUserBreakdown },
+  getUserBreakdown,
+  getSnapshotV2,
+  getUserUsageTrend,
+  getUserSpendingRanking
+}))
 
 vi.mock('@/api/admin', () => ({
-  adminAPI: {
-    dashboard: {
-      getSnapshotV2,
-      getUserUsageTrend,
-      getUserSpendingRanking
-    }
-  }
+  adminAPI: { dashboard: { getSnapshotV2, getUserUsageTrend, getUserSpendingRanking } }
 }))
 
 vi.mock('@/stores/app', () => ({
@@ -139,6 +139,7 @@ describe('admin DashboardView', () => {
     await wrapper.findAll('button').find(button => button.text() === 'admin.dashboard.actualSpending')!.trigger('click')
     expect(getUserUsageTrend).toHaveBeenCalledWith(expect.objectContaining({ metric: 'actual_cost', limit: 12 }))
     await flushPromises()
+    await vi.dynamicImportSettled()
     const chart = wrapper.findComponent({ name: 'Line' })
     expect(chart.props('data').datasets[0].data).toEqual([5])
     expect(chart.props('options').scales.y.ticks.callback(5)).toBe('$5.00')
@@ -169,6 +170,7 @@ describe('admin DashboardView', () => {
 
     const wrapper = mountDashboard()
     await flushPromises()
+    await vi.dynamicImportSettled()
 
     const expectedRange = {
       start_time: new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString(),
@@ -221,6 +223,7 @@ describe('admin DashboardView', () => {
 
     const wrapper = mountDashboard(false)
     await flushPromises()
+    await vi.dynamicImportSettled()
     expect(getUserBreakdown).not.toHaveBeenCalled()
     await wrapper.get('td[title="model-a"]').trigger('click')
     await flushPromises()
@@ -258,6 +261,7 @@ describe('admin DashboardView', () => {
 
     const wrapper = mountDashboard()
     await flushPromises()
+    await vi.dynamicImportSettled()
     getSnapshotV2.mockClear()
     getUserUsageTrend.mockClear()
     getUserSpendingRanking.mockClear()

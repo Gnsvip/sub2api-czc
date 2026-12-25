@@ -247,6 +247,75 @@ func TestTiboCodexReauthorizationUsesFreshTokenAndExistingProbe(t *testing.T) {
 	}
 }
 
+func TestTiboCodexRecoveryReplacesWarmVerdictWithoutSecondProbe(t *testing.T) {
+	for _, answer := range []string{"True", "False"} {
+		t.Run(answer, func(t *testing.T) {
+			ctx := context.Background()
+			tc := newTiboRouteCase(t, false, false, cookieWSHTTPResponse(answer))
+			repo := mustTestValue[*tiboAccountRepo](t, tc.svc.accountRepo)
+			state := tc.svc.openAITiboAccountState(tc.account.ID)
+			r := &state.http
+			old := time.Now().Add(-time.Minute)
+			r.forceDegraded(old)
+			r.parked, r.dwellDeferred, r.clientErrorStreak = true, true, 3
+			r.probes, r.pending = []time.Time{old}, []openAITiboVerdict{openAITiboHealthy}
+			done := make(chan struct{})
+			r.inflight, r.done = true, done
+			previous := openAITiboVerdictRecordFor(r).history(r.recent)
+			repo.setAccount(func(a *Account) { a.Extra[OpenAIAstraPolicyExtraKey] = previous })
+			result := tc.svc.probeCodexLoginAstra(ctx, tc.account)
+			require.True(t, result.Definitive())
+			tc.svc.syncCodexLoginAstra(ctx, tc.account.ID, &result)
+			require.True(t, r.checkedAt.Equal(old), "uncommitted results cannot replace the warm state")
+			history := result.History(previous, true)
+			reset := time.Now().Add(30 * time.Minute)
+			repo.setAccount(func(a *Account) {
+				a.Extra[OpenAIAstraPolicyExtraKey] = history
+				a.Extra[OpenAIAstraProbeIntervalExtraKey] = 7
+				a.RateLimitResetAt = &reset
+			})
+			tc.svc.syncCodexLoginAstra(ctx, tc.account.ID, &result)
+			require.Equal(t, result.Verdict, string(r.verdict))
+			require.True(t, result.SampledAt.Equal(r.checkedAt))
+			require.Len(t, r.recent, 2)
+			require.Empty(t, r.pending)
+			require.False(t, r.dwellDeferred)
+			require.Zero(t, r.clientErrorStreak)
+			require.False(t, r.parked)
+			require.Equal(t, reset, r.holdUntil)
+			require.Equal(t, []time.Time{old}, r.probes)
+			require.True(t, r.inflight)
+			require.Equal(t, done, r.done)
+			if answer == "True" {
+				require.True(t, r.degradedCooldownUntil.IsZero())
+				require.True(t, r.nextProbeAt.Equal(result.SampledAt.Add(7*time.Minute)))
+				require.Equal(t, reset, r.nextDue())
+			} else {
+				require.GreaterOrEqual(t, r.degradedCooldownUntil.Sub(result.SampledAt), openAITiboCooldownMin)
+				require.LessOrEqual(t, r.degradedCooldownUntil.Sub(result.SampledAt), openAITiboCooldownMax)
+				require.Equal(t, r.degradedCooldownUntil, r.nextDue())
+			}
+			tc.svc.recordOpenAITiboSample(state, openAITiboRouteHTTP, tc.account, openAITiboProbeSample{startedAt: old, verdict: openAITiboDegraded})
+			select {
+			case <-done:
+			default:
+				t.Fatal("superseded probe did not release waiters")
+			}
+			require.False(t, r.inflight)
+			require.Len(t, r.recent, 2)
+			require.False(t, r.due(time.Now()))
+			account, err := repo.GetByID(ctx, tc.account.ID)
+			require.NoError(t, err)
+			status := tc.svc.openAITiboRouteStatuses(account, time.Now())
+			require.Len(t, status, 1)
+			require.Equal(t, result.Verdict, status[0].Confirmed)
+			require.Equal(t, result.Verdict, status[0].Verdict)
+			require.Len(t, status[0].RecentSamples, 2)
+			require.Len(t, tc.upstream.requests, 1)
+		})
+	}
+}
+
 func TestTiboProbeAPIKeyUsesResponsesBaseURL(t *testing.T) {
 	tc := newTiboRouteCase(t, false, false, cookieWSHTTPResponse("True"))
 	tc.account.Type = AccountTypeAPIKey

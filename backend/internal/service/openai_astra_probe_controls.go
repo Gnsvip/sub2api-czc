@@ -28,9 +28,9 @@ func (r *CodexLoginAstraResult) Healthy() bool {
 	return r.Definitive() && r.Verdict == string(openAITiboHealthy)
 }
 
-// Merge the fresh point under the account row lock with the token write. Keep
-// the normal confirmed verdict/voting policy; this gate uses the new point only.
-func (r *CodexLoginAstraResult) History(current any) map[string]any {
+// The caller holds the account row lock. Only automatic recovery starts a
+// fresh confirmed verdict. Manual login keeps the ordinary voting policy.
+func (r *CodexLoginAstraResult) History(current any, autoRecovery bool) map[string]any {
 	if !r.Definitive() {
 		return nil
 	}
@@ -41,6 +41,20 @@ func (r *CodexLoginAstraResult) History(current any) map[string]any {
 	samples = append(samples, openAITiboRecentSample{Verdict: openAITiboVerdict(r.Verdict), At: r.SampledAt})
 	if len(samples) > openAITiboRecentSampleLimit {
 		samples = samples[len(samples)-openAITiboRecentSampleLimit:]
+	}
+	if autoRecovery && !r.StartedAt.IsZero() {
+		previous, ok := parseOpenAITiboVerdictRecord(current)
+		if ok && !r.SampledAt.After(previous.CheckedAt) {
+			return nil
+		}
+		state := openAITiboRouteState{verdict: openAITiboVerdict(r.Verdict), checkedAt: r.SampledAt, flippedAt: r.SampledAt}
+		if ok && previous.Verdict == state.verdict && !previous.FlippedAt.IsZero() {
+			state.flippedAt = previous.FlippedAt
+		}
+		if state.verdict == openAITiboDegraded {
+			state.startDegradedCooldown(r.SampledAt)
+		}
+		return openAITiboVerdictRecordFor(&state).history(samples)
 	}
 	value := map[string]any{"model": openAICodexTicketDefaultModel, "recent_samples": encodeOpenAITiboRecentSamples(samples)}
 	for _, key := range []string{"verdict", "checked_at", "flipped_at", "degraded_cooldown_until"} {

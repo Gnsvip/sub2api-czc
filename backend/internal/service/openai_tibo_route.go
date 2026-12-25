@@ -159,6 +159,8 @@ type openAITiboRouteState struct {
 	// A confirmed degradation suspends automatic probes without changing
 	// the admin's switch, normal interval, or the account's availability.
 	degradedCooldownUntil time.Time
+	// Ignore late results from probes started before the last automatic recovery.
+	recoveredAt time.Time
 	// holdUntil defers probes while the account is rate-limited, overloaded
 	// or temporarily unschedulable; parked stops them while it is paused,
 	// disabled or expired (no known end time).

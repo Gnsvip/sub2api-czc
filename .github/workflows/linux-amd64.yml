@@ -2,6 +2,11 @@ name: Verified Linux amd64
 
 on:
   workflow_dispatch:
+    inputs:
+      profile_only:
+        description: 'Measure browser loading only (not release verification)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,7 +21,35 @@ env:
   GOMEMLIMIT: 3GiB
 
 jobs:
+  profile:
+    if: inputs.profile_only
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 9.15.9
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vite build
+      - run: pnpm exec playwright install chromium
+      - run: node e2e/load-profile.mjs
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: browser-profile
+          path: frontend/load-profile/
+          retention-days: 14
   backend:
+    if: '!inputs.profile_only'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -81,6 +114,7 @@ jobs:
           retention-days: 7
 
   native-race:
+    if: '!inputs.profile_only'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -100,6 +134,7 @@ jobs:
           retention-days: 7
 
   frontend:
+    if: '!inputs.profile_only'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -159,6 +194,7 @@ jobs:
           retention-days: 7
 
   migration:
+    if: '!inputs.profile_only'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     services:

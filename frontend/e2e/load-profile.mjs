@@ -23,7 +23,7 @@ const mock = (path) => {
     total_accounts: 3, today_requests: 44, average_duration_ms: 300 }, models: [], trend: [] }
   if (path.endsWith('/users-trend')) return { trend: [] }
   if (path.endsWith('/users-ranking')) return { ranking: [] }
-  if (/\/(admin\/(users|accounts)|usage)$/.test(path)) return { items: [], total: 0, page: 1, page_size: 20, pages: 1 }
+  if (/\/(admin\/(users|accounts)|usage|keys)$/.test(path)) return { items: [], total: 0, page: 1, page_size: 20, pages: 1 }
   if (path.endsWith('/usage/stats') || path.endsWith('/usage/dashboard/stats')) return {
     total_api_keys: 1234, total_requests: 20, today_requests: 1, total_tokens: 400, today_tokens: 10,
     total_cost: 1, today_cost: 1, total_actual_cost: 1, today_actual_cost: 1, average_duration_ms: 340, rpm: 1, tpm: 1
@@ -79,6 +79,17 @@ await once(server, 'listening')
 const origin = 'http://127.0.0.1:' + server.address().port
 const browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader'] })
 const results = []
+const listApi = /^\/api\/v1\/admin\/(users|accounts|usage|user-attributes|groups|proxies)(\/|$)/
+const adminViews = ['UsersView', 'AccountsView', 'UsageView']
+const userViews = ['KeysView', 'UsageView']
+function checkDashboard(paths, admin, errors) {
+  for (const view of admin ? adminViews : userViews) {
+    if (!paths.some(p => p.includes('/' + view + '-') && p.endsWith('.js'))) errors.push('Missing ' + view)
+  }
+  if (paths.some(p => listApi.test(p) || /^\/api\/v1\/keys(\/|$)/.test(p))) errors.push('List API before navigation')
+  // The user dashboard already displays the five most recent requests.
+  if (!admin && paths.filter(p => p === '/api/v1/usage').length !== 1) errors.push('Unexpected usage count')
+}
 async function visit(admin, latency, compare = false) {
   normalized = compare
   const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1440, height: 900 } })
@@ -131,11 +142,14 @@ async function visit(admin, latency, compare = false) {
       }
     })
     const sum = pattern => result.waterfall.filter(r => pattern.test(r.path)).reduce((n, r) => n + r.body, 0)
-    const forbidden = admin ? /\/(AccountsView|UsersView)-/ :
+    const forbidden = admin ? /\.glb|home-three|vendor-(airwallex|stripe|markdown|xlsx)/ :
       /\.glb|characterScene|home-three|vendor-(airwallex|stripe|chart|markdown)|console-admin|lang-\w+-(user|staff|admin|auth)/
     for (const resource of result.waterfall) {
       if (!reference && forbidden.test(resource.path)) errors.push('Unexpected ' + resource.path)
+      if (!reference && admin && /\/(AccountsView|UsersView|UsageView)-|lang-\w+-admin/.test(resource.path)
+        && resource.start < result.ready) errors.push('Preload before dashboard cards: ' + resource.path)
     }
+    if (!reference && admin && !warm) checkDashboard(result.waterfall.map(r => r.path), true, errors)
     const row = { id, ...result, requests: result.waterfall.filter(r => r.transfer).length,
       bytes: sum(/./), js: sum(/\.js$/), css: sum(/\.css$/), glb: sum(/\.glb$/), errors: errors.splice(0) }
     results.push(row)
@@ -148,6 +162,7 @@ async function visit(admin, latency, compare = false) {
 
 async function navigationChecks() {
   const checks = []
+  const userChecks = []
   for (const mode of ['guest', 'user', 'admin', 'admin-hover']) {
     const hover = mode === 'admin-hover'
     const role = hover ? 'admin' : mode
@@ -173,10 +188,11 @@ async function navigationChecks() {
       ? [['/admin/dashboard', 'main .card .text-xl'], ['/admin/users', '[data-test="filter-settings"]'],
           ['/admin/accounts', 'main input'], ['/admin/usage', '[data-testid="usage-detail-tab"]'], ['/admin/dashboard', 'main .card .text-xl']]
       : role === 'guest' ? [['/login', 'input[type="password"]'], ['/register', 'input[type="password"]']]
-        : [['/dashboard', 'main .card .text-xl']]
+        : [['/dashboard', 'main .card .text-xl'], ['/keys', 'main input'], ['/usage', '[data-testid="usage-column-settings"]']]
     // After returning to the dashboard, repeat the same direct clicks with loaded chunks.
     if (mode === 'admin') routes.push(...routes.slice(1))
     for (const [path, selector] of routes) {
+      const rows = role === 'user' && path !== '/dashboard' ? userChecks : checks
       let start = Date.now()
       const from = requests.length
       try {
@@ -187,11 +203,11 @@ async function navigationChecks() {
             await link.hover({ timeout: 5000 })
             await page.waitForTimeout(350)
             const duringHover = requests.slice(from)
-            if (!reference && duringHover.some(p => /^\/api\/v1\/admin\/(users|accounts|usage)$/.test(p))) {
+            if (!reference && duringHover.some(p => listApi.test(p))) {
               errors.push('Navigation API ran before click on ' + path)
             }
-            if (!reference && path === '/admin/users' && !duringHover.some(p => p.includes('/UsersView-'))) {
-              errors.push('Did not preload the hovered link')
+            if (!reference && path === '/admin/users' && !requests.some(p => p.includes('/UsersView-'))) {
+              errors.push('Missing user management module before click')
             }
             start = Date.now()
           }
@@ -205,14 +221,16 @@ async function navigationChecks() {
         if (keys) errors.push(...keys)
         if (!reference && role !== 'admin' && requests.some(url => /lang-\w+-(staff|admin)|console-admin-api/.test(url))) errors.push('Admin resources')
         if (!reference && role === 'user' && requests.filter(url => url.endsWith('/auth/me')).length !== 1) errors.push('Duplicate profile request')
-        checks.push({ path, ready, hover, requests: requests.slice(from), errors: errors.splice(0) })
+        if (!reference && !from && role !== 'guest') checkDashboard(requests, role === 'admin', errors)
+        rows.push({ path, ready, hover, requests: requests.slice(from), errors: errors.splice(0) })
       } catch (error) {
-        checks.push({ path, hover, requests: requests.slice(from), errors: [...errors, error.message] })
+        rows.push({ path, hover, requests: requests.slice(from), errors: [...errors, error.message] })
         break
       }
     }
     await page.close()
   }
+  checks.push(...userChecks)
   writeFileSync(out + '/navigation.json', JSON.stringify(checks, null, 2))
   if (checks.some(x => x.errors.length)) process.exitCode = 1
 }

@@ -8,11 +8,11 @@ vi.mock('@/i18n', () => ({ preloadRouteLocale: vi.fn().mockResolvedValue([]) }))
 const focus = new Event('focus')
 const mouse = Object.assign(new Event('pointermove'), { pointerType: 'mouse' })
 function fixture(isAdmin = true) {
-  const access = { isAdmin, isAuthenticated: true }
+  const access = { isAdmin, isAuthenticated: true, isSimpleMode: false }
   const load = vi.fn().mockResolvedValue({ default: {} })
   const resolve = vi.fn((path: string) => ({ path, matched: [{ components: { default: load } }] }))
   const router = { resolve, currentRoute: { value: { path: '/dashboard' } } } as unknown as Router
-  return { access, load, resolve, ...useRoutePrefetch(router, access) }
+  return { access, load, resolve, router, ...useRoutePrefetch(router, access) }
 }
 
 describe('sidebar route intent', () => {
@@ -52,8 +52,9 @@ describe('sidebar route intent', () => {
   it.each([{ saveData: true }, { effectiveType: '2g' }, { effectiveType: 'slow-2g' }])(
     'respects network preferences %o', async connection => {
       vi.stubGlobal('navigator', { connection })
-      const { schedule, resolve } = fixture()
+      const { schedule, resolve, warmDashboard } = fixture()
       schedule('/keys', focus)
+      warmDashboard()
       await vi.runAllTimersAsync()
       expect(resolve).not.toHaveBeenCalled()
     }
@@ -83,5 +84,58 @@ describe('sidebar route intent', () => {
     schedule('/admin/users', focus)
     await vi.runAllTimersAsync()
     expect(load).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    { admin: false, simple: false, paths: ['/keys', '/usage'] },
+    { admin: false, simple: true, paths: ['/keys'] },
+    { admin: true, simple: false, paths: ['/admin/users', '/admin/accounts', '/admin/usage'] },
+    { admin: true, simple: true, paths: ['/admin/accounts', '/admin/usage'] }
+  ])('warms visible links after paint in idle batches: %o', async ({ admin, simple, paths }) => {
+    const { router, access, resolve, warmDashboard } = fixture(admin)
+    router.currentRoute.value.path = admin ? '/admin/dashboard' : '/dashboard'
+    access.isSimpleMode = simple
+    warmDashboard()
+    expect(resolve).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(60)
+    expect(resolve.mock.calls).toEqual([[paths[0]]])
+    await vi.runAllTimersAsync()
+    expect(resolve.mock.calls.map(([path]) => path)).toEqual(paths)
+    expect(preloadRouteLocale).toHaveBeenCalledTimes(paths.length)
+  })
+
+  it.each(['leave', 'click', 'logout', 'role', 'hidden', 'saveData'])('stops pending batches on %s', async reason => {
+    const { router, access, resolve, warmDashboard, stopDashboard } = fixture()
+    router.currentRoute.value.path = '/admin/dashboard'
+    warmDashboard()
+    await vi.advanceTimersByTimeAsync(60)
+    if (reason === 'click') stopDashboard()
+    if (reason === 'logout') access.isAuthenticated = false
+    if (reason === 'role') access.isAdmin = false
+    if (reason === 'leave') router.currentRoute.value.path = '/home'
+    if (reason === 'hidden') vi.stubGlobal('document', { hidden: true })
+    if (reason === 'saveData') vi.stubGlobal('navigator', { connection: { saveData: true } })
+    await vi.runAllTimersAsync()
+    expect(resolve.mock.calls).toEqual([['/admin/users']])
+  })
+
+  it('does not warm public pages or admin links without admin access', async () => {
+    const { router, warmDashboard, resolve } = fixture(false)
+    for (const path of ['/home', '/keys', '/admin/dashboard']) {
+      router.currentRoute.value.path = path
+      warmDashboard()
+      await vi.runAllTimersAsync()
+    }
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
+  it('shares pending imports with hover and falls back without idle callbacks', async () => {
+    vi.stubGlobal('requestIdleCallback', undefined)
+    const { load, warmDashboard, schedule, resolve } = fixture(false)
+    load.mockReturnValueOnce(new Promise(() => {}))
+    warmDashboard()
+    schedule('/keys', mouse)
+    await vi.runAllTimersAsync()
+    expect(resolve.mock.calls).toEqual([['/keys'], ['/usage']])
   })
 })

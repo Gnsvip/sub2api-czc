@@ -257,6 +257,12 @@ const pelican = usePelicanStore()
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const prefetch = useRoutePrefetch(router, authStore)
+const props = defineProps<{ dashboardReady?: boolean }>()
+watch(() => props.dashboardReady, (ready, _, onCleanup) => {
+  if (!ready) return
+  prefetch.warmDashboard()
+  onCleanup(prefetch.stopDashboard)
+}, { flush: 'post', immediate: true })
 const onboardingStore = useOnboardingStore()
 const adminSettingsStore = useAdminSettingsStore()
 
@@ -854,6 +860,7 @@ function closeMobile() {
 
 function handleMenuItemClick(itemPath: string) {
   prefetch.cancel()
+  prefetch.stopDashboard()
   if (mobileOpen.value) {
     setTimeout(() => {
       appStore.setMobileOpen(false)

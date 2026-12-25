@@ -90,6 +90,10 @@
               class="sidebar-link mb-1"
               :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
               :title="sidebarCollapsed ? item.label : undefined"
+              @pointermove="prefetch.schedule(item.path, $event)"
+              @pointerleave="prefetch.cancel"
+              @focus="prefetch.schedule(item.path, $event)"
+              @blur="prefetch.cancel"
               :id="
                 item.path === '/admin/accounts'
                   ? 'sidebar-channel-manage'
@@ -130,6 +134,10 @@
             :title="sidebarCollapsed ? item.label : undefined"
             :aria-label="item.label"
             :data-tour="item.path === '/keys' ? 'sidebar-my-keys' : undefined"
+            @pointermove="prefetch.schedule(item.path, $event)"
+            @pointerleave="prefetch.cancel"
+            @focus="prefetch.schedule(item.path, $event)"
+            @blur="prefetch.cancel"
             @click="handleMenuItemClick(item.path)"
           >
             <span v-if="item.iconSvg" class="sidebar-svg-icon h-5 w-5 shrink-0" v-html="sanitizeSvg(item.iconSvg)"></span>
@@ -190,6 +198,7 @@
 import { redeemShop } from '@/utils/redeemShops'
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useRoutePrefetch } from '@/composables/useRoutePrefetch'
 import { useMediaQuery, useMutationObserver } from '@vueuse/core'
 import { readAppearance, saveAppearance } from '@/utils/appearance'
 import { useAnnouncementStore } from '@/stores/announcements'
@@ -247,6 +256,7 @@ const router = useRouter()
 const pelican = usePelicanStore()
 const appStore = useAppStore()
 const authStore = useAuthStore()
+const prefetch = useRoutePrefetch(router, authStore)
 const onboardingStore = useOnboardingStore()
 const adminSettingsStore = useAdminSettingsStore()
 
@@ -843,6 +853,7 @@ function closeMobile() {
 }
 
 function handleMenuItemClick(itemPath: string) {
+  prefetch.cancel()
   if (mobileOpen.value) {
     setTimeout(() => {
       appStore.setMobileOpen(false)
@@ -942,6 +953,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  prefetch.cancel()
   clearInterval(pelicanRefreshTimer)
   window.removeEventListener('focus', refreshPelicanVisibility)
   document.removeEventListener('visibilitychange', refreshPelicanVisibility)

@@ -19,10 +19,15 @@ vi.mock('vue-chartjs', () => ({
 }))
 
 vi.mock('@/api/admin/dashboard', () => ({
+  default: { getSnapshotV2, getUserUsageTrend, getUserSpendingRanking, getUserBreakdown },
   getUserBreakdown,
   getSnapshotV2,
   getUserUsageTrend,
   getUserSpendingRanking
+}))
+
+vi.mock('@/api/admin', () => ({
+  adminAPI: { dashboard: { getSnapshotV2, getUserUsageTrend, getUserSpendingRanking } }
 }))
 
 vi.mock('@/stores/app', () => ({
@@ -165,6 +170,7 @@ describe('admin DashboardView', () => {
 
     const wrapper = mountDashboard()
     await flushPromises()
+    await vi.dynamicImportSettled()
 
     const expectedRange = {
       start_time: new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString(),
@@ -255,6 +261,7 @@ describe('admin DashboardView', () => {
 
     const wrapper = mountDashboard()
     await flushPromises()
+    await vi.dynamicImportSettled()
     getSnapshotV2.mockClear()
     getUserUsageTrend.mockClear()
     getUserSpendingRanking.mockClear()

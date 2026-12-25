@@ -148,7 +148,9 @@ async function visit(admin, latency, compare = false) {
 
 async function navigationChecks() {
   const checks = []
-  for (const role of ['guest', 'user', 'admin']) {
+  for (const mode of ['guest', 'user', 'admin', 'admin-hover']) {
+    const hover = mode === 'admin-hover'
+    const role = hover ? 'admin' : mode
     const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1440, height: 900 } })
     const errors = []
     const requests = []
@@ -173,11 +175,26 @@ async function navigationChecks() {
       : role === 'guest' ? [['/login', 'input[type="password"]'], ['/register', 'input[type="password"]']]
         : [['/dashboard', 'main .card .text-xl']]
     for (const [path, selector] of routes) {
-      const start = Date.now()
+      let start = Date.now()
       const from = requests.length
       try {
         if (!from || role === 'guest') await page.goto(origin + path)
-        else await page.locator('a[href="' + path + '"]').first().click({ timeout: 5000 })
+        else {
+          const link = page.locator('a[href="' + path + '"]').first()
+          if (hover) {
+            await link.hover({ timeout: 5000 })
+            await page.waitForTimeout(350)
+            const duringHover = requests.slice(from)
+            if (!reference && duringHover.some(p => /^\/api\/v1\/admin\/(users|accounts|usage)$/.test(p))) {
+              errors.push('Navigation API ran before click on ' + path)
+            }
+            if (!reference && path === '/admin/users' && !duringHover.some(p => p.includes('/UsersView-'))) {
+              errors.push('Did not preload the hovered link')
+            }
+            start = Date.now()
+          }
+          await link.click({ timeout: 5000 })
+        }
         await page.waitForURL(origin + path, { timeout: 10000 })
         await page.locator(selector).first().waitFor({ timeout: 10000 })
         const ready = Date.now() - start
@@ -186,9 +203,9 @@ async function navigationChecks() {
         if (keys) errors.push(...keys)
         if (!reference && role !== 'admin' && requests.some(url => /lang-\w+-(staff|admin)|console-admin-api/.test(url))) errors.push('Admin resources')
         if (!reference && role === 'user' && requests.filter(url => url.endsWith('/auth/me')).length !== 1) errors.push('Duplicate profile request')
-        checks.push({ path, ready, requests: requests.slice(from), errors: errors.splice(0) })
+        checks.push({ path, ready, hover, requests: requests.slice(from), errors: errors.splice(0) })
       } catch (error) {
-        checks.push({ path, requests: requests.slice(from), errors: [...errors, error.message] })
+        checks.push({ path, hover, requests: requests.slice(from), errors: [...errors, error.message] })
         break
       }
     }

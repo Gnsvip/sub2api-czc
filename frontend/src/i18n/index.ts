@@ -79,7 +79,8 @@ let active: Pack[] = ['common']
 let pending: Pack[] | undefined
 let switchId = 0
 
-function routePacks(to: RouteLocationNormalized, isAdmin: boolean): Pack[] {
+type PackTarget = Pick<RouteLocationNormalized, 'name' | 'path' | 'meta'>
+function routePacks(to: PackTarget, isAdmin: boolean): Pack[] {
   const packs: Pack[] = ['common']
   if (isAdmin) packs.push('staff')
   if (to.name === 'Home') packs.push('home')
@@ -92,6 +93,10 @@ function routePacks(to: RouteLocationNormalized, isAdmin: boolean): Pack[] {
     if (to.meta.requiresAdmin && isAdmin && to.name !== 'AdminDashboard') packs.push('admin')
   }
   return packs
+}
+
+export function preloadRouteLocale(to: PackTarget, isAdmin: boolean) {
+  return ensure(getLocale(), routePacks(to, isAdmin))
 }
 
 // Registered after the permission guards. Start translations alongside the

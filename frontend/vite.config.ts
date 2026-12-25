@@ -148,6 +148,11 @@ export default defineConfig(({ mode }) => {
             return 'console-layout'
           }
           if (/\/src\/components\/common\/(DateRangePicker|Select)\.vue/.test(id)) return 'table-controls'
+          // Keep the virtualized grid and its controls in one round trip, off the dashboard.
+          if (/\/src\/(components\/(common\/(Pagination|DataTable|SearchInput)|layout\/TablePageLayout)\.vue|composables\/useTableSelection\.ts)/.test(id)) return 'list-grid'
+          if (/\/src\/(components\/common\/(GroupBadge|PlatformIcon|GroupOptionItem)\.vue|utils\/peak-rate\.ts)/.test(id)) return 'group-labels'
+          if (/\/src\/components\/common\/(ConfirmDialog|BaseDialog|EmptyState|Toggle)\.vue/.test(id)) return 'dialog-controls'
+          if (/\/src\/(components\/(account\/UsageProgressBar|common\/HelpTooltip)\.vue|utils\/(platformColors|proxyExpiry|formatters)\.ts|constants\/platforms\.ts)/.test(id)) return 'account-display'
           if (/\/src\/api\/admin\/(index|accounts|groups|payment|affiliates)\.ts$/.test(id)) {
             return 'console-admin-api'
           }

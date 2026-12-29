@@ -1236,6 +1236,16 @@ export default {
         saveFailed: '保存 429 默认回避设置失败'
       },
       streamTimeout: {
+        firstToken: 'OpenAI HTTP 流式首字超时',
+        globalSeconds: '全局等待时间（秒）',
+        firstTokenHint: '适用于 Responses，含等待响应头。留空沿用部署配置（普通 {seconds} 秒，高推理 {high} 秒）。可填 0–600 的整数，0 关闭首字计时。',
+        groupSeconds: '分组等待时间（秒）',
+        chooseGroup: '选择分组添加例外',
+        inherit: '继承全局',
+        groupHint: '分组留空或移除后继承全局。0 仅关闭该分组的首字计时，连接和流空闲超时仍然生效。',
+        firstTokenRetry: '首字超时后允许换号重试',
+        retryHint: '默认关闭。超时会尝试取消上游，但上游可能继续计费。开启后仅在尚未输出内容时最多换号一次，可能产生重复费用。',
+        invalidSeconds: '请输入 0 到 600 之间的整数。',
         title: '流超时处理',
         description: '配置上游响应超时时的账号处理策略，避免问题账号持续被选中',
         enabled: '启用流超时处理',

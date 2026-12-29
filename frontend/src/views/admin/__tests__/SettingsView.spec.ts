@@ -24,6 +24,7 @@ const {
   getPanelRateLimitSettings,
   updatePanelRateLimitSettings,
   getStreamTimeoutSettings,
+  updateStreamTimeoutSettings,
   getRectifierSettings,
   getBetaPolicySettings,
   getUpstreamBillingProbeSettings,
@@ -60,6 +61,7 @@ const {
   }),
   updatePanelRateLimitSettings: vi.fn().mockImplementation(async (payload) => payload),
   getStreamTimeoutSettings: vi.fn(),
+  updateStreamTimeoutSettings: vi.fn(),
   getRectifierSettings: vi.fn(),
   getBetaPolicySettings: vi.fn(),
   getUpstreamBillingProbeSettings: vi.fn().mockResolvedValue({
@@ -119,6 +121,7 @@ vi.mock("@/api", () => ({
       getPanelRateLimitSettings,
       updatePanelRateLimitSettings,
       getStreamTimeoutSettings,
+      updateStreamTimeoutSettings,
       getRectifierSettings,
       getBetaPolicySettings,
       getRegistrationEmailBlacklist: vi.fn().mockResolvedValue({ emails: [], max: 20000 }),
@@ -1617,6 +1620,36 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(summary.text()).toContain("过滤");
     expect(summary.text()).not.toContain("其他模型");
     expect(summary.text()).not.toContain("透传");
+  });
+
+  it("saves an explicit group zero, inherits empty values and validates the deadline", async () => {
+    updateStreamTimeoutSettings.mockReset().mockImplementation(async (value) => value);
+    getGroups.mockResolvedValue([{ id: 9, name: "Group 9", platform: "openai" }]);
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    const global = wrapper.get('[data-testid="first-token-global"]');
+    const save = wrapper.get('[data-testid="stream-timeout-save"]');
+    await global.setValue(601);
+    await save.trigger("click");
+    expect(updateStreamTimeoutSettings).not.toHaveBeenCalled();
+    await global.setValue(150);
+    await wrapper.get('[data-testid="first-token-group"]').setValue("9");
+    await wrapper.get('[data-testid="first-token-group-9"]').setValue(0);
+    await wrapper.get('[data-testid="first-token-retry"]').setValue(true);
+    await save.trigger("click");
+    await flushPromises();
+    expect(updateStreamTimeoutSettings).toHaveBeenCalledWith(expect.objectContaining({
+      first_token: { timeout_seconds: 150, retry_enabled: true, group_timeout_seconds: { "9": 0 } },
+    }));
+    await global.setValue("");
+    await wrapper.get('[data-testid="first-token-group-9"]').setValue("");
+    await save.trigger("click");
+    await flushPromises();
+    expect(updateStreamTimeoutSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+      first_token: { timeout_seconds: null, retry_enabled: true, group_timeout_seconds: {} },
+    }));
+    wrapper.unmount();
   });
 
   it("loads and saves upstream billing probe settings from the gateway tab", async () => {

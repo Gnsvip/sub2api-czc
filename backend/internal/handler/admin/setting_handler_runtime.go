@@ -272,12 +272,20 @@ func (h *SettingHandler) GetStreamTimeoutSettings(c *gin.Context) {
 		return
 	}
 
+	h.respondStreamTimeoutSettings(c, settings)
+}
+
+func (h *SettingHandler) respondStreamTimeoutSettings(c *gin.Context, settings *service.StreamTimeoutSettings) {
+	normal, high := h.settingService.FirstTokenDefaults()
 	response.Success(c, dto.StreamTimeoutSettings{
-		Enabled:                settings.Enabled,
-		Action:                 settings.Action,
-		TempUnschedMinutes:     settings.TempUnschedMinutes,
-		ThresholdCount:         settings.ThresholdCount,
-		ThresholdWindowMinutes: settings.ThresholdWindowMinutes,
+		FirstToken:               settings.FirstToken,
+		DefaultSeconds:           normal,
+		HighEffortDefaultSeconds: high,
+		Enabled:                  settings.Enabled,
+		Action:                   settings.Action,
+		TempUnschedMinutes:       settings.TempUnschedMinutes,
+		ThresholdCount:           settings.ThresholdCount,
+		ThresholdWindowMinutes:   settings.ThresholdWindowMinutes,
 	})
 }
 
@@ -431,11 +439,12 @@ func (h *SettingHandler) UpdateBetaPolicySettings(c *gin.Context) {
 
 // UpdateStreamTimeoutSettingsRequest 更新流超时配置请求
 type UpdateStreamTimeoutSettingsRequest struct {
-	Enabled                bool   `json:"enabled"`
-	Action                 string `json:"action"`
-	TempUnschedMinutes     int    `json:"temp_unsched_minutes"`
-	ThresholdCount         int    `json:"threshold_count"`
-	ThresholdWindowMinutes int    `json:"threshold_window_minutes"`
+	FirstToken             *service.FirstTokenSettings `json:"first_token"`
+	Enabled                bool                        `json:"enabled"`
+	Action                 string                      `json:"action"`
+	TempUnschedMinutes     int                         `json:"temp_unsched_minutes"`
+	ThresholdCount         int                         `json:"threshold_count"`
+	ThresholdWindowMinutes int                         `json:"threshold_window_minutes"`
 }
 
 // UpdateStreamTimeoutSettings 更新流超时处理配置
@@ -448,6 +457,7 @@ func (h *SettingHandler) UpdateStreamTimeoutSettings(c *gin.Context) {
 	}
 
 	settings := &service.StreamTimeoutSettings{
+		FirstToken:             req.FirstToken,
 		Enabled:                req.Enabled,
 		Action:                 req.Action,
 		TempUnschedMinutes:     req.TempUnschedMinutes,
@@ -467,13 +477,7 @@ func (h *SettingHandler) UpdateStreamTimeoutSettings(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, dto.StreamTimeoutSettings{
-		Enabled:                updatedSettings.Enabled,
-		Action:                 updatedSettings.Action,
-		TempUnschedMinutes:     updatedSettings.TempUnschedMinutes,
-		ThresholdCount:         updatedSettings.ThresholdCount,
-		ThresholdWindowMinutes: updatedSettings.ThresholdWindowMinutes,
-	})
+	h.respondStreamTimeoutSettings(c, updatedSettings)
 }
 
 // GetWebSearchEmulationConfig 获取 Web Search 模拟配置

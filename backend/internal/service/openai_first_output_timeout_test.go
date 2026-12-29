@@ -802,3 +802,71 @@ func TestOpenAINativeFirstOutputFailoverKeepsAttemptHeadersPrivateAfterKeepalive
 		t.Fatal("first account writer did not exit after timeout")
 	}
 }
+
+func TestOpenAIFirstOutputDynamicGroupPolicy(t *testing.T) {
+	ctx := context.Background()
+	cfg := &config.Config{Gateway: config.GatewayConfig{StreamFirstTokenTimeout: 120, OpenAIFirstOutputTimeoutSeconds: 80, OpenAIHighEffortFirstOutputTimeoutSeconds: 240}}
+	settings := NewSettingService(&guideSettingRepo{values: map[string]string{}}, cfg)
+	svc := &OpenAIGatewayService{cfg: cfg, settingService: settings}
+	c, _ := newKeepaliveForwardContext()
+	group := int64(77)
+	c.Set("api_key", &APIKey{GroupID: &group})
+	account := &Account{Platform: PlatformOpenAI}
+	resolve := func() openAIHTTPFirstTokenPolicy {
+		return svc.httpFirstTokenPolicy(ctx, c, account, true, false, "high")
+	}
+	require.Equal(t, 240*time.Second, resolve().timeout)
+	require.False(t, resolve().retry)
+	require.Equal(t, 120*time.Second, svc.httpFirstTokenPolicy(ctx, c, account, true, true, "").timeout)
+	require.Zero(t, svc.httpFirstTokenPolicy(ctx, c, account, false, false, "").timeout)
+	require.Zero(t, svc.httpFirstTokenPolicy(ctx, c, &Account{Platform: PlatformGrok}, true, false, "").timeout)
+	global, override, off := 155, 215, 0
+	update := DefaultStreamTimeoutSettings()
+	update.FirstToken = &FirstTokenSettings{TimeoutSeconds: &global, GroupTimeoutSeconds: map[int64]*int{77: &override, 78: &off, 79: nil}, RetryEnabled: true}
+	require.NoError(t, settings.SetStreamTimeoutSettings(ctx, update))
+	snapshot := resolve()
+	require.Equal(t, 215*time.Second, snapshot.timeout)
+	require.True(t, snapshot.retry)
+	group = 78
+	require.Zero(t, resolve().timeout)
+	group = 79
+	require.Equal(t, 155*time.Second, resolve().timeout)
+	require.NoError(t, settings.SetStreamTimeoutSettings(ctx, DefaultStreamTimeoutSettings()))
+	require.Equal(t, 155*time.Second, resolve().timeout, "legacy PUT must preserve new options")
+	update.FirstToken = &FirstTokenSettings{TimeoutSeconds: &off}
+	require.NoError(t, settings.SetStreamTimeoutSettings(ctx, update))
+	require.Zero(t, resolve().timeout)
+	require.False(t, resolve().retry)
+	require.Equal(t, 215*time.Second, snapshot.timeout)
+	require.Equal(t, 240*time.Second, svc.openAIFirstOutputTimeout("high"), "WS settings remain independent")
+	for _, bad := range []int{-1, 601} {
+		update.FirstToken = &FirstTokenSettings{TimeoutSeconds: &bad}
+		require.Error(t, settings.SetStreamTimeoutSettings(ctx, update))
+		update.FirstToken = &FirstTokenSettings{GroupTimeoutSeconds: map[int64]*int{77: &bad}}
+		require.Error(t, settings.SetStreamTimeoutSettings(ctx, update))
+	}
+	require.Zero(t, resolve().timeout)
+	update.FirstToken = &FirstTokenSettings{}
+	require.NoError(t, settings.SetStreamTimeoutSettings(ctx, update))
+	require.Equal(t, 240*time.Second, resolve().timeout)
+}
+
+func TestOpenAIFirstOutputPassthroughCancelsBeforeOutput(t *testing.T) {
+	svc := newKeepaliveForwardService(0)
+	svc.cfg.Gateway.StreamFirstTokenTimeout = 1
+	c, rec := newKeepaliveForwardContext()
+	resp := stalledKeepaliveResponse(upstreamKeepaliveEvent)
+	account := &Account{ID: 31, Platform: PlatformOpenAI, Extra: map[string]any{AccountExtraUpstreamRequestIDHeader: "X-Relay-ID"}}
+	resp.Header.Set("X-Relay-ID", "relay-123")
+	_, err := svc.handleStreamingResponsePassthrough(c.Request.Context(), resp, c, account, time.Now(), "test", "test")
+	var fail *UpstreamFailoverError
+	require.ErrorAs(t, err, &fail)
+	require.False(t, fail.ShouldRetryNextAccount())
+	require.False(t, fail.RetryableOnSameAccount)
+	require.NotContains(t, rec.Body.String(), "resp_stalled")
+	events := c.MustGet(OpsUpstreamErrorsKey).([]*OpsUpstreamErrorEvent)
+	require.Len(t, events, 1)
+	require.Equal(t, "relay-123", events[0].UpstreamRequestID)
+	require.Contains(t, events[0].Detail, "cancel_requested=true")
+	require.True(t, events[0].Passthrough)
+}

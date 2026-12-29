@@ -350,13 +350,13 @@ type SystemSettings struct {
 	SubscriptionEnabled bool `json:"subscription_enabled"`
 
 	// Model Plaza feature (public group/model pricing showcase)
-	ModelPlazaEnabled       bool   `json:"model_plaza_enabled"`
-	ModelPlazaRequireAuth   bool   `json:"model_plaza_require_auth"`
-	ModelPlazaDescription   string `json:"model_plaza_description"`
+	ModelPlazaEnabled     bool   `json:"model_plaza_enabled"`
+	ModelPlazaRequireAuth bool   `json:"model_plaza_require_auth"`
+	ModelPlazaDescription string `json:"model_plaza_description"`
 
 	ModelPlazaVisibleModels service.PlazaVisibleModels `json:"model_plaza_visible_models"`
 
-	PluginManagementEnabled bool   `json:"plugin_management_enabled"`
+	PluginManagementEnabled bool `json:"plugin_management_enabled"`
 
 	// 风控中心功能开关
 	RiskControlEnabled bool `json:"risk_control_enabled"`
@@ -509,11 +509,14 @@ type PanelRateLimitSettings struct {
 
 // StreamTimeoutSettings 流超时处理配置 DTO
 type StreamTimeoutSettings struct {
-	Enabled                bool   `json:"enabled"`
-	Action                 string `json:"action"`
-	TempUnschedMinutes     int    `json:"temp_unsched_minutes"`
-	ThresholdCount         int    `json:"threshold_count"`
-	ThresholdWindowMinutes int    `json:"threshold_window_minutes"`
+	FirstToken               *service.FirstTokenSettings `json:"first_token"`
+	DefaultSeconds           int                         `json:"default_seconds"`
+	HighEffortDefaultSeconds int                         `json:"high_effort_default_seconds"`
+	Enabled                  bool                        `json:"enabled"`
+	Action                   string                      `json:"action"`
+	TempUnschedMinutes       int                         `json:"temp_unsched_minutes"`
+	ThresholdCount           int                         `json:"threshold_count"`
+	ThresholdWindowMinutes   int                         `json:"threshold_window_minutes"`
 }
 
 // RectifierSettings 请求整流器配置 DTO

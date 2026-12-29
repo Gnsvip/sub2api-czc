@@ -52,6 +52,11 @@ func (u *openAIResponsesFailoverCancelUpstream) calls() []int64 {
 
 func newOpenAIResponsesFailoverTestHandler(t *testing.T, upstream service.HTTPUpstream) *OpenAIGatewayHandler {
 	t.Helper()
+	return newResponsesHandlerWithTimeoutSettings(t, upstream, nil)
+}
+
+func newResponsesHandlerWithTimeoutSettings(t *testing.T, upstream service.HTTPUpstream, settings *service.SettingService) *OpenAIGatewayHandler {
+	t.Helper()
 	accounts := []service.Account{
 		{
 			ID:          1,
@@ -101,7 +106,7 @@ func newOpenAIResponsesFailoverTestHandler(t *testing.T, upstream service.HTTPUp
 		nil,
 		nil,
 		nil,
-		nil,
+		settings,
 		nil,
 	)
 	gatewayService.DisableOpenAITiboRouteForTest()
@@ -232,4 +237,82 @@ func TestOpenAI429RouteFallbackAfterPoolExhaustion(t *testing.T) {
 	}
 	require.NoError(t, ctx.Err())
 	require.Equal(t, []int64{1, 2, 1, 2}, upstream.calls, "each request tries both accounts in priority order, once each")
+}
+
+// Exercise the real handler, scheduler and HTTP cancellation against a local
+// upstream. A preamble and heartbeats do not constitute generated content.
+func TestOpenAIResponsesFirstTokenTimeoutIntegration(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		retry, waitHeaders bool
+	}{
+		{"default_no_replay", false, false},
+		{"cancel_header_wait", false, true},
+		{"retry_once_after_heartbeat", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			canceled := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !tc.waitHeaders {
+					w.Header().Set("Content-Type", "text/event-stream")
+					w.Header().Set("X-Request-Id", "timeout-attempt-A")
+					_, _ = io.WriteString(w, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_private\"}}\n\n")
+					w.(http.Flusher).Flush()
+				}
+				select {
+				case <-r.Context().Done():
+					close(canceled)
+				case <-time.After(6 * time.Second):
+				}
+			}))
+			defer server.Close()
+			upstream := &imageDialUpstream{}
+			var first context.Context
+			upstream.attempt = func(req *http.Request, id int64) (*http.Response, error) {
+				if id == 1 {
+					first = req.Context()
+					local, err := http.NewRequestWithContext(first, http.MethodGet, server.URL, nil)
+					require.NoError(t, err)
+					return server.Client().Do(local)
+				}
+				require.ErrorIs(t, first.Err(), context.Canceled, "cancel before dispatching a second account")
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}, "X-Request-Id": {"success-B"}}, Body: io.NopCloser(bytes.NewBufferString(openAIPassthroughKeepaliveSuccessSSE))}, nil
+			}
+			policy := `{"first_token":{"timeout_seconds":0,"group_timeout_seconds":{"3135":2},"retry_enabled":false}}`
+			if tc.retry {
+				policy = `{"first_token":{"timeout_seconds":0,"group_timeout_seconds":{"3135":2},"retry_enabled":true}}`
+			}
+			settings := service.NewSettingService(&staticHandlerSettingRepo{values: map[string]string{service.SettingKeyStreamTimeoutSettings: policy}}, &config.Config{})
+			h := newResponsesHandlerWithTimeoutSettings(t, upstream, settings)
+			h.cfg.Gateway.StreamKeepaliveInterval = 1
+			h.cfg.Gateway.StreamDataIntervalTimeout = 1
+			c, rec, _ := newOpenAIPassthroughKeepaliveContext(t)
+			h.Responses(c)
+			select {
+			case <-canceled:
+			case <-time.After(2 * time.Second):
+				t.Fatal("upstream HTTP handler did not observe cancellation")
+			}
+			events := c.MustGet(service.OpsUpstreamErrorsKey).([]*service.OpsUpstreamErrorEvent)
+			require.NotEmpty(t, events)
+			require.Equal(t, "first_output_timeout", events[0].Kind)
+			require.Contains(t, events[0].Detail, "timeout_ms=2000")
+			require.Contains(t, events[0].Detail, "cancel_requested=true")
+			if !tc.waitHeaders {
+				require.Equal(t, "timeout-attempt-A", events[0].UpstreamRequestID)
+			}
+			body := rec.Body.String()
+			require.True(t, bytes.HasPrefix(rec.Body.Bytes(), []byte(":")), body)
+			require.NotContains(t, body, "resp_private")
+			if tc.retry {
+				require.Equal(t, []int64{1, 2}, upstream.calls)
+				require.Contains(t, body, "response.completed")
+				require.NotContains(t, body, "response.failed")
+			} else {
+				require.Equal(t, []int64{1}, upstream.calls)
+				require.Contains(t, body, "response.failed")
+				require.NotContains(t, body, "response.completed")
+			}
+		})
+	}
 }

@@ -236,13 +236,13 @@ type SystemSettings struct {
 	SubscriptionEnabled bool `json:"subscription_enabled"`
 
 	// Model Plaza feature (public group/model pricing showcase)
-	ModelPlazaEnabled       bool   `json:"model_plaza_enabled"`
-	ModelPlazaRequireAuth   bool   `json:"model_plaza_require_auth"`
-	ModelPlazaDescription   string `json:"model_plaza_description"`
+	ModelPlazaEnabled     bool   `json:"model_plaza_enabled"`
+	ModelPlazaRequireAuth bool   `json:"model_plaza_require_auth"`
+	ModelPlazaDescription string `json:"model_plaza_description"`
 
 	ModelPlazaVisibleModels PlazaVisibleModels `json:"model_plaza_visible_models"`
 
-	PluginManagementEnabled bool   `json:"plugin_management_enabled"`
+	PluginManagementEnabled bool `json:"plugin_management_enabled"`
 
 	// Claude Code version check
 	MinClaudeCodeVersion string
@@ -510,8 +510,17 @@ func (cfg WeChatConnectOAuthConfig) AppSecretForMode(mode string) string {
 	return strings.TrimSpace(firstNonEmpty(cfg.OpenAppSecret, cfg.LegacyAppSecret))
 }
 
-// StreamTimeoutSettings 流超时处理配置（仅控制超时后的处理方式，超时判定由网关配置控制）
+// FirstTokenSettings applies to streaming OpenAI HTTP Responses only.
+// nil inherits the next level. An explicit zero disables the deadline.
+type FirstTokenSettings struct {
+	TimeoutSeconds      *int           `json:"timeout_seconds"`
+	GroupTimeoutSeconds map[int64]*int `json:"group_timeout_seconds"`
+	RetryEnabled        bool           `json:"retry_enabled"`
+}
+
+// StreamTimeoutSettings keeps account penalties independent of request timeouts.
 type StreamTimeoutSettings struct {
+	FirstToken *FirstTokenSettings `json:"first_token,omitempty"`
 	// Enabled 是否启用流超时处理
 	Enabled bool `json:"enabled"`
 	// Action 超时后的处理方式: "temp_unsched" | "error" | "none"

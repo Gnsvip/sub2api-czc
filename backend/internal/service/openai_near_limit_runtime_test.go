@@ -189,7 +189,7 @@ func TestGatewayTrySelectOpenAINearLimitTargetUsesDBConcurrency(t *testing.T) {
 }
 
 func TestStreamFirstTokenTimeoutDefaultAndOff(t *testing.T) {
-	require.Equal(t, 60*time.Second, streamFirstTokenTimeout(nil))
+	require.Equal(t, 120*time.Second, streamFirstTokenTimeout(nil))
 	require.Equal(t, time.Duration(0), streamFirstTokenTimeout(&config.Config{}))
 	require.Equal(t, 60*time.Second, streamFirstTokenTimeout(&config.Config{Gateway: config.GatewayConfig{StreamFirstTokenTimeout: 60}}))
 	svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{StreamFirstTokenTimeout: 60}}}

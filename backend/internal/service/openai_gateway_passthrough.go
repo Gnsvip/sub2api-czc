@@ -373,6 +373,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	upstreamPassthroughModel := ""
 	imageCount := 0
 	var imageOutputSizes []string
+	policy := s.httpFirstTokenPolicy(ctx, c, account, reqStream, true, "")
 	diagnosticUpstreamAttempt := 0
 	for {
 		if normalized, changed, normalizeErr := normalizeOpenAIOAuthHTTPReasoningReplay(body, account); normalizeErr != nil {
@@ -398,10 +399,13 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		diagnosticUpstreamAttempt++
 		traceOpenAIUpstream(ctx, c, account, diagnosticUpstreamAttempt, upstreamReq)
 		upstreamStart := time.Now()
-		resp, err = s.doOpenAIResponsesUpstream(c, upstreamReq, proxyURL, account, reqStream)
+		resp, err = s.sendResponsesWithDeadline(ctx, c, upstreamReq, proxyURL, account, reqStream, startTime, policy, reqModel, "")
 		traceOpenAIUpstreamResult(c, account, diagnosticUpstreamAttempt, resp, err)
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		if err != nil {
+			if _, timeout := err.(*UpstreamFailoverError); timeout {
+				return nil, err
+			}
 			// Transport-level failure (proxy/DNS/TCP/TLS — no HTTP response). Convert to
 			// a failover so the handler switches to a healthy account.
 			return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, true)
@@ -471,7 +475,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 
 		if reqStream {
 			stashOpenAIUsageEstimateRequestBody(c, body)
-			result, handleErr := s.handleStreamingResponsePassthrough(ctx, resp, c, account, startTime, reqModel, actualModel)
+			result, handleErr := s.handleStreamingResponsePassthroughWithPolicy(ctx, resp, c, account, startTime, reqModel, actualModel, policy)
 			if handleErr != nil {
 				if retryBody, _, retry := s.applyOpenAIPassthroughCompactFallbackFromSignal(
 					c, account, requestedModel, body, handleErr, compactModelFallbackRetried, resp,
@@ -2338,6 +2342,13 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	originalModel string,
 	mappedModel string,
 ) (*openaiStreamingResultPassthrough, error) {
+	return s.handleStreamingResponsePassthroughWithPolicy(ctx, resp, c, account, startTime, originalModel, mappedModel, s.httpFirstTokenPolicy(ctx, c, account, true, true, ""))
+}
+
+func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithPolicy(
+	ctx context.Context, resp *http.Response, c *gin.Context, account *Account,
+	startTime time.Time, originalModel, mappedModel string, policy openAIHTTPFirstTokenPolicy,
+) (*openaiStreamingResultPassthrough, error) {
 	timing := openAIForwardTimingFromContext(c)
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
@@ -2512,6 +2523,12 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		}
 	}
 
+	stopDeadline := watchFirstTokenBody(resp.Body, startTime, policy.timeout)
+	defer stopDeadline()
+	timeoutError := func() error {
+		stopKeepalive()
+		return s.httpFirstTokenTimeoutError(ctx, c, account, startTime, originalModel, "", policy, "semantic_output", resp, responseID)
+	}
 	for documentScanner.Scan() {
 		line := documentScanner.Text()
 		timing.MarkSSEComment(line)
@@ -2697,6 +2714,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			}
 			lineStartsClientOutput = forceFlushFailedEvent || openAIStreamDataStartsClientOutput(trimmedData, eventType)
 			lineHasSemanticOutput = lineStartsClientOutput && eventType != "error" && !openAIStreamEventIsTerminalWithType(trimmedData, eventType)
+			if lineStartsClientOutput && !clientOutputStarted && stopDeadline() {
+				return resultWithUsage(), timeoutError()
+			}
 			if lineStartsClientOutput && trimmedData != "[DONE]" && !openAIStreamEventTypeIsTerminal(eventType) {
 				semanticOutputSeen = true
 			}
@@ -2769,6 +2789,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		if (sawDone || sawTerminalEvent) && line == "" && (!codexFailureTerminal || !sawBareError) {
 			break
 		}
+	}
+	if stopDeadline() && !sawBareError && !sawFailedEvent {
+		return resultWithUsage(), timeoutError()
 	}
 	ensureResponseFailedTerminal()
 	if err := documentScanner.Err(); err != nil {

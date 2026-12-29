@@ -1242,6 +1242,16 @@ export default {
         saveFailed: 'Failed to save 429 default cooldown settings'
       },
       streamTimeout: {
+        firstToken: 'OpenAI HTTP streaming first token',
+        globalSeconds: 'Global timeout (seconds)',
+        firstTokenHint: 'Applies to Responses, including the wait for headers. Leave blank for server settings ({seconds}s standard, {high}s high effort). Enter 0–600 whole seconds. 0 disables this timer.',
+        groupSeconds: 'Group timeout (seconds)',
+        chooseGroup: 'Add a group override',
+        inherit: 'Inherit',
+        groupHint: 'Clear or remove an override to inherit the global setting. 0 disables this timer for the group. Transport and idle limits still apply.',
+        firstTokenRetry: 'Retry on another account after first-token timeout',
+        retryHint: 'Off by default. We request cancellation, but upstream billing may continue. Enabling one switch before output can incur duplicate charges.',
+        invalidSeconds: 'Enter a whole number between 0 and 600.',
         title: 'Stream Timeout Handling',
         description: 'Configure account handling strategy when upstream response times out',
         enabled: 'Enable Stream Timeout Handling',

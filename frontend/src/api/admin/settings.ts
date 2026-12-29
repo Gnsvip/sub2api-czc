@@ -1554,6 +1554,13 @@ export async function updatePanelRateLimitSettings(
  * Stream timeout settings interface
  */
 export interface StreamTimeoutSettings {
+  first_token?: {
+    timeout_seconds: number | null;
+    group_timeout_seconds: Record<string, number | null> | null;
+    retry_enabled: boolean;
+  } | null;
+  default_seconds?: number;
+  high_effort_default_seconds?: number;
   enabled: boolean;
   action: "temp_unsched" | "error" | "none";
   temp_unsched_minutes: number;

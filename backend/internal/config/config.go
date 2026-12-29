@@ -2739,7 +2739,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.grok_stream_data_interval_timeout", 0)
 	viper.SetDefault("gateway.openai_first_output_timeout_seconds", 0)
 	viper.SetDefault("gateway.openai_high_effort_first_output_timeout_seconds", 0)
-	viper.SetDefault("gateway.stream_first_token_timeout", 60)
+	viper.SetDefault("gateway.stream_first_token_timeout", 120)
 	viper.SetDefault("gateway.openai_near_limit_max_concurrency", 20)
 	viper.SetDefault("gateway.openai_near_limit_429_probe_backoff_seconds", 2)
 	viper.SetDefault("gateway.openai_near_limit_ttft_threshold_ms", 15000)

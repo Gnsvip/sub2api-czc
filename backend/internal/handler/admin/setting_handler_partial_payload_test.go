@@ -3,8 +3,12 @@
 package admin
 
 import (
+	"bytes"
 	"encoding/json"
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/gin-gonic/gin"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -267,4 +271,29 @@ func TestUpdateSettingsSubscriptionEnabledIsWritableAndKeptWhenOmitted(t *testin
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "false", repo.values[service.SettingKeySubscriptionEnabled],
 		"a payload without subscription_enabled must not flip the stored value back to true")
+}
+
+func TestStreamTimeoutSettingsAdminRoundTrip(t *testing.T) {
+	cfg := &config.Config{Gateway: config.GatewayConfig{StreamFirstTokenTimeout: 135}}
+	h := &SettingHandler{settingService: service.NewSettingService(newTestSettingRepo(), cfg)}
+	call := func(method, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(method, "/api/v1/admin/settings/stream-timeout", bytes.NewBufferString(body))
+		if method == http.MethodGet {
+			h.GetStreamTimeoutSettings(c)
+		} else {
+			h.UpdateStreamTimeoutSettings(c)
+		}
+		return rec
+	}
+	require.Contains(t, call("GET", "").Body.String(), `"default_seconds":135`)
+	base := `{"enabled":false,"action":"none","temp_unsched_minutes":1,"threshold_count":1,"threshold_window_minutes":1`
+	require.Equal(t, 400, call("PUT", base+`,"first_token":{"group_timeout_seconds":{"9":601}}}`).Code)
+	require.Equal(t, 200, call("PUT", base+`,"first_token":{"timeout_seconds":150,"retry_enabled":true,"group_timeout_seconds":{"9":0}}}`).Code)
+	require.Equal(t, 200, call("PUT", base+"}").Code)
+	raw := call("GET", "").Body.String()
+	require.Contains(t, raw, `"timeout_seconds":150`)
+	require.Contains(t, raw, `"retry_enabled":true`)
+	require.Contains(t, raw, `"group_timeout_seconds":{"9":0}`)
 }

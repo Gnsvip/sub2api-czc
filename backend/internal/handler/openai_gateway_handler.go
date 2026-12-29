@@ -753,6 +753,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	videoCompatSkipCount := 0
 	const maxVideoCompatSkips = 64
 	firstOutputTimeoutSwitchCount := 0
+	var retryFromAccount int64
+	var retryFromRequest string
 	profitVetoCount := 0
 	failedAccountIDs := make(map[int64]struct{})
 	sameAccountRetryCount := make(map[int64]int)
@@ -1090,9 +1092,30 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				defer workingLease.ReleaseAll()
 				forwardCtx = openaivideo.WithWorkingLease(forwardCtx, workingLease)
 			}
+			if retryFromAccount != 0 {
+				reqLog.Warn("openai.first_token_timeout_retry",
+					zap.Int64("from_account_id", retryFromAccount), zap.Int64("account_id", account.ID),
+					zap.String("previous_upstream_request_id", retryFromRequest), zap.Int("switch_count", switchCount))
+			}
 			return h.gatewayService.Forward(forwardCtx, c, account, attemptBody)
 		}()
 		slowTiming.MarkForwardEnd()
+		if retryFromAccount != 0 && videoSlotErr == nil {
+			var requestID string
+			var failure *service.UpstreamFailoverError
+			if result != nil {
+				requestID = service.FirstTokenRequestID(account, result.UpstreamHeaders)
+				if requestID == "" {
+					requestID = result.RequestID
+				}
+			} else if errors.As(err, &failure) {
+				requestID = service.FirstTokenRequestID(account, failure.ResponseHeaders)
+			}
+			reqLog.Info("openai.first_token_timeout_retry_result", zap.Int64("from_account_id", retryFromAccount),
+				zap.String("previous_upstream_request_id", retryFromRequest), zap.Int64("account_id", account.ID),
+				zap.String("upstream_request_id", requestID), zap.Bool("success", err == nil))
+			retryFromAccount = 0
+		}
 		if videoSlotErr != nil {
 			h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "server_error", videoSlotErr.Error(), streamStarted)
 			return
@@ -1271,6 +1294,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
 						h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
 						return
+					}
+					if failoverErr.Reason == service.OpenAIHTTPFirstTokenTimeoutReason {
+						retryFromAccount = account.ID
+						retryFromRequest = service.FirstTokenRequestID(account, failoverErr.ResponseHeaders)
 					}
 					failoverSwitchFields := []zap.Field{
 						zap.Int64("account_id", account.ID),

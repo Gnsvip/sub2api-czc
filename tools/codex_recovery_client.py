@@ -1,8 +1,8 @@
 """Exercise the real Codex app-server with an isolated, synthetic screenshot history.
 
-The Go integration test owns both ingress URLs. Only the Responses model is a
-stub. It requires the original tool calls, issues a fresh checkpoint, and will
-not answer a follow-up unless Codex actually installs that checkpoint.
+The Go integration test owns both ingress URLs. The Responses stub requires the
+original image digests, issues a fresh checkpoint or summary, and will not
+answer a follow-up unless Codex actually installs that checkpoint or summary.
 """
 import argparse
 import base64
@@ -30,7 +30,8 @@ FOLLOWUP = "RESUME_TEST_79"
 ANSWER = "RECOVERY_COMPLETE_79"
 AGAIN = "SECOND_PROMPT_79"
 SECOND_ANSWER = "SECOND_RESPONSE_79"
-SCENARIOS = ("legacy", "no-retry", "manual", "automatic", "user-images")
+PASTED = "pasted-before-limit"
+SCENARIOS = ("legacy", "no-retry", "manual", "automatic", "user-images", PASTED)
 TEMPLATE = """
 model = "gpt-5.4"
 model_provider = "sub2api"
@@ -98,12 +99,25 @@ class Model(BaseHTTPRequestHandler):
             body = self.rfile.read(length)
             items = json.loads(body)["input"]
             types = [i.get("type") for i in items]
+            local = self.server.case == PASTED
             compact = "compaction_trigger" in types
-            kind = "compact" if compact else "ordinary"
+            summary = local and b"CONTEXT CHECKPOINT COMPACTION" in body
+            kind = "compact" if compact else ("summary" if summary else "ordinary")
             self.server.calls[-1] = kind
             images = image_digests(items)
             print(f"model={kind} bytes={len(body)} items={len(items)} images={len(images)}", flush=True)
-            if compact:
+            if summary:
+                check(self.server.calls == ["summary"], "duplicate or late local summary")
+                check(44 * MIB < len(body) < 50 * MIB, "local summary exceeds original ceiling")
+                check(images == self.server.hashes, "user screenshots missing before summarization")
+                check(TASK.encode() in body and FOLLOWUP.encode() not in body,
+                      "wrong history selected for automatic summary")
+                self.server.checkpoint = "SUMMARY_" + os.urandom(24).hex()
+                result = dict(type="message", id="msg_summary", role="assistant", status="completed",
+                              content=[dict(type="output_text", text=self.server.checkpoint,
+                                            annotations=[])])
+            elif compact:
+                check(not local, "unexpected V2 invocation on local-summary profile")
                 check(self.server.calls == ["compact"], "duplicate or late compaction")
                 check(50 * MIB < len(body) < 60 * MIB, "wrong old-history size")
                 check(TASK.encode() in body and types.count("compaction_trigger") == 1,
@@ -120,14 +134,20 @@ class Model(BaseHTTPRequestHandler):
                 result = dict(type="compaction", id="cmp_test",
                               encrypted_content=self.server.checkpoint)
             else:
-                second = self.server.calls == ["compact", "ordinary", "ordinary"]
-                check(self.server.calls == ["compact", "ordinary"]
-                      or (second and self.server.case == "automatic"), "unexpected ordinary request")
+                start = "summary" if local else "compact"
+                second = self.server.calls == [start, "ordinary", "ordinary"]
+                with_current = self.server.case in ("automatic", PASTED)
+                check(self.server.calls == [start, "ordinary"] or (second and with_current),
+                      "unexpected ordinary request")
                 check(len(body) < MIB, "history was not compacted")
-                expected = [self.server.current] if self.server.case == "automatic" else []
+                expected = [self.server.current] if with_current else []
                 check(images == expected, "current screenshot lost, duplicated or changed")
-                check([i["encrypted_content"] for i in items if i["type"] == "compaction"]
-                      == [self.server.checkpoint], "missing or mismatched compacted history")
+                if local:
+                    check(body.count(self.server.checkpoint.encode()) == 1 and TASK.encode() in body,
+                          "client discarded the original task or the returned summary")
+                else:
+                    check([i["encrypted_content"] for i in items if i["type"] == "compaction"]
+                          == [self.server.checkpoint], "missing or mismatched compacted history")
                 check(FOLLOWUP.encode() in body, "missing follow-up prompt")
                 if second:
                     check(AGAIN.encode() in body and ANSWER.encode() in body, "missing prior answer")
@@ -222,17 +242,19 @@ class Client:
 def app_server(template, ingress, case):
     check(re.fullmatch(r"http://127\.0\.0\.1:[0-9]+(?:/v1)?", ingress), "loopback only")
     config = template.replace("http://127.0.0.1:1\"", ingress.removesuffix("/v1") + '"')
-    automatic = case in ("automatic", "user-images")
+    automatic = case in ("automatic", "user-images", PASTED)
     if not automatic:
         config = re.sub(r"(?m)^model_auto_compact_token_limit\s*=\s*18000\s*$", "", config)
+    if case == "legacy" or (case == PASTED and template == TEMPLATE):
+        config = re.sub(r"(?m)^capabilities\.remote_compaction\s*=.*$", "", config)
     if case == "legacy":
-        config = re.sub(r"(?m)^(?:capabilities\.remote_compaction|(?:stream|request)_max_retries)\s*=.*$", "", config)
+        config = re.sub(r"(?m)^(?:stream|request)_max_retries\s*=.*$", "", config)
     parsed = tomllib.loads(config)
     provider = parsed["model_providers"][parsed["model_provider"]]
     check(provider["base_url"] == ingress.removesuffix("/v1"), "incorrect test base URL")
     check(provider["experimental_bearer_token"] == "sk-loopback-only", "non-test credentials")
     compact = provider.get("capabilities", {}).get("remote_compaction")
-    check(compact == (None if case == "legacy" else "v2"), "wrong V2 configuration")
+    check(compact == (None if case in ("legacy", PASTED) else "v2"), "wrong V2 configuration")
     for k in ("stream_max_retries", "request_max_retries"):
         check(provider.get(k) == (None if case == "legacy" else 0), "wrong retry policy")
     check(parsed.get("model_auto_compact_token_limit") == (18000 if automatic else None),
@@ -267,34 +289,38 @@ def app_server(template, ingress, case):
 
 def exercise(client, upstream, images, current):
     case = upstream.case
-    client.seed(images, case == "user-images")
+    client.seed(images, case in ("user-images", PASTED))
     prompt = [dict(type="text", text=FOLLOWUP)]
     if case in ("legacy", "no-retry"):
         for method, params in (("turn/start", {"input": prompt}), ("thread/compact/start", {})):
-            _, events = client.turn(method, **params)
-            check("413" in events and ANSWER not in events, f"{method} missing 413")
+            status, events = client.turn(method, **params)
+            check(status == "failed" and "413" in events and ANSWER not in events,
+                  f"{method} missing 413")
         check(not upstream.calls, "legacy Nginx let a large request through")
         return
     if case == "manual":
-        _, rejected = client.turn("turn/start", input=[dict(type="text", text="FIRST_ATTEMPT_79")])
-        check("413" in rejected and not upstream.calls, "manual baseline did not fail at ingress")
+        status, rejected = client.turn("turn/start", input=[dict(type="text", text="FIRST_ATTEMPT_79")])
+        check(status == "failed" and "413" in rejected and not upstream.calls,
+              "manual baseline did not fail at ingress")
         status, _ = client.turn("thread/compact/start")
         check(status == "completed" and upstream.calls == ["compact"], "manual compaction failed")
-    if case == "automatic":
+    if case in ("automatic", PASTED):
         prompt.append(dict(type="image", url=current))
     status, events = client.turn("turn/start", input=prompt)
     if case == "user-images":
         # Codex retains recent user images. With these particular PNGs, the
         # ordinary post-checkpoint body still exceeds the ordinary limit.
-        check("413" in events and ANSWER not in events, "expected post-compaction user-image limit")
+        check(status == "failed" and "413" in events and ANSWER not in events,
+              "expected post-compaction user-image limit")
         check(upstream.calls == ["compact"], "unexpected submission after user-image 413")
         return
     check(status == "completed" and ANSWER in events, "missing model answer")
-    check(upstream.calls == ["compact", "ordinary"], "incorrect submission count")
-    if case == "automatic":
+    start = "summary" if case == PASTED else "compact"
+    check(upstream.calls == [start, "ordinary"], "incorrect submission count")
+    if case in ("automatic", PASTED):
         status, events = client.turn("turn/start", input=[dict(type="text", text=AGAIN)])
         check(status == "completed" and SECOND_ANSWER in events, "missing second answer")
-        check(upstream.calls == ["compact", "ordinary", "ordinary"], "extra compaction or replay")
+        check(upstream.calls == [start, "ordinary", "ordinary"], "extra compaction or replay")
 
 
 def run(args):
@@ -303,18 +329,22 @@ def run(args):
     current = screenshot(PICTURES, size=256)
     failed = []
     with ThreadingHTTPServer(("127.0.0.1", args.upstream_port), Model) as upstream:
-        upstream.hashes = [hashlib.sha256(image.encode()).digest() for image in images]
+        hashes = [hashlib.sha256(image.encode()).digest() for image in images]
         upstream.current = hashlib.sha256(current.encode()).digest()
         threading.Thread(target=upstream.serve_forever, daemon=True).start()
         for case in ([args.scenario] if args.scenario else SCENARIOS):
             upstream.case, upstream.calls, upstream.failures = case, [], []
             upstream.checkpoint = None
-            url = args.legacy if case in ("legacy", "no-retry") else args.guarded
-            print(f"scenario={case} pictures={len(images)}", flush=True)
+            url = args.legacy if case in ("legacy", "no-retry", PASTED) else args.guarded
+            history = images[:11] if case == PASTED else images
+            upstream.hashes = hashes[:len(history)]
+            print(f"scenario={case} pictures={len(history)}", flush=True)
             before = args.ingress_log.stat().st_size
             try:
-                with app_server(template, url, case) as client:
-                    exercise(client, upstream, images, current)
+                profile = (Path(str(args.config) + ".pasted").read_text()
+                           if case == PASTED and args.config else template)
+                with app_server(profile, url, case) as client:
+                    exercise(client, upstream, history, current)
                 check(not upstream.failures, "model checks failed")
                 statuses = args.ingress_log.read_bytes()[before:].count(b" 413 ")
                 print(f"scenario={case} nginx_413={statuses}", flush=True)

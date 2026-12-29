@@ -5,6 +5,7 @@ export const OPENAI_CC_SWITCH_CODEX_MODEL = 'gpt-6.1-sol'
 export const GROK_CC_SWITCH_MODEL = 'grok-4.5'
 
 export type CcSwitchClientType = 'claude' | 'gemini' | 'codex-http' | 'codex-websocket'
+export type CodexLongSessionMode = 'default' | 'tools' | 'pasted'
 
 export interface CcSwitchImportConfig {
   app: string
@@ -19,7 +20,7 @@ export interface CcSwitchImportDeeplinkInput {
   providerName: string
   apiKey: string
   usageScript: string
-  codexLongSession?: boolean
+  codexLongSession?: CodexLongSessionMode
 }
 
 /**
@@ -139,12 +140,13 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
     const transport = input.clientType === 'codex-http' || input.clientType === 'codex-websocket'
       ? `supports_websockets = ${input.clientType === 'codex-websocket'}\n`
       : ''
-    // Codex treats custom providers as local summarizers unless they opt in to V2.
-    const longSession = input.codexLongSession && input.platform === 'openai' && input.clientType === 'codex-http'
-    const recovery = longSession ? `capabilities.remote_compaction = "v2"
-request_max_retries = 0
-stream_max_retries = 0
-` : ''
+    // V2 can retain user images. The standard client summary drops their inline bytes.
+    const mode = input.platform === 'openai' && input.clientType === 'codex-http'
+      ? input.codexLongSession
+      : undefined
+    const longSession = mode === 'tools' || mode === 'pasted'
+    const remote = mode === 'tools' ? 'capabilities.remote_compaction = "v2"\n' : ''
+    const retries = longSession ? 'request_max_retries = 0\nstream_max_retries = 0\n' : ''
     const codexConfig = `model_provider = "sub2api"
 model = ${JSON.stringify(config.model)}
 web_search = "live"
@@ -153,7 +155,7 @@ ${longSession ? 'model_auto_compact_token_limit = 18000\n' : ''}
 name = "Sub2API"
 base_url = ${JSON.stringify(config.endpoint)}
 wire_api = "responses"
-${transport}${recovery}${buildCodexApiKeyAuthConfig(input.apiKey)}
+${transport}${remote}${retries}${buildCodexApiKeyAuthConfig(input.apiKey)}
 `
     const payload = JSON.stringify({ config: codexConfig })
     const bytes = new TextEncoder().encode(payload)

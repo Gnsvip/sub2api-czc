@@ -117,6 +117,6 @@ server { listen 127.0.0.1:%d; location / { proxy_pass %s; } }
 	require.NoError(t, err)
 	require.NoError(t, readErr)
 	require.GreaterOrEqual(t, strings.Count(string(raw), " 413 "), 2)
-	require.EqualValues(t, 6, edgeCalls.Load())
-	require.EqualValues(t, 6, innerCalls.Load())
+	require.EqualValues(t, 9, edgeCalls.Load())
+	require.EqualValues(t, 9, innerCalls.Load())
 }

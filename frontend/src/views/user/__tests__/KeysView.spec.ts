@@ -331,7 +331,7 @@ describe('user KeysView column settings', () => {
         const recommended = 'keys.ccsClientSelect.recommended'
         expect(getButtonByText(wrapper, 'keys.ccsClientSelect.codexHttp').text()).toContain(recommended)
         expect(getButtonByText(wrapper, 'keys.ccsClientSelect.codexWebSocket').text()).not.toContain(recommended)
-        expect(wrapper.get<HTMLInputElement>('[data-test="codex-long-session"]').element.checked).toBe(false)
+        expect(wrapper.get<HTMLSelectElement>('[data-test="codex-long-session"]').element.value).toBe('default')
       } else {
         expect(wrapper.find('[data-test="codex-long-session"]').exists()).toBe(false)
       }
@@ -360,7 +360,7 @@ describe('user KeysView column settings', () => {
     }
   })
 
-  it('applies the long-session checkbox only to HTTP and forgets it on close or import', async () => {
+  it('applies each long-session mode only to HTTP and resets it on close or import', async () => {
     listKeys.mockResolvedValueOnce({
       items: [{ ...createApiKey(), group_id: 1, group: { id: 1, name: 'Test group', platform: 'openai' } }],
       total: 1,
@@ -371,11 +371,20 @@ describe('user KeysView column settings', () => {
     const wrapper = await mountView()
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
     try {
-      for (const choice of ['close', 'codexHttp', 'codexWebSocket']) {
+      for (const [choice, mode] of [
+        ['close', 'pasted'],
+        ['codexHttp', 'tools'],
+        ['codexHttp', 'pasted'],
+        ['codexWebSocket', 'tools']
+      ]) {
         await getButtonByText(wrapper, 'keys.importToCcSwitch').trigger('click')
-        const checkbox = wrapper.get<HTMLInputElement>('[data-test="codex-long-session"]')
-        expect(checkbox.element.checked).toBe(false)
-        await checkbox.setValue(true)
+        const select = wrapper.get<HTMLSelectElement>('[data-test="codex-long-session"]')
+        expect(select.element.value).toBe('default')
+        expect(wrapper.find('#codex-long-session-hint').exists()).toBe(false)
+        await select.setValue(mode)
+        const hint = wrapper.get('#codex-long-session-hint').text()
+        expect(hint).toContain(`keys.ccsClientSelect.${mode}Hint`)
+        expect(hint).toContain('keys.ccsClientSelect.longSessionHint')
         if (choice === 'close') {
           await wrapper.get('[data-test="close-dialog"]').trigger('click')
           expect(open).not.toHaveBeenCalled()
@@ -385,11 +394,11 @@ describe('user KeysView column settings', () => {
         const params = new URL(open.mock.calls[open.mock.calls.length - 1][0] as string).searchParams
         const { config } = JSON.parse(atob(params.get('config') || '')) as { config: string }
         expect(config.includes('model_auto_compact_token_limit = 18000')).toBe(choice === 'codexHttp')
-        expect(config.includes('capabilities.remote_compaction = "v2"')).toBe(choice === 'codexHttp')
+        expect(config.includes('capabilities.remote_compaction = "v2"')).toBe(choice === 'codexHttp' && mode === 'tools')
         expect(config.includes('request_max_retries = 0')).toBe(choice === 'codexHttp')
         expect(config.includes('stream_max_retries = 0')).toBe(choice === 'codexHttp')
       }
-      expect(open).toHaveBeenCalledTimes(2)
+      expect(open).toHaveBeenCalledTimes(3)
     } finally {
       open.mockRestore()
       wrapper.unmount()

@@ -30,28 +30,33 @@ describe('ccswitchImport utils', () => {
     usageScript: 'return true'
   }
 
-  it('opts in to remote V2 for OpenAI HTTP and exports only a loopback fixture for client CI', () => {
+  it.each(['tools', 'pasted'] as const)('exports the %s HTTP profile for loopback client CI', (mode) => {
     const params = paramsFromDeeplink(buildCcSwitchImportDeeplink({
       ...baseInput,
       baseUrl: 'http://127.0.0.1:1',
       apiKey: 'sk-loopback-only',
       platform: 'openai',
       clientType: 'codex-http',
-      codexLongSession: true
+      codexLongSession: mode
     }))
     const { config } = JSON.parse(atob(params.get('config') || '')) as { config: string }
     const [root, provider] = config.split('[model_providers.sub2api]\n')
     expect(root).toContain('model = "gpt-6.1-sol"')
     expect(root).toContain('model_auto_compact_token_limit = 18000\n')
-    expect(provider).toContain('capabilities.remote_compaction = "v2"\n')
+    if (mode === 'tools') {
+      expect(provider).toContain('capabilities.remote_compaction = "v2"\n')
+    } else {
+      expect(config).not.toContain('remote_compaction')
+    }
     expect(provider).toContain('request_max_retries = 0\n')
     expect(provider).toContain('stream_max_retries = 0\n')
     expect(provider).toContain('base_url = "http://127.0.0.1:1"')
     expect(provider).toContain('experimental_bearer_token = "sk-loopback-only"')
     expect(provider).toContain('supports_websockets = false')
 
-    const output = process.env.CODEX_CC_TEST_CONFIG
-    if (output) {
+    const fixture = process.env.CODEX_CC_TEST_CONFIG
+    if (fixture) {
+      const output = mode === 'tools' ? fixture : `${fixture}.pasted`
       const temp = process.env.RUNNER_TEMP
       if (!temp || !isAbsolute(output) || realpathSync(dirname(output)) !== realpathSync(temp)) {
         throw new Error('The Codex loopback fixture must be a file directly under RUNNER_TEMP')
@@ -61,9 +66,11 @@ describe('ccswitchImport utils', () => {
   })
 
   it.each([
-    { platform: 'openai', clientType: 'codex-http', codexLongSession: false },
-    { platform: 'openai', clientType: 'codex-websocket', codexLongSession: true },
-    { platform: 'composite', clientType: 'codex-http', codexLongSession: true }
+    { platform: 'openai', clientType: 'codex-http', codexLongSession: 'default' },
+    { platform: 'openai', clientType: 'codex-websocket', codexLongSession: 'tools' },
+    { platform: 'openai', clientType: 'codex-websocket', codexLongSession: 'pasted' },
+    { platform: 'composite', clientType: 'codex-http', codexLongSession: 'tools' },
+    { platform: 'composite', clientType: 'codex-http', codexLongSession: 'pasted' }
   ] as const)('preserves default settings on $platform $clientType without eligible opt-in', (selection) => {
     const params = paramsFromDeeplink(buildCcSwitchImportDeeplink({ ...baseInput, ...selection }))
     const { config } = JSON.parse(atob(params.get('config') || '')) as { config: string }

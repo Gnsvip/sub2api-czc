@@ -660,36 +660,25 @@ func applyFinalOpenAIReasoningEffortCeiling(ctx context.Context, account *Accoun
 // CN mappings already ran on the original Messages model/effort before conversion;
 // only recheck the ceiling here, since conversion/provider normalization may raise
 // the effort. Reapplying mappings would chain rules or match the mapped model.
-// OpenAI keeps its existing post-conversion mapping semantics.
+// OpenAI maps once after conversion. GLM targets must normalize the mapped
+// effort before applying the ceiling so only supported native tiers go out.
 func applyMessagesConvertedReasoningEffortPolicy(ctx context.Context, account *Account, body []byte, upstreamModel string) ([]byte, bool, error) {
-	if account.Platform != PlatformOpenAI && !IsCNProvider(account.Platform) {
+	if account.Platform == PlatformOpenAI {
+		return applyOpenAIReasoningEffortPolicyForGLMFromContext(ctx, body, upstreamModel)
+	}
+	if ctx == nil || !IsCNProvider(account.Platform) {
 		return body, false, nil
 	}
-	updated, changed := body, false
-	if account.Platform == PlatformOpenAI {
-		var err error
-		updated, changed, err = ApplyOpenAIReasoningEffortPolicyFromContext(ctx, body)
-		if err != nil {
-			return body, false, err
-		}
+	policy, bound := ctx.Value(openAIReasoningEffortPolicyContextKey{}).(openAIReasoningEffortPolicy)
+	if !bound || (policy.maxEffort == "" && len(policy.mappings) == 0) {
+		return body, false, nil
 	}
-	if ctx != nil && IsCNProvider(account.Platform) {
-		policy, bound := ctx.Value(openAIReasoningEffortPolicyContextKey{}).(openAIReasoningEffortPolicy)
-		if bound && (policy.maxEffort != "" || len(policy.mappings) > 0) {
-			glmModel := strings.HasPrefix(strings.ToLower(strings.TrimSpace(upstreamModel)), "glm-")
-			if glmModel {
-				if normalized, normalizedChanged := NormalizeGLMOpenAIReasoningEffort(updated, upstreamModel); normalizedChanged {
-					updated, changed = normalized, true
-				}
-			}
-			capped, cappedChanged, capErr := applyFinalOpenAIReasoningEffortCeiling(ctx, account, updated, upstreamModel)
-			if capErr != nil {
-				return body, false, capErr
-			}
-			updated, changed = capped, changed || cappedChanged
-		}
+	updated, changed := NormalizeGLMOpenAIReasoningEffort(body, upstreamModel)
+	capped, cappedChanged, capErr := applyFinalOpenAIReasoningEffortCeiling(ctx, account, updated, upstreamModel)
+	if capErr != nil {
+		return body, false, capErr
 	}
-	return updated, changed, nil
+	return capped, changed || cappedChanged, nil
 }
 
 func applyOpenAIReasoningEffortPolicyForGLMFromContext(ctx context.Context, body []byte, model string) ([]byte, bool, error) {
@@ -697,10 +686,11 @@ func applyOpenAIReasoningEffortPolicyForGLMFromContext(ctx context.Context, body
 		return ApplyOpenAIReasoningEffortPolicyFromContext(ctx, body)
 	}
 	policy, ok := ctx.Value(openAIReasoningEffortPolicyContextKey{}).(openAIReasoningEffortPolicy)
-	if !ok {
+	if !ok || (policy.maxEffort == "" && len(policy.mappings) == 0) {
 		return body, false, nil
 	}
-	mapped, changed, err := ApplyOpenAIReasoningEffortPolicy(body, "", policy.mappings, policy.overLimit)
+	requested := diagnosticRequestedReasoningEffortFromContext(ctx)
+	mapped, changed, err := applyReasoningEffortPolicyForModel(body, "", policy.mappings, policy.overLimit, policy.model, requested)
 	if err != nil {
 		return body, false, err
 	}
@@ -722,7 +712,7 @@ func applyOpenAIReasoningEffortPolicyForGLMFromContext(ctx context.Context, body
 			maxEffort = legalCeiling
 		}
 	}
-	capped, ceilingChanged, err := ApplyOpenAIReasoningEffortPolicy(normalized, maxEffort, nil, overLimit)
+	capped, ceilingChanged, err := applyReasoningEffortPolicyForModel(normalized, maxEffort, nil, overLimit, policy.model, requested)
 	if err != nil {
 		return body, false, err
 	}

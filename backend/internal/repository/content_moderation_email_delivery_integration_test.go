@@ -132,12 +132,38 @@ func TestContentModerationPenaltyAtomicCounterAndUnban(t *testing.T) {
 	count, err := repo.CurrentModerationPenaltyCount(ctx, userID, cfg)
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
+	// The three provider refusal types share the cumulative counter, including
+	// duplicate reports via different classification paths. Image events never do.
+	for _, action := range []string{service.ContentModerationActionOpenAISafety, service.ContentModerationActionClaudeSafeguard} {
+		duplicate := event("same-request")
+		duplicate.Action = action
+		out, err := repo.ApplyModerationPenalty(ctx, cfg, duplicate)
+		require.NoError(t, err)
+		require.Equal(t, "duplicate", out.Status)
+		other := event(uuid.NewString())
+		other.Action = action
+		_, err = repo.ApplyModerationPenalty(ctx, cfg, other)
+		require.NoError(t, err)
+	}
+	image := event("image-evidence")
+	image.Action = service.ContentModerationActionImageSafety
+	evidence, err := repo.ApplyModerationPenalty(ctx, cfg, image)
+	require.NoError(t, err)
+	require.Equal(t, "not_counted", evidence.Status)
+	count, err = repo.CurrentModerationPenaltyCount(ctx, userID, cfg)
+	require.NoError(t, err)
+	require.Equal(t, 3, count)
+	logOnly := *cfg
+	logOnly.CyberPolicyBanMode = service.CyberPolicyBanLogOnly
+	count, err = repo.CurrentModerationPenaltyCount(ctx, userID, &logOnly)
+	require.NoError(t, err)
+	require.Zero(t, count)
 	// A different qualifying local event contributes to the same threshold.
 	local := event("local-event")
 	local.Action = service.ContentModerationActionBlock
 	_, err = repo.ApplyModerationPenalty(ctx, cfg, local)
 	require.NoError(t, err)
-	for range 17 {
+	for range 15 {
 		out, err := repo.ApplyModerationPenalty(ctx, cfg, event(uuid.NewString()))
 		require.NoError(t, err)
 		require.False(t, out.Transitioned)

@@ -201,10 +201,10 @@ func TestOpenAIHTTPStreamFirstTokenTimeoutTiers(t *testing.T) {
 	high, groupHigh, normal, zero, budget := 120, 144, 70, 0, 180
 	cfg := &config.Config{Gateway: config.GatewayConfig{StreamFirstTokenTimeout: 60, StreamHighEffortFirstTokenTimeout: &high}}
 	for _, mode := range []bool{true, false} {
-		for _, effort := range []string{"", "low", "medium", "high", "xhigh", "max"} {
+		for _, effort := range []string{"", "low", "medium", "high", "xhigh", "max", ReasoningEffortPersistent} {
 			r := p.Resolve(cfg, 9, nil, effort, mode)
 			want := 60 * time.Second
-			if effort == "high" || effort == "xhigh" || effort == "max" {
+			if effort == "high" || effort == "xhigh" || effort == "max" || effort == ReasoningEffortPersistent {
 				want = 120 * time.Second
 			}
 			require.Equal(t, want, r.Timeout)

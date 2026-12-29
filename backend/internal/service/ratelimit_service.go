@@ -382,7 +382,12 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 	// never increment the counter.
 	if statusCode == http.StatusTooManyRequests && account != nil && account.Platform == PlatformOpenAI {
 		markOpenAINearLimit429WithConfig(account, s.cfg)
-		if !s.shouldCooldownOpenAI429(ctx, account, headers, responseBody) {
+		// Explicit exhaustion with no reset is not a transient 429. Apply the
+		// configured fallback immediately without bypassing the account opt-out.
+		disposition, _ := classifyOpenAIOAuth429(headers, responseBody)
+		if disposition == openAIOAuth429UsageLimit && !openAI429CooldownDisabledForAccount(account) {
+			ResetOpenAI429Counter(account.ID)
+		} else if !s.shouldCooldownOpenAI429(ctx, account, headers, responseBody) {
 			return false
 		}
 	}
@@ -1437,7 +1442,12 @@ func (s *RateLimitService) apply429FallbackRateLimit(ctx context.Context, accoun
 	resetAt := time.Now().Add(cooldown)
 	slog.Warn("rate_limit_429_fallback_used", "account_id", account.ID, "platform", account.Platform, "reason", reason, "using_default", cooldown.String())
 	s.notifyAccountSchedulingBlocked(account, resetAt, "429_fallback")
-	if err := s.accountRepo.SetRateLimited(ctx, account.ID, resetAt); err != nil {
+	// 兜底时长只是猜测，不得缩短并发请求已写入的明确重置时间。
+	setRateLimited := s.accountRepo.SetRateLimited
+	if extender, ok := s.accountRepo.(ollamaCloudUsageRateLimitExtender); ok {
+		setRateLimited = extender.SetRateLimitedIfLater
+	}
+	if err := setRateLimited(ctx, account.ID, resetAt); err != nil {
 		slog.Warn("rate_limit_set_failed", "account_id", account.ID, "error", err)
 		return
 	}

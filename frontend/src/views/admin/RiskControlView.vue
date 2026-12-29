@@ -2481,6 +2481,10 @@ function resultLabel(row: ContentModerationLog): string {
 }
 
 function resultClass(row: ContentModerationLog): string {
+  if (row.action === 'cyber_policy' || row.action === 'claude_safeguard' || row.action === 'openai_safety') {
+    if (row.mode !== 'risk_control_log_only' && row.mode !== 'cyber_log_only') return statusClasses.danger
+    return 'bg-pink-100 text-pink-700 dark:bg-pink-900/30 dark:text-pink-300'
+  }
   if (row.action === 'image_safety') return 'bg-pink-100 text-pink-700 dark:bg-pink-900/30 dark:text-pink-300'
   if (auditDecisionState(row) !== 'default') return statusClasses.warning
   if (row.action === 'degraded_allow') return statusClasses.warning
@@ -2505,6 +2509,8 @@ function decisionMeta(row: ContentModerationLog): string {
       default: return t('admin.riskControl.usagePolicy.unknown')
     }
   }
+  // These rows store the upstream refusal in error, not a reviewer outage.
+  if (['cyber_policy', 'claude_safeguard', 'openai_safety', 'image_safety'].includes(row.action ?? '')) return ''
   const state = auditDecisionState(row)
   if (state === 'restricted_confirmed') {
     const votes = restrictedVoteStats(row)

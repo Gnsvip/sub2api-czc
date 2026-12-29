@@ -98,10 +98,17 @@ func (r *contentModerationTestRepo) CountFlaggedByUserSince(ctx context.Context,
 	count := 0
 	for _, log := range r.logs {
 		if log.UserID == nil || *log.UserID != userID || !log.Flagged ||
-			log.Action == ContentModerationActionHashBlock || log.Action == ContentModerationActionCacheBlock {
+			log.Action == ContentModerationActionHashBlock || log.Action == ContentModerationActionCacheBlock ||
+			log.Action == ContentModerationActionImageSafety || log.DispositionStatus == "not_counted" {
 			continue
 		}
-		if excludeCyberPolicy && log.Action == ContentModerationActionCyberPolicy {
+		if log.Mode == ContentModerationModeCyberLogOnly || log.Mode == ContentModerationModeRiskControlLogOnly {
+			continue
+		}
+		if excludeCyberPolicy &&
+			(log.Action == ContentModerationActionCyberPolicy ||
+				log.Action == ContentModerationActionClaudeSafeguard ||
+				log.Action == ContentModerationActionOpenAISafety) {
 			continue
 		}
 		if log.CreatedAt.IsZero() || log.CreatedAt.Before(since) {

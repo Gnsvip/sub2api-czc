@@ -786,8 +786,8 @@ type ContentModerationClearHashesResult struct {
 type ContentModerationRepository interface {
 	CreateLog(ctx context.Context, log *ContentModerationLog) error
 	ListLogs(ctx context.Context, filter ContentModerationLogFilter) ([]ContentModerationLog, *pagination.PaginationResult, error)
-	// CountFlaggedByUserSince 统计窗口内计入封号的违规次数（排除 hash_block/cache_block；
-	// excludeCyberPolicy 为 true 时额外排除 cyber_policy 行）。
+	// CountFlaggedByUserSince 统计窗口内计入封号的违规次数（排除 hash_block、cache_block 与生图 image_safety；
+	// excludeCyberPolicy 为 true 时额外排除上游拒绝行：cyber_policy / claude_safeguard / openai_safety）。
 	CountFlaggedByUserSince(ctx context.Context, userID int64, since time.Time, excludeCyberPolicy bool) (int, error)
 	CleanupExpiredLogs(ctx context.Context, hitBefore time.Time, nonHitBefore time.Time) (*ContentModerationCleanupResult, error)
 }
@@ -2147,6 +2147,7 @@ func (s *ContentModerationService) refreshRuntimeSnapshot(ctx context.Context) (
 		slog.Error("content_moderation.candidate_system_unavailable_at_startup", "error", err)
 		keywordMatcher, unconditionalKeywordMatcher, contextualKeywordMatcher := newContentModerationRuntimeKeywordMatchers(effectiveKeywords)
 		snapshot := &contentModerationRuntimeSnapshot{
+			allowlistedUsers:            allowlistedUsers,
 			riskControlEnabled:          values[SettingKeyRiskControlEnabled] == "true",
 			config:                      cfg,
 			keywordMatcher:              keywordMatcher,
@@ -3290,10 +3291,9 @@ type CyberPolicyRecordInput struct {
 	UserRole         string                          `json:"user_role"`
 }
 
-// RecordCyberPolicyEvent 对一次 cyber_policy 硬阻断立即执行账户处置，随后写入风控归档
-// 并按配置发送通知。账户处置不受本地累计违规阈值约束。
-// 使用请求快照中的审计元数据；不受 risk_control_enabled 总开关和内容审核
-// Enabled/Mode/group/model/sample 约束，确保严重违规始终留痕并处置。
+// RecordCyberPolicyEvent records upstream safety events under the explicit
+// log-only, cumulative or immediate policy. The repository rechecks the
+// current policy and allowlist before applying any penalty.
 func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, in CyberPolicyRecordInput) {
 	if s == nil || s.repo == nil {
 		return
@@ -3304,8 +3304,11 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 	cfg := &ContentModerationConfig{}
 	if runtimeSnapshot, err := s.loadRuntimeSnapshot(ctx); err != nil {
 		slog.Warn("content_moderation.cyber_runtime_snapshot_load_failed", "error", err)
+		in.LogOnly = true
 	} else if runtimeSnapshot.config != nil {
 		cfg = runtimeSnapshot.config
+		_, allowlisted := runtimeSnapshot.allowlistedUsers[in.UserID]
+		in.LogOnly = in.LogOnly || allowlisted
 	}
 	var userID *int64
 	if in.UserID > 0 {
@@ -3364,8 +3367,8 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 		transitioned   bool
 		dispositionErr error
 	)
-	if in.LogOnly {
-		// Trusted platform user: keep evidence, skip session/key/user penalties and notifications.
+	if in.LogOnly || in.UserID <= 0 {
+		// Keep evidence without session, key, user or notification side effects.
 		log.Mode = ContentModerationModeCyberLogOnly
 		log.DispositionStatus = "not_counted"
 	} else {
@@ -3378,7 +3381,8 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 	}
 	log.EmailSent = false
 	var archiveErr error
-	if s.archiveRuntime != nil {
+	// OpenAI refusal events carry a redacted excerpt only, never a raw archive.
+	if s.archiveRuntime != nil && action != ContentModerationActionOpenAISafety {
 		checkInput := ContentModerationCheckInput{RawRequest: in.RawRequest}
 		archiveErr = s.persistContentModerationArchive(ctx, log, checkInput)
 		if archiveErr != nil {

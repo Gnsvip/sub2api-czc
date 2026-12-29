@@ -26,7 +26,7 @@ func validDisconnectPolicy(policy string) bool {
 func (p *FirstTokenSettings) Resolve(cfg *config.Config, groupID int64, account *Account, effort string, passthrough bool) FirstTokenResolution {
 	r := FirstTokenResolution{Timeout: streamFirstTokenTimeout(cfg), DisconnectPolicy: "legacy"}
 	switch strings.ToLower(strings.TrimSpace(effort)) {
-	case "high", "xhigh", "max":
+	case "high", "xhigh", "max", ReasoningEffortPersistent:
 		r.HighEffort = true
 		if cfg == nil {
 			r.Timeout = 120 * time.Second

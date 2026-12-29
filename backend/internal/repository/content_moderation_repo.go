@@ -496,13 +496,14 @@ SELECT COUNT(*)
 FROM content_moderation_logs
 WHERE user_id = $1
   AND flagged = TRUE
-  AND action NOT IN ('hash_block', 'cache_block')
+  AND action NOT IN ('hash_block', 'cache_block', 'image_safety')
   AND action NOT LIKE 'security_policy_%'
   AND mode <> 'cyber_log_only'
   AND mode <> 'risk_control_log_only'
   AND cache_hit = FALSE
   AND decision_source <> 'cache_replay'
-  AND ($3::bool IS FALSE OR action NOT IN ('cyber_policy', 'claude_safeguard'))
+  AND disposition_status <> 'not_counted'
+  AND ($3::bool IS FALSE OR action NOT IN ('cyber_policy', 'claude_safeguard', 'openai_safety'))
   AND ($4::text = '' OR archive_id IS NULL OR archive_id <> NULLIF($4::text, '')::uuid)
   AND created_at >= $2
   AND created_at > COALESCE((SELECT at FROM last_auto_ban), '-infinity'::timestamptz)

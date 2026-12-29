@@ -131,20 +131,33 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 	r := c.Request
 	smart := p.Mode == "smart"
 	maxBytes := int64(0)
+	// Custom thresholds below the prior route limits only apply after
+	// the model and operation have been classified. Keep other models' budgets.
+	decodedMax := int64(0)
 	threshold := p.HardMiB << 20
 	if smart {
-		maxBytes = p.RecoveryMiB << 20
+		decodedMax = max(p.RecoveryMiB<<20, int64(64<<20))
+		if guarded {
+			maxBytes = max(p.RecoveryMiB<<20, int64(50<<20))
+			decodedMax = maxBytes
+		}
 	}
 	if guarded {
 		if !smart {
 			maxBytes = 50 << 20
+			decodedMax = maxBytes
 		}
 		threshold = min(threshold, int64(50<<20))
 	}
-	if maxBytes > 0 && gatewayMax > 0 {
-		maxBytes = min(maxBytes, gatewayMax)
+	if gatewayMax > 0 {
+		if maxBytes > 0 {
+			maxBytes = min(maxBytes, gatewayMax)
+		}
+		if decodedMax > 0 {
+			decodedMax = min(decodedMax, gatewayMax)
+		}
 	}
-	limits := httputil.BodyReadLimits{MaxDecoded: maxBytes}
+	limits := httputil.BodyReadLimits{MaxDecoded: decodedMax}
 	sample := service.CodexIngressSample{Compact: explicit}
 	observed := p.Mode == "smart" || p.Mode == "observe"
 	reserved := false
@@ -173,12 +186,13 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 		}
 		r.Body = http.MaxBytesReader(c.Writer, r.Body, maxBytes)
 	}
+	preflight := max(threshold, int64(50<<20))
 	if smart {
 		limits.Admit = func(n int64) error {
-			if reserved || n <= threshold {
+			if reserved || n <= preflight {
 				return nil
 			}
-			if n > maxBytes {
+			if maxBytes > 0 && n > maxBytes {
 				return &http.MaxBytesError{Limit: maxBytes}
 			}
 			select {
@@ -193,7 +207,7 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 	// Known-length recovery uploads compete for a slot before allocating memory.
 	var body []byte
 	var err error
-	if smart && r.ContentLength > threshold {
+	if smart && r.ContentLength > preflight {
 		err = limits.Admit(r.ContentLength)
 	}
 	if err == nil {
@@ -253,10 +267,21 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 	if len(session) > 256 {
 		session = ""
 	}
-	if extended && (!sample.Compact || !service.IsCodexRecoveryEnvelope(doc, explicit)) {
+	if extended && (n > p.RecoveryMiB<<20 || limits.RawBytes > p.RecoveryMiB<<20 || !sample.Compact || !service.IsCodexRecoveryEnvelope(doc, explicit)) {
 		sample.Rejected = true
 		rejectCodexSize(c)
 		return
+	}
+	if extended && !reserved {
+		select {
+		case a.recovery <- struct{}{}:
+			reserved = true
+		default:
+			sample.Busy = true
+			c.Header("Retry-After", "10")
+			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": gin.H{"type": "rate_limit_error", "code": "recovery_busy", "message": "Another large recovery is running. Retry later."}})
+			return
+		}
 	}
 	if !sample.Compact && session != "" {
 		sample.Previous, _ = a.remember(codexDigest(key, "compact-pair", session, ""), 0, true)

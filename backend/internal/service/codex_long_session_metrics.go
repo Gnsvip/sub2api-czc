@@ -249,12 +249,12 @@ func CodexHTTPSubmitted(ctx context.Context) bool {
 	return st != nil && (st.submitted.Load() || st.success.Load())
 }
 
-func markCodexHTTPAttempt(ctx context.Context, resp *http.Response, err error) {
+func markCodexHTTPAttempt(ctx context.Context, resp *http.Response, err error, handed bool) {
 	st := codexHTTP(ctx)
 	if st == nil {
 		return
 	}
-	if resp == nil && err != nil && openAIImagesPreSendFailure(err) != "" {
+	if !handed && resp == nil && err != nil && openAIImagesPreSendFailure(err) != "" {
 		return
 	}
 	st.submitted.Store(true)

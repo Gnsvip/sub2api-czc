@@ -6,8 +6,11 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -232,4 +235,145 @@ func TestOpenAI429RouteFallbackAfterPoolExhaustion(t *testing.T) {
 	}
 	require.NoError(t, ctx.Err())
 	require.Equal(t, []int64{1, 2, 1, 2}, upstream.calls, "each request tries both accounts in priority order, once each")
+}
+
+func newCodexLongSessionResponsesContext(t *testing.T, body string, compact bool) (*gin.Context, *httptest.ResponseRecorder) {
+	t.Helper()
+	c, rec := newAstraProFailoverContext(t, body)
+	ctx := service.WithCodexLongSession(c.Request.Context(), service.CodexLongSessionPolicy{Mode: "smart"})
+	c.Request = c.Request.WithContext(service.WithCodexHTTPState(ctx, compact, true))
+	return c, rec
+}
+
+func TestCodexLongSessionResponsesUploadRejection(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name          string
+		status        int
+		code          string
+		rule, started bool
+	}{
+		{"size", 413, "request_too_large", false, false},
+		{"encoding", 415, "unsupported_media_type", false, false},
+		{"size_with_rule", 413, "", true, false},
+		{"encoding_with_rule", 415, "", true, false},
+		{"size_after_heartbeat", 413, "request_too_large", false, true},
+		{"encoding_after_heartbeat", 415, "unsupported_media_type", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := newAstraProCapturedUpstream(&http.Response{
+				StatusCode: tc.status, Header: http.Header{"Content-Type": {"application/json"}},
+				Body: io.NopCloser(strings.NewReader(`{"error":{"message":"proxy rejection must-not-leak"}}`)),
+			}, astra200())
+			h := newOpenAIResponsesFailoverTestHandler(t, upstream)
+			if tc.rule {
+				rule := newBodyLimitPassthroughRule(http.StatusUnprocessableEntity, "custom upload rejection")
+				rule.ErrorCodes = []int{tc.status}
+				rule.SkipMonitoring = true
+				h.errorPassthroughService = newBodyLimitPassthroughHandler(t, rule).errorPassthroughService
+			}
+			body := astraProRequestBody
+			if tc.started {
+				body = strings.Replace(body, `"stream":false`, `"stream":true`, 1)
+			}
+			c, rec := newCodexLongSessionResponsesContext(t, body, false)
+			if tc.started {
+				_, err := c.Writer.WriteString(": keepalive\n\n")
+				require.NoError(t, err)
+				c.Writer.Flush()
+			}
+			h.Responses(c)
+
+			_, accounts, _ := upstream.snapshot()
+			require.Equal(t, []int64{1}, accounts, rec.Body.String())
+			require.False(t, service.CodexHTTPCompleted(c.Request.Context()))
+			require.NotContains(t, rec.Body.String(), "must-not-leak")
+			require.NotContains(t, rec.Body.String(), service.OpenAIContextLengthExceededCode)
+			switch {
+			case tc.rule:
+				require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+				require.Equal(t, "custom upload rejection", gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
+				require.True(t, c.GetBool(service.OpsSkipPassthroughKey))
+			case tc.started:
+				require.Equal(t, http.StatusOK, rec.Code)
+				require.Equal(t, 1, strings.Count(rec.Body.String(), "event: response.failed\n"), rec.Body.String())
+				require.Contains(t, rec.Body.String(), `"code":"`+tc.code+`"`)
+			default:
+				require.Equal(t, tc.status, rec.Code, rec.Body.String())
+				require.Equal(t, tc.code, gjson.GetBytes(rec.Body.Bytes(), "error.code").String())
+			}
+		})
+	}
+}
+
+func TestCodexLongSessionResponsesNativeV2EmptyCompletionDoesNotReplay(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const body = `{"model":"gpt-6-astra","instructions":"compact-test","stream":true,"input":[{"role":"user","content":"hello"},{"type":"compaction_trigger"}]}`
+	const sse = "event: response.created\n" +
+		`data: {"type":"response.created","response":{"id":"resp_cmp","status":"in_progress","output":[]}}` + "\n\n" +
+		"event: response.completed\n" +
+		`data: {"type":"response.completed","response":{"id":"resp_cmp","status":"completed","output":[],"usage":{"input_tokens":120,"output_tokens":30,"total_tokens":150}}}` + "\n\n"
+	upstream := newAstraProCapturedUpstream(&http.Response{
+		StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}},
+		Body: io.NopCloser(strings.NewReader(sse)),
+	}, astra200())
+	h := newOpenAIResponsesFailoverTestHandler(t, upstream)
+	c, rec := newCodexLongSessionResponsesContext(t, body, true)
+	h.Responses(c)
+
+	urls, accounts, bodies := upstream.snapshot()
+	require.Equal(t, []int64{1}, accounts, rec.Body.String())
+	require.Equal(t, []string{astraProCodexURL}, urls)
+	require.True(t, service.HasCompactionTriggerInInput(bodies[0]))
+	require.True(t, service.IsOpenAINativeCompactionV2(c))
+	require.True(t, service.CodexUnsafeReplay(c.Request.Context()))
+	require.False(t, service.CodexHTTPCompleted(c.Request.Context()))
+	require.NotContains(t, rec.Body.String(), "response.completed")
+	require.Contains(t, rec.Body.String(), "delivery_unknown")
+}
+
+func TestCodexLongSessionResponsesPreSendDNSStillSwitches(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstream := &imageDialUpstream{attempt: func(req *http.Request, id int64) (*http.Response, error) {
+		if id == 1 {
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Name: "test.invalid", Err: "no such host", IsNotFound: true}}
+		}
+		return astra200(), nil
+	}}
+	h := newOpenAIResponsesFailoverTestHandler(t, upstream)
+	h.cfg.Gateway.DisableOpenAITransportErrorCooldown = true // No account persistence in this fixture.
+	c, rec := newCodexLongSessionResponsesContext(t, astraProRequestBody, false)
+	h.Responses(c)
+
+	require.Equal(t, []int64{1, 2}, upstream.calls, rec.Body.String())
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "completed", gjson.GetBytes(rec.Body.Bytes(), "status").String())
+	require.True(t, service.CodexHTTPCompleted(c.Request.Context()))
+}
+
+func TestCodexLongSessionResponsesDNSAfterWriteDoesNotReplay(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstream := &imageDialUpstream{attempt: func(req *http.Request, id int64) (*http.Response, error) {
+		if id != 1 {
+			return astra200(), nil
+		}
+		// A redirect or a retry internal to the HTTP client can fail DNS after
+		// an earlier POST was sent. The final dial error alone is insufficient.
+		trace := httptrace.ContextClientTrace(req.Context())
+		require.NotNil(t, trace)
+		require.NotNil(t, trace.WroteRequest)
+		trace.WroteRequest(httptrace.WroteRequestInfo{})
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Name: "redirect.invalid", Err: "no such host", IsNotFound: true}}
+	}}
+	h := newOpenAIResponsesFailoverTestHandler(t, upstream)
+	h.cfg.Gateway.DisableOpenAITransportErrorCooldown = true
+	c, rec := newCodexLongSessionResponsesContext(t, astraProRequestBody, false)
+	h.Responses(c)
+
+	require.Equal(t, []int64{1}, upstream.calls, rec.Body.String())
+	require.True(t, service.CodexUnsafeReplay(c.Request.Context()))
+	require.True(t, service.CodexHTTPSubmitted(c.Request.Context()))
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	require.Equal(t, "delivery_unknown", gjson.GetBytes(rec.Body.Bytes(), "error.code").String())
+	require.NotContains(t, rec.Body.String(), "redirect.invalid")
 }

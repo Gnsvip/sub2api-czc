@@ -347,7 +347,7 @@ type openAIWSConn struct {
 	prewarmed     atomic.Bool
 	// The leased socket is authoritative; a session map is only an affinity hint.
 	deltaCheckpoint atomic.Pointer[openAIWSDeltaChainState]
-	nativeAnchor atomic.Pointer[[sha256.Size]byte]
+	nativeAnchor    atomic.Pointer[[sha256.Size]byte]
 }
 
 func newOpenAIWSConn(id string, _ int64, ws openAIWSClientConn, handshakeHeaders http.Header) *openAIWSConn {

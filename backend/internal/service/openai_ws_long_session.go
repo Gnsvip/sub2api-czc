@@ -17,7 +17,7 @@ type codexWSDeltaScopeKey struct{}
 // Compute this before provider-specific rewriting can replace a client identity.
 // Neither a cache key nor a derived anonymous session can establish ownership.
 // The digest is process-local checkpoint metadata, never sent or logged.
-func codexWSDeltaScope(c *gin.Context, body []byte, executionScope string, native bool) string {
+func codexWSDeltaScope(c *gin.Context, body []byte, executionScope, nativeModel string) string {
 	if c == nil || c.Request == nil || executionScope == "" || isExplicitOpenAICompactContext(c) {
 		return ""
 	}
@@ -29,7 +29,14 @@ func codexWSDeltaScope(c *gin.Context, body []byte, executionScope string, nativ
 	if !root.IsObject() || hasDuplicateJSONObjectKeys(root) {
 		return ""
 	}
+	// Native clients can omit the model after the first frame. Validate and
+	// use the model inherited by the ingress parser, not an empty raw value.
+	native := nativeModel != ""
 	fields := root.Map()
+	model := fields["model"].String()
+	if native {
+		model = nativeModel
+	}
 	if fields["conversation"].Exists() || fields["conversation_id"].Exists() || fields["background"].Bool() ||
 		(!native && (!fields["input"].IsArray() || fields["previous_response_id"].String() != "" || fields["generate"].Type == gjson.False)) {
 		return ""
@@ -57,7 +64,7 @@ func codexWSDeltaScope(c *gin.Context, body []byte, executionScope string, nativ
 		gjson.Get(c.GetHeader(openAIWSTurnMetadataHeader), "window_id").String(),
 		meta.Get("window_id").String(), meta.Get(openAIWSWindowIDHeader).String(),
 		gjson.Get(meta.Get(openAIWSTurnMetadataHeader).String(), "window_id").String(),
-		fields["stream_id"].String(), fields["model"].String(), fields["user"].String(), fields["safety_identifier"].String(),
+		fields["stream_id"].String(), model, fields["user"].String(), fields["safety_identifier"].String(),
 	})
 	if err != nil {
 		return ""
@@ -70,7 +77,7 @@ func codexWSDeltaScope(c *gin.Context, body []byte, executionScope string, nativ
 // Neither sticky account selection nor a response ID alone proves ownership.
 func (conn *openAIWSConn) ownsCodexWSAnchor(scope, responseID string) bool {
 	owner := conn.nativeAnchor.Load()
-	return owner != nil && scope != "" && responseID != "" && *owner == sha256.Sum256([]byte(scope + ":" + responseID))
+	return owner != nil && scope != "" && responseID != "" && *owner == sha256.Sum256([]byte(scope+":"+responseID))
 }
 
 func (conn *openAIWSConn) bindCodexWSAnchor(scope, responseID string) {
@@ -121,4 +128,16 @@ func codexWSDeltaRejected(message []byte, rejection gjson.Result) bool {
 		}
 	}
 	return true
+}
+
+// Never replay a paid turn based solely on a message substring. The provider
+// must report an explicit protocol rejection, with no output or usage.
+func codexWSProtocolRejected(message []byte) bool {
+	rejection := parseRawJSONView(message).Get("error")
+	switch rejection.Get("code").String() {
+	case "upgrade_required", "websocket_not_supported", "websocket_unsupported", "websocket_connection_limit_reached":
+		return codexWSDeltaRejected(message, rejection)
+	default:
+		return false
+	}
 }

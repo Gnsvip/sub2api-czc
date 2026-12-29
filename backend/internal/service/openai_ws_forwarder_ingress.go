@@ -1071,9 +1071,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		setOpenAICookieWSExecutionScope(wsHeaders, c, sessionHash)
 	}
 	baseAcquireReq := openAIWSAcquireRequest{
-		Account: account,
-		WSURL:   wsURL,
-		Headers: wsHeaders,
+		Account:       account,
+		WSURL:         wsURL,
+		Headers:       wsHeaders,
 		pinCredential: CodexLongSessionActive(ctx) && account.UsesOpenAICodexProtocol() && !cookieWS && !account.IsOpenAIAgentIdentity(),
 		HeadersFactory: func(factoryCtx context.Context, headers http.Header) (http.Header, error) {
 			return s.refreshOpenAIWSAuthHeaders(factoryCtx, account, headers)
@@ -2013,6 +2013,18 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 		}
 		skipBeforeTurn = false
+		protectNative := CodexLongSessionActive(ctx) && account.IsOpenAI() && IsCodexTextBody(currentOriginalModel, currentClientPayload)
+		nativeScope := ""
+		if protectNative && storeDisabled {
+			nativeScope = codexWSDeltaScope(c, currentIdentitySourceRaw, sessionHash, currentOriginalModel)
+		}
+		rejectUnowned := func() error {
+			// Never send an unowned tail to the upstream, or join it to this
+			// socket's retained history while trying to recover the chain.
+			const reason = "Previous response unavailable. Reconnect with complete input and no previous_response_id."
+			_ = writeClientMessage([]byte(`{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"previous_response_not_found","message":"` + reason + `"}}`))
+			return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, reason, nil)
+		}
 		boundaryPayload, contextWindowBoundary, boundaryErr := normalizeOpenAIWSContextWindowBoundary(
 			currentPayload,
 			lastTurnWindowID,
@@ -2021,6 +2033,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			return fmt.Errorf("normalize Codex websocket context-window boundary: %w", boundaryErr)
 		}
 		if contextWindowBoundary.Changed {
+			if protectNative && storeDisabled && contextWindowBoundary.PreviousResponseIDRemoved {
+				return rejectUnowned()
+			}
 			if contextWindowBoundary.PreviousResponseIDRemoved {
 				responsesLite := isOpenAIResponsesLiteWebSocketPayload(boundaryPayload)
 				if compatBody, compatChanged, compatErr := normalizeOpenAIResponsesWebSocketCompatibilityBodyWithConfig(s.cfg, boundaryPayload, account, responsesLite); compatErr != nil {
@@ -2105,6 +2120,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				)
 			}
 		}
+		if protectNative && storeDisabled && currentPreviousResponseID != "" && sessionLease != nil &&
+			!sessionLease.conn.ownsCodexWSAnchor(nativeScope, currentPreviousResponseID) {
+			return rejectUnowned()
+		}
 		nextReplayInput, nextReplayInputExists, replayInputErr := buildOpenAIWSReplayInputSequence(
 			lastTurnReplayInput,
 			lastTurnReplayInputExists,
@@ -2161,7 +2180,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					truncateOpenAIWSLogValue(expectedPrev, openAIWSIDValueMaxLen),
 					hasFunctionCallOutput,
 				)
-			} else if !shouldKeepPreviousResponseID && (!lastTurnReplayInputComplete || (CodexLongSessionActive(ctx) && !currentTurnReplayInputComplete)) {
+			} else if !shouldKeepPreviousResponseID && (!lastTurnReplayInputComplete || (protectNative && !currentTurnReplayInputComplete)) {
 				logOpenAIWSModeInfo(
 					"ingress_ws_prev_response_strict_eval account_id=%d turn=%d conn_id=%s action=keep_previous_response_id reason=%s drop_reason=incomplete_replay_history previous_response_id=%s expected_previous_response_id=%s has_function_call_output=%v",
 					account.ID,
@@ -2231,7 +2250,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			// Rebuild from the replay history at a turn boundary. Tool output
 			// without its original call cannot be moved safely to a new socket.
 			if currentPreviousResponseID != "" {
-				if !currentTurnReplayInputExists || (hasFunctionCallOutput && !openAIWSRawItemsHaveToolCallContextForOutputs(currentTurnReplayInput)) {
+				if !currentTurnReplayInputExists || (protectNative && !currentTurnReplayInputComplete) || (hasFunctionCallOutput && !openAIWSRawItemsHaveToolCallContextForOutputs(currentTurnReplayInput)) {
 					return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "upstream Cookie expired; continuation requires complete conversation history", nil)
 				}
 				migrated, _, dropErr := dropPreviousResponseIDFromRawPayload(currentPayload)
@@ -2420,16 +2439,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			)
 		}
 
-		nativeScope := ""
-		if storeDisabled && CodexLongSessionActive(ctx) && account.IsOpenAI() && IsCodexTextBody(currentOriginalModel, currentClientPayload) {
-			nativeScope = codexWSDeltaScope(c, currentIdentitySourceRaw, sessionHash, true)
-			if currentPreviousResponseID != "" && !sessionLease.conn.ownsCodexWSAnchor(nativeScope, currentPreviousResponseID) {
-				// Never send an unowned tail to the upstream. The client retains
-				// the full input and can restart the chain without the stale ID.
-				const reason = "Previous response unavailable. Reconnect with complete input and no previous_response_id."
-				_ = writeClientMessage([]byte(`{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"previous_response_not_found","message":"`+reason+`"}}`))
-				return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, reason, nil)
-			}
+		if protectNative && storeDisabled && currentPreviousResponseID != "" &&
+			!sessionLease.conn.ownsCodexWSAnchor(nativeScope, currentPreviousResponseID) {
+			return rejectUnowned()
 		}
 		allowPrevResponseRecovery := !turnPrevRecoveryTried &&
 			s.openAIWSIngressPreviousResponseRecoveryEnabled() &&
@@ -2455,7 +2467,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			// Neither a write failure nor EOF proves the upstream discarded the
 			// turn. Do not retry it on a fresh socket or through HTTP failover.
-			if CodexLongSessionActive(ctx) && account.IsOpenAI() && isOpenAIWSIngressTurnRetryable(relayErr) && IsCodexTextBody(currentOriginalModel, currentClientPayload) {
+			if protectNative && isOpenAIWSIngressTurnRetryable(relayErr) {
 				sessionLease.MarkBroken()
 				failure := NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "Upstream delivery uncertain. Check the previous turn before resubmitting.", nil)
 				if hooks != nil && hooks.AfterTurn != nil {

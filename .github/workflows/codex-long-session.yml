@@ -46,7 +46,7 @@ jobs:
           cache-dependency-path: backend/go.sum
       - name: Ingress, transfer, recovery and WebSocket tests
         run: |
-          go test -tags=unit ./internal/pkg/httputil ./internal/service ./internal/handler ./internal/handler/admin ./internal/repository ./internal/server/middleware ./internal/server/routes -run 'Test(CodexLongSession|OpenAIWS.*(Delta|Checkpoint|Incremental)|OpenAI.*(Compaction|Compact|ContextLength|RequestBody|ResetRetry|FirstOutput)|HTTPUpstream.*(Compression|Gzip)|RequestBody|ReadRequestBody|GroupModelAllowlist|ConflictingRequest|GatewayRoutes|NormalizeLenient)' -count=1 -v > "$RUNNER_TEMP/long-session.log" || { grep -C 8 -E 'FAIL|panic:|Error Trace:' "$RUNNER_TEMP/long-session.log" | tail -200; exit 1; }
+          go test -tags=unit ./internal/pkg/httputil ./internal/service ./internal/handler ./internal/handler/admin ./internal/repository ./internal/server/middleware ./internal/server/routes -run 'Test(CodexLongSession|HTTPToWSAutoContinuation|OpenAIWS.*(Delta|Checkpoint|Incremental)|OpenAI.*(Compaction|Compact|ContextLength|RequestBody|ResetRetry|FirstOutput)|HTTPUpstream.*(Compression|Gzip)|RequestBody|ReadRequestBody|GroupModelAllowlist|ConflictingRequest|GatewayRoutes|NormalizeLenient)' -count=1 -v > "$RUNNER_TEMP/long-session.log" || { grep -C 8 -E 'FAIL|panic:|Error Trace:' "$RUNNER_TEMP/long-session.log" | tail -200; exit 1; }
           grep -E 'synthetic repetitive|MiB matrix|^ok' "$RUNNER_TEMP/long-session.log"
       - uses: actions/upload-artifact@v7
         if: always()

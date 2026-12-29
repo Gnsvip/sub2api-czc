@@ -1215,7 +1215,7 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 		_, hasPreviousResponseID := wsReqBody["previous_response_id"]
 		protectContinuation := CodexLongSessionActive(ctx) && account.UsesOpenAICodexProtocol()
 		if protectContinuation && s.isOpenAIWSDeltaContextEnabled() {
-			scope := codexWSDeltaScope(c, canonicalImageIntentBody, wsExecutionScope, false)
+			scope := codexWSDeltaScope(c, canonicalImageIntentBody, wsExecutionScope, "")
 			ctx = context.WithValue(ctx, codexWSDeltaScopeKey{}, scope)
 		}
 		logOpenAIWSModeDebug(
@@ -1698,6 +1698,9 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 			respBody := s.readUpstreamErrorBody(resp)
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
+			if resp.StatusCode == http.StatusUnsupportedMediaType && CodexLongSessionActive(ctx) {
+				return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseHeaders: resp.Header.Clone(), ResponseBody: respBody, NextAccountAction: NextAccountStop}
+			}
 
 			upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 			upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)

@@ -378,9 +378,9 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	defer acquireCancel()
 
 	acquireRequest := openAIWSAcquireRequest{
-		Account: account,
-		WSURL:   wsURL,
-		Headers: wsHeaders,
+		Account:       account,
+		WSURL:         wsURL,
+		Headers:       wsHeaders,
 		pinCredential: protectContinuation && !cookieWS && !account.IsOpenAIAgentIdentity(),
 		HeadersFactory: func(factoryCtx context.Context, headers http.Header) (http.Header, error) {
 			return s.refreshOpenAIWSAuthHeaders(factoryCtx, account, headers)
@@ -683,12 +683,8 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		// Count the application WS message, excluding WS framing and TLS.
 		// A prewarm already carried the full history, so it saves no history
 		// traffic for this turn. Never credit savings for rejected attempts.
-		after := int64(len(frameBytes))
+		before, after := int64(len(bodyRaw)), int64(len(frameBytes))
 		defer func() {
-			before := after
-			if deltaOutcome == "hit" {
-				before = int64(len(bodyRaw))
-			}
 			RecordCodexDelta(ctx, deltaOutcome, before, after)
 		}()
 	}
@@ -1260,7 +1256,7 @@ readLoop:
 				return nil, failoverErr
 			}
 			if !replayUnsafe() && canFallback {
-				if protectContinuation && (fallbackReason == "upstream_error_event" || fallbackReason == "event_error" || fallbackReason == "error_event") {
+				if protectContinuation && !codexWSProtocolRejected(message) && fallbackReason != "previous_response_not_found" && fallbackReason != "invalid_encrypted_content" {
 					return nil, codexWSDeliveryUnknown(c)
 				}
 				return nil, wrapOpenAIWSFallback(fallbackReason, errors.New(errMsg))

@@ -178,7 +178,7 @@ func TestHTTPToWSAutoContinuationToolAndText(t *testing.T) {
 }
 
 func TestHTTPToWSAutoContinuationRecoveryKeepsFullTools(t *testing.T) {
-	for _, mode := range []string{"anchor_miss", "failed_anchor_miss", "http_fallback", "read_retry", "missing_tool", "failed_missing_tool", "smart_anchor_miss", "smart_disconnect", "smart_ambiguous"} {
+	for _, mode := range []string{"anchor_miss", "failed_anchor_miss", "http_fallback", "read_retry", "missing_tool", "failed_missing_tool", "smart_anchor_miss", "smart_hit", "smart_disconnect", "smart_ambiguous", "smart_message_only"} {
 		t.Run(mode, func(t *testing.T) {
 			requests := make(chan []byte, 8)
 			var calls atomic.Int32
@@ -195,12 +195,16 @@ func TestHTTPToWSAutoContinuationRecoveryKeepsFullTools(t *testing.T) {
 					}
 					requests <- raw
 					n := calls.Add(1)
-					if n == 2 {
+					if n == 2 && mode != "smart_hit" {
 						if mode == "read_retry" || mode == "smart_disconnect" {
 							return
 						}
 						if mode == "smart_ambiguous" {
 							_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","error":{"code":"server_error","message":"unknown execution status"}}`))
+							return
+						}
+						if mode == "smart_message_only" {
+							_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","error":{"code":"server_error","message":"websocket unsupported"}}`))
 							return
 						}
 						if mode == "missing_tool" || mode == "failed_missing_tool" {
@@ -248,8 +252,22 @@ func TestHTTPToWSAutoContinuationRecoveryKeepsFullTools(t *testing.T) {
 			_, err := s.Forward(ctx, first, a, autoContinuationBody(true))
 			require.NoError(t, err)
 			<-requests
+			before := CodexLongSessionMetrics()
 			_, err = s.Forward(ctx, second, a, autoContinuationBody(true, autoContinuationCall, autoContinuationTool))
-			if mode == "smart_disconnect" || mode == "smart_ambiguous" {
+			if mode == "smart_hit" {
+				require.NoError(t, err)
+				require.True(t, second.GetBool("openai_ws_auto_incremental_succeeded"))
+				require.Equal(t, int32(2), calls.Load())
+				require.Zero(t, httpUpstream.callCount)
+				delta := <-requests
+				require.Equal(t, "resp_1", gjson.GetBytes(delta, "previous_response_id").String())
+				require.Len(t, gjson.GetBytes(delta, "input").Array(), 1)
+				after := CodexLongSessionMetrics()
+				require.Equal(t, before["delta_hit"].(int64)+1, after["delta_hit"])
+				require.GreaterOrEqual(t, after["forwarded_bytes"].(int64)-before["forwarded_bytes"].(int64), int64(len(delta)-1))
+				return
+			}
+			if mode == "smart_disconnect" || mode == "smart_ambiguous" || mode == "smart_message_only" {
 				require.Error(t, err)
 				require.Equal(t, http.StatusConflict, rec.Code)
 				require.Equal(t, "upstream_delivery_unknown", gjson.Get(rec.Body.String(), "error.code").String())

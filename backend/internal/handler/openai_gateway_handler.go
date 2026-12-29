@@ -4439,6 +4439,13 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		return
 	}
 	applyRateLimitRetryAfter(c, failoverErr, h.cfg)
+	if failoverErr.StatusCode == http.StatusUnsupportedMediaType && c.Request != nil && service.CodexLongSessionActive(c.Request.Context()) {
+		if h.applyOpenAIFailoverPassthroughRule(c, failoverErr.StatusCode, failoverErr.ResponseBody, streamStarted) {
+			return
+		}
+		h.handleStreamingAwareErrorWithCode(c, http.StatusUnsupportedMediaType, "invalid_request_error", "unsupported_media_type", "Upstream rejected the request encoding. Check the upstream compression setting.", streamStarted, false)
+		return
+	}
 	if failoverErr.IsOpenAIRequestBodyTooLarge() {
 		// An operator-configured passthrough rule wins over the built-in body
 		// limit mapping below. Failover on 413 exists because different

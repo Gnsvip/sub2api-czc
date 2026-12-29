@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -88,13 +89,27 @@ func (s *OpenAIGatewayService) doOpenAIResponsesUpstream(c *gin.Context, request
 		stop := startOpenAISSEKeepalive(c, time.Duration(s.cfg.Gateway.StreamKeepaliveInterval)*time.Second)
 		defer stop()
 	}
+	// A reconnect or redirect may fail DNS after the first POST was sent.
+	// Keep evidence across the whole RoundTrip, even for non-streaming requests.
+	var handed atomic.Bool
+	if CodexReplayProtected(request.Context()) {
+		mark := func() { handed.Store(true) }
+		trace := &httptrace.ClientTrace{
+			GotConn:              func(httptrace.GotConnInfo) { mark() },
+			WroteHeaderField:     func(string, []string) { mark() },
+			WroteHeaders:         mark,
+			WroteRequest:         func(httptrace.WroteRequestInfo) { mark() },
+			GotFirstResponseByte: mark,
+		}
+		timedRequest = timedRequest.WithContext(httptrace.WithClientTrace(timedRequest.Context(), trace))
+	}
 	response, err := s.doOpenAIUpstream(timedRequest, proxyURL, account)
 	// A transport can consume a one-shot body. Carry its replay restriction
 	// back through the context copy before the caller decides whether to retry.
 	if timedRequest.GetBody == nil {
 		request.GetBody = nil
 	}
-	markCodexHTTPAttempt(request.Context(), response, err)
+	markCodexHTTPAttempt(request.Context(), response, err, handed.Load())
 	timing.markResponse(response, err)
 	return response, err
 }

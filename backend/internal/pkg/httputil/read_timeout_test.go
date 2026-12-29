@@ -338,3 +338,31 @@ func TestBodyReadTimeoutHTTP2DoesNotCancelOtherStreams(t *testing.T) {
 		t.Fatalf("other stream failed: %s %s", resp.Proto, resp.Status)
 	}
 }
+
+func TestCodexLongSessionDiscardDeadline(t *testing.T) {
+	done := make(chan int64, 1)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		done <- DiscardRejectedUpload(w, r, r.ContentLength, 150*time.Millisecond)
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+	})
+	srv := httptest.NewServer(WithBodyReadTimeout(http.MaxBytesHandler(handler, 128<<20), 10*time.Second))
+	defer srv.Close()
+	conn, err := net.DialTimeout("tcp", srv.Listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	_, err = io.WriteString(conn, "POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 62914560\r\nConnection: close\r\n\r\npartial")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case n := <-done:
+		if n != 7 {
+			t.Fatalf("discarded %d bytes, wanted 7", n)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("idle timeout overrode the bounded discard deadline")
+	}
+}

@@ -88,6 +88,8 @@ location = /backend-api/codex/responses {
 }
 ```
 
+在受保护的 HTTP/1 入口，若代理仍在转发已缓冲的请求体，应用直接关连接可能使 Nginx 把原本的 413 或 429 显示成 502。网关会在拒绝时尝试以小缓冲读完并丢弃剩余字节，不解析、不转发。该处理仅针对已知长度且不超过 96 MiB 的受保护请求，每实例最多同时 2 个，最多等待 2 秒。不适用于 Expect、未知长度和 HTTP/2。连接过慢、提前关闭或资源耗尽时仍可能由代理返回连接错误，需对照两层状态及接收次数排查，禁止自动重发。
+
 两层按各自实际收到的 URI 配置。各阶段先在内层执行 `nginx -t`，通过后按站点方式平滑重载并验证，再操作外层。每层验证 HTTP POST、SSE 心跳、WebSocket Upgrade、匿名拒绝、限流和维护模式。保留已有[请求缓冲策略](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_request_buffering)，不要开启 [proxy_next_upstream non_idempotent](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_next_upstream)，不要把所有 413 改写成上下文超限或自动转发到压缩端点。
 
 ## 传输优化及数据边界

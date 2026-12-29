@@ -29,13 +29,13 @@ type codexEntry struct {
 }
 
 type codexAdmission struct {
-	recovery            chan struct{}
-	mu                  sync.Mutex
-	operations, windows map[[32]byte]*codexEntry
+	recovery, discarding chan struct{}
+	mu                   sync.Mutex
+	operations, windows  map[[32]byte]*codexEntry
 }
 
 func newCodexAdmission() *codexAdmission {
-	return &codexAdmission{recovery: make(chan struct{}, 1), operations: make(map[[32]byte]*codexEntry), windows: make(map[[32]byte]*codexEntry)}
+	return &codexAdmission{recovery: make(chan struct{}, 1), discarding: make(chan struct{}, 2), operations: make(map[[32]byte]*codexEntry), windows: make(map[[32]byte]*codexEntry)}
 }
 
 // Keep only bounded digests. Never evict an active operation, including when
@@ -167,6 +167,25 @@ func CodexLongSession(settings *service.SettingService, gatewayMax int64) gin.Ha
 	}
 }
 
+// Only protected, length-delimited uploads can use this best-effort path.
+// Refuse without decoding or allocating a second request body. Separate small
+// discard slots let a busy recovery report 429 without waiting for inference.
+func (a *codexAdmission) discard(c *gin.Context, limits *httputil.BodyReadLimits, guarded bool) {
+	r := c.Request
+	if !guarded || r.ProtoMajor != 1 || r.ContentLength <= limits.RawBytes || r.ContentLength > 96<<20 || r.Context().Err() != nil {
+		return
+	}
+	select {
+	case a.discarding <- struct{}{}:
+		defer func() { <-a.discarding }()
+	default:
+		return
+	}
+	start := time.Now()
+	limits.RawBytes += httputil.DiscardRejectedUpload(c.Writer, r, r.ContentLength-limits.RawBytes, 2*time.Second)
+	limits.Read += time.Since(start)
+}
+
 func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.CodexLongSessionPolicy, official, explicit, guarded bool, gatewayMax int64) {
 	r := c.Request
 	smart := p.Mode == "smart"
@@ -220,6 +239,7 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 	}()
 	if maxBytes > 0 {
 		if r.ContentLength > maxBytes {
+			a.discard(c, &limits, guarded)
 			sample.Rejected = true
 			rejectCodexSize(c)
 			return
@@ -261,12 +281,16 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 		var tooBig *http.MaxBytesError
 		switch {
 		case errors.Is(err, recoveryBusy):
+			a.discard(c, &limits, guarded)
 			sample.Busy = true
 			rejectCodexBusy(c)
 		case errors.As(err, &tooBig):
 			sample.Rejected = true
 			rejectCodexSize(c)
 		default:
+			if errors.Is(err, httputil.ErrRequestBodyMemoryBudget) {
+				a.discard(c, &limits, guarded)
+			}
 			AbortRequestBodyReadFailure(c, err)
 		}
 		return

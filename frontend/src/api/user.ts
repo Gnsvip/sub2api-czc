@@ -199,6 +199,16 @@ export async function getMyPlatformQuotas(): Promise<PlatformQuotasResponse> {
   return data
 }
 
+export interface CcSwitchInstallers {
+  version: string
+  downloads: Partial<Record<'windows-x64' | 'windows-arm64' | 'macos' | 'linux-x64' | 'linux-arm64', string>>
+}
+
+export async function getCcSwitchInstallers(): Promise<CcSwitchInstallers> {
+  const { data } = await apiClient.get<CcSwitchInstallers>('/user/cc-switch/installers', { timeout: 5000 })
+  return data
+}
+
 export const userAPI = {
   getProfile,
   updateProfile,
@@ -216,6 +226,7 @@ export const userAPI = {
   transferAffiliateQuota,
   rotateAffiliateInviteCode,
   getMyPlatformQuotas,
+  getCcSwitchInstallers,
 }
 
 export default userAPI

@@ -256,7 +256,7 @@ func TestGatewayService_RotatedClaudeToken_RetryBudgetExceeded(t *testing.T) {
 			cfg := &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}
 			calls := 0
 			var rejectedBody *rotatedClaudeTokenBody
-			upstream := &systemOneHTTPUpstream{do: func(req *http.Request) (*http.Response, error) {
+			upstream := &codexModelsHTTPUpstreamStub{do: func(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
 				calls++
 				require.Equal(t, "Bearer old-token", getHeaderRaw(req.Header, "authorization"))
 				// The refresh completes while the slow upstream request is in flight.
@@ -340,7 +340,7 @@ func TestForwardCountTokens_RotatedClaudeToken(t *testing.T) {
 			calls := 0
 			var firstWireBody []byte
 			var rejectedBodies []*rotatedClaudeTokenBody
-			upstream := &systemOneHTTPUpstream{do: func(req *http.Request) (*http.Response, error) {
+			upstream := &codexModelsHTTPUpstreamStub{do: func(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
 				calls++
 				wireBody, err := io.ReadAll(req.Body)
 				require.NoError(t, err)

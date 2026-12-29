@@ -595,6 +595,22 @@ func TestUsageLogRepositoryUsageAggregatesFilterNativeCompactionV2(t *testing.T)
 	})
 }
 
+func TestCoversWholeTrendBuckets(t *testing.T) {
+	loc := time.FixedZone("UTC+05:30", 5*3600+1800)
+	start := time.Date(2025, 1, 1, 0, 0, 0, 0, loc).UTC()
+	end := start.Add(24 * time.Hour)
+	for _, granularity := range []string{"hour", "day"} {
+		require.True(t, coversWholeTrendBuckets(start, end, granularity, loc))
+		require.False(t, coversWholeTrendBuckets(start.Add(time.Minute), end, granularity, loc))
+		require.False(t, coversWholeTrendBuckets(start, end.Add(time.Second), granularity, loc))
+		require.False(t, coversWholeTrendBuckets(start, end.Add(time.Millisecond), granularity, loc))
+		require.False(t, coversWholeTrendBuckets(start, end, granularity, time.UTC))
+	}
+	require.True(t, coversWholeTrendBuckets(start.Add(time.Hour), end, "hour", loc))
+	require.False(t, coversWholeTrendBuckets(start.Add(time.Hour), end, "day", loc))
+	require.False(t, coversWholeTrendBuckets(start, end.Add(time.Hour), "day", loc))
+}
+
 func TestShouldUsePreaggregatedTrendRejectsNativeCompactionV2Filter(t *testing.T) {
 	nativeCompactionV2 := true
 	require.True(t, shouldUsePreaggregatedTrend("day", 0, 0, 0, 0, "", nil, nil, nil, "", nil, nil))

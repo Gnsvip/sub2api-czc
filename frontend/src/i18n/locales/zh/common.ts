@@ -170,7 +170,9 @@ export default {
   },
   consoleGuide: {
     quick: '用 CC Switch 一键接入',
-    install: '安装并打开 CC Switch。',
+    install: '在电脑上安装并打开 CC Switch。',
+    system: '选择电脑系统',
+    download: '下载安装包',
     select: '进入「API 密钥」，找到要使用的密钥，点击「{action}」。',
     restart: '在 CC Switch 中确认导入，启用对应服务商，再重新打开客户端。',
     keys: '前往 API 密钥', full: '完整教程', manual: '手动配置',

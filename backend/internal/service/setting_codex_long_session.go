@@ -25,7 +25,7 @@ type CodexLongSessionSettings struct {
 }
 
 func defaultCodexLongSessionSettings() CodexLongSessionSettings {
-	return CodexLongSessionSettings{Global: CodexLongSessionPolicy{"off", 10, 20, 50, 96}, Groups: map[string]CodexLongSessionPolicy{}}
+	return CodexLongSessionSettings{Global: CodexLongSessionPolicy{"smart", 10, 20, 50, 96}, Groups: map[string]CodexLongSessionPolicy{}}
 }
 
 func (p CodexLongSessionPolicy) valid() bool {
@@ -64,7 +64,10 @@ type codexPolicySnapshot struct {
 // in-flight DB read cannot replace a new setting. Other replicas refresh within 5s.
 func (s *SettingService) GetCodexLongSession(ctx context.Context) (CodexLongSessionSettings, error) {
 	if s == nil || s.settingRepo == nil {
-		return defaultCodexLongSessionSettings(), nil
+		// An unavailable settings service isn't evidence of a fresh deployment.
+		disabled := defaultCodexLongSessionSettings()
+		disabled.Global.Mode = "off"
+		return disabled, nil
 	}
 	if cached := s.codexPolicy.Load(); cached != nil && time.Now().Before(cached.until) {
 		return cached.settings, nil

@@ -34,6 +34,7 @@ type SystemSettings struct {
 	RegistrationEmailDomainQuotaEnabled bool // 白名单非空时放行非白名单域名限量注册（默认关闭）
 	PasswordResetEnabled                bool
 	FrontendURL                         string
+	FrontendURLAllowlist                []string
 	InvitationCodeEnabled               bool
 	TotpEnabled                         bool // TOTP 双因素认证
 	PasskeyEnabled                      bool // Passkey 登录

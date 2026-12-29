@@ -19,7 +19,10 @@ func TestCodexLongSessionPolicyAndMetrics(t *testing.T) {
 	svc := NewSettingService(repo, &config.Config{})
 	cfg, err := svc.GetCodexLongSession(ctx)
 	require.NoError(t, err)
-	require.Equal(t, defaultCodexLongSessionSettings(), cfg)
+	require.Equal(t, CodexLongSessionPolicy{"smart", 10, 20, 50, 96}, cfg.ForGroup(17))
+	fallback, err := (*SettingService)(nil).GetCodexLongSession(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "off", fallback.Global.Mode)
 	for _, p := range []CodexLongSessionPolicy{
 		{"bad", 1, 2, 3, 4}, {"smart", 0, 1, 2, 3}, {"smart", 2, 1, 2, 3}, {"smart", 1, 3, 2, 3}, {"observe", 1, 2, 3, 2}, {"off", 1, 2, 3, 97},
 	} {

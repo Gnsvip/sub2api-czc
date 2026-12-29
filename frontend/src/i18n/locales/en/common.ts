@@ -170,7 +170,9 @@ export default {
   },
   consoleGuide: {
     quick: 'Connect with CC Switch',
-    install: 'Install and open CC Switch.',
+    install: 'Install and open CC Switch on your computer.',
+    system: 'Select your computer OS',
+    download: 'Download installer',
     select: 'Go to API Keys, find your key and select “{action}”.',
     restart: 'Confirm the import in CC Switch, enable the provider, then restart your client.',
     keys: 'Go to API Keys', full: 'Full guide', manual: 'Manual setup',

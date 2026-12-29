@@ -12,6 +12,9 @@ export default {
       users: 'Users',
       totalUsers: 'Total Users',
       todayRequests: 'Today Requests',
+      rangeRequests: 'Requests · {range}',
+      rangeTokens: 'Tokens · {range}',
+      activeUsersToday: '{count} active users today',
       totalRequests: 'Total Requests',
       todayCost: 'Today Cost',
       totalCost: 'Total Cost',
@@ -1131,6 +1134,11 @@ export default {
         description: 'Optional per-group prices for web_search (per 1k calls) and Voice realtime / TTS / STT (USD). Leave empty if unused.',
         searchPricePer1k: 'Search price per 1k calls (USD)',
         pricePlaceholder: 'optional'
+      },
+      geminiGroundingPricing: {
+        title: 'Gemini Google Search Grounding',
+        description: 'Adds a fee for distinct Google Search queries returned by native Gemini 3 and newer text requests. Leave blank or enter zero to disable the fee.',
+        price: 'Price per 1,000 search queries (USD)'
       },
       modelPricing: {
         title: 'Per-model group pricing',

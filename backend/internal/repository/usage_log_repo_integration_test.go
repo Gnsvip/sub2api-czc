@@ -1604,6 +1604,35 @@ func (s *UsageLogRepoSuite) TestGetUsageTrendWithFilters_HourlyGranularity() {
 	s.Require().Len(trend, 2)
 }
 
+func (s *UsageLogRepoSuite) TestRollingTrendMatchesModelTotalsWithPartialBuckets() {
+	user := mustCreateUser(s.T(), s.client, &service.User{Email: "trend-rolling@test.com"})
+	apiKey := mustCreateApiKey(s.T(), s.client, &service.APIKey{UserID: user.ID, Key: "sk-trend-rolling", Name: "k"})
+	account := mustCreateAccount(s.T(), s.client, &service.Account{Name: "acc-trend-rolling"})
+	start := time.Date(2025, 1, 16, 15, 30, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+	s.createUsageLog(user, apiKey, account, 900, 0, 9, start.Add(-time.Second))
+	s.createUsageLog(user, apiKey, account, 10, 2, 0.25, start)
+	s.createUsageLog(user, apiKey, account, 20, 3, 0.5, end.Add(-time.Second))
+	s.createUsageLog(user, apiKey, account, 800, 0, 8, end)
+
+	agg := newDashboardAggregationRepositoryWithSQL(s.tx)
+	s.Require().NoError(agg.AggregateRange(s.ctx, start, end))
+	models, err := s.repo.GetModelStatsWithFilters(s.ctx, start, end, 0, 0, 0, 0, nil, nil, nil)
+	s.Require().NoError(err)
+	s.Require().Len(models, 1)
+	s.Require().Equal(int64(2), models[0].Requests)
+	s.Require().Equal(int64(35), models[0].TotalTokens)
+	s.Require().Equal(0.75, models[0].ActualCost)
+	for _, granularity := range []string{"hour", "day"} {
+		trend, err := s.repo.GetUsageTrendWithUsageFilters(s.ctx, start, end, granularity, usagestats.UsageLogFilters{})
+		s.Require().NoError(err)
+		s.Require().Len(trend, 2)
+		s.Require().Equal(models[0].Requests, trend[0].Requests+trend[1].Requests)
+		s.Require().Equal(models[0].TotalTokens, trend[0].TotalTokens+trend[1].TotalTokens)
+		s.Require().Equal(models[0].ActualCost, trend[0].ActualCost+trend[1].ActualCost)
+	}
+}
+
 // --- GetModelStatsWithFilters ---
 
 func (s *UsageLogRepoSuite) TestGetModelStatsWithFilters() {

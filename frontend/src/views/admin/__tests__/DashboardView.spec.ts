@@ -47,7 +47,7 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => key
+      t: (key: string, args?: { range?: string }) => args?.range ? `${key} ${args.range}` : key
     })
   }
 })
@@ -74,6 +74,7 @@ const createDashboardStats = (): DashboardStats => ({
   total_tokens: 0,
   total_cost: 0,
   total_actual_cost: 0,
+  total_account_cost: 0,
   today_requests: 0,
   today_input_tokens: 0,
   today_output_tokens: 0,
@@ -82,6 +83,7 @@ const createDashboardStats = (): DashboardStats => ({
   today_tokens: 0,
   today_cost: 0,
   today_actual_cost: 0,
+  today_account_cost: 0,
   average_duration_ms: 0,
   uptime: 0,
   rpm: 0,
@@ -201,6 +203,84 @@ describe('admin DashboardView', () => {
       path: '/admin/usage',
       query: { user_id: '42' }
     })
+  })
+
+  it('sums requests, tokens and all costs from the selected range instead of the calendar-day counters', async () => {
+    const stats = {
+      ...createDashboardStats(), today_tokens: 176420000, today_requests: 177,
+      today_cost: 332.23, today_actual_cost: 34.37, today_account_cost: 167.94,
+      total_tokens: 4100000000, total_requests: 999
+    }
+    getSnapshotV2.mockResolvedValueOnce({
+      stats,
+      models: [
+        { model: 'first', requests: 123, total_tokens: 210000000, actual_cost: 12.12, account_cost: 23, cost: 34 },
+        { model: 'second', requests: 333, total_tokens: 4240000, actual_cost: 4.34, account_cost: 5, cost: 8 }
+      ]
+    })
+    const wrapper = mountDashboard()
+    await flushPromises()
+    const tokens = wrapper.get('[data-testid="range-tokens"]')
+    const requests = wrapper.get('[data-testid="range-requests"]')
+    expect(tokens.text()).toContain('dates.last24Hours')
+    expect(tokens.text()).toContain('214.24M')
+    expect(tokens.text()).toContain('$16.46 / $28.00 / $42.00')
+    expect(tokens.text()).not.toContain('176.42M')
+    expect(requests.text()).toContain('dates.last24Hours')
+    expect(requests.text()).toContain('456')
+    expect(wrapper.text()).toContain('4.10B')
+
+    getSnapshotV2.mockResolvedValueOnce({ models: [
+      { model: 'first', requests: 180, total_tokens: 176520000, actual_cost: 35.37, account_cost: 168.94, cost: 333.23 }
+    ] })
+    const picker = wrapper.findComponent({ name: 'DateRangePicker' })
+    picker.vm.$emit('change', { startDate: '2026-08-20', endDate: '2026-08-20', preset: 'today' })
+    await flushPromises()
+    expect(tokens.text()).toContain('dates.today')
+    expect(tokens.text()).toContain('176.52M')
+    expect(tokens.text()).toContain('$35.37 / $168.94 / $333.23')
+    expect(requests.text()).toContain('180')
+    expect(getSnapshotV2).toHaveBeenCalledTimes(2)
+    expect(getSnapshotV2).toHaveBeenLastCalledWith(expect.objectContaining({
+      include_stats: false, include_model_stats: true
+    }))
+    expect(wrapper.text()).toContain('4.10B')
+  })
+
+  it('never pairs a new interval with stale data, even on failure or an empty result', async () => {
+    const wrapper = mountDashboard()
+    await flushPromises()
+    const tokens = wrapper.get('[data-testid="range-tokens"]')
+    const picker = wrapper.findComponent({ name: 'DateRangePicker' })
+    let resolveSlow!: (value: unknown) => void
+    getSnapshotV2.mockImplementationOnce(() => new Promise(resolve => { resolveSlow = resolve }))
+    picker.vm.$emit('change', { startDate: '2026-08-14', endDate: '2026-08-20', preset: '7days' })
+    await flushPromises()
+    expect(tokens.text()).toContain('dates.last7Days')
+    expect(tokens.text()).toContain('—')
+    expect(tokens.text()).not.toContain('$')
+
+    getSnapshotV2.mockResolvedValueOnce({}) // empty models are omitted by the API
+    picker.vm.$emit('change', { startDate: '2026-07-01', endDate: '2026-07-03', preset: null })
+    await flushPromises()
+    resolveSlow({ models: [{ total_tokens: 300000000 }] })
+    await flushPromises()
+    expect(tokens.text()).toContain('2026-07-01 – 2026-07-03')
+    expect(tokens.text()).toContain('$0.0000')
+    expect(tokens.text()).not.toContain('300.00M')
+
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      getSnapshotV2.mockRejectedValueOnce(new Error('network'))
+      picker.vm.$emit('change', { startDate: '2026-08-19', endDate: '2026-08-20', preset: 'last24Hours' })
+      await flushPromises()
+      expect(tokens.text()).toContain('dates.last24Hours')
+      expect(tokens.text()).toContain('—')
+      expect(tokens.text()).not.toContain('$')
+      expect(wrapper.get('[data-testid="range-requests"]').text()).toContain('—')
+    } finally {
+      errorLog.mockRestore()
+    }
   })
 
   it('keeps the expanded model aligned with rolling, today and same-day refresh snapshots', async () => {

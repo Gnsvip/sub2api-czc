@@ -82,10 +82,15 @@ func TestForwardOpenAIWSV2_ClientCancellationDrainsWithoutSyntheticFailure(t *te
 	require.NoError(t, err, "client cancellation must not surface as an upstream failure")
 	require.NotNil(t, result)
 	require.True(t, result.ClientDisconnect)
+	require.False(t, result.ClientInterrupted)
 	require.Equal(t, "resp_cancel_1", result.RequestID)
 	require.Equal(t, 3, result.Usage.InputTokens)
 	require.Equal(t, 5, result.Usage.OutputTokens)
 	require.NotContains(t, writer.body.String(), "response.failed")
+	captureConn.mu.Lock()
+	defer captureConn.mu.Unlock()
+	require.Len(t, captureConn.writes, 1, "no interrupt or replay after first output with the default policy")
+	require.Equal(t, "response.create", captureConn.writes[0]["type"])
 }
 
 type cancelOnFirstWriteResponseWriter struct {

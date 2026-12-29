@@ -56,11 +56,11 @@ WITH events AS (
     SELECT CASE WHEN BTRIM(request_id) <> ''
                 THEN 'request:' || encode(sha256(convert_to(BTRIM(request_id), 'UTF8')), 'hex')
                 WHEN archive_id IS NOT NULL THEN 'archive:' || archive_id::text
-                ELSE 'log:' || id::text END, created_at, action = 'cyber_policy'
+                ELSE 'log:' || id::text END, created_at, action IN ('cyber_policy', 'claude_safeguard', 'openai_safety')
     FROM content_moderation_logs l
     WHERE user_id = $1 AND flagged AND NOT cache_hit
       AND created_at < (SELECT value::timestamptz FROM settings WHERE key = 'content_moderation_penalty_started_at')
-      AND action NOT IN ('hash_block', 'cache_block') AND action NOT LIKE 'security_policy_%'
+      AND action NOT IN ('hash_block', 'cache_block', 'image_safety') AND action NOT LIKE 'security_policy_%'
       AND mode NOT IN ('cyber_log_only', 'risk_control_log_only')
       AND decision_source <> 'cache_replay' AND disposition_status <> 'not_counted'
       AND NOT EXISTS (
@@ -157,9 +157,10 @@ func (r *contentModerationRepository) ApplyModerationPenalty(ctx context.Context
 			return out, err
 		}
 	}
-	cyber := log.Action == service.ContentModerationActionCyberPolicy
+	cyber := service.IsUpstreamSafetyAction(log.Action)
 	counted := cfg.AutoBanEnabled && log.Flagged && !log.CacheHit && log.DecisionSource != "cache_replay" &&
-		log.Action != "hash_block" && log.Action != "cache_block" && !strings.HasPrefix(log.Action, "security_policy_") &&
+		log.Action != service.ContentModerationActionHashBlock && log.Action != service.ContentModerationActionCacheBlock &&
+		log.Action != service.ContentModerationActionImageSafety && !strings.HasPrefix(log.Action, "security_policy_") &&
 		log.Mode != "cyber_log_only" && log.Mode != "risk_control_log_only"
 	mode := cfg.CyberPolicyBanMode
 	if cyber && mode != service.CyberPolicyBanCumulative && mode != service.CyberPolicyBanImmediate {

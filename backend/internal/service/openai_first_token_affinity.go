@@ -175,7 +175,12 @@ func RecordFirstTokenAffinity(ctx context.Context, accountID int64, timedOut boo
 		a.mu.Unlock()
 		return value
 	}
-	count := firstTokenHistoryCache.record(a.scope, accountID, timedOut, time.Now())
+	now := time.Now()
+	started := now
+	if t := tokenTurn(ctx); t != nil && !t.start.IsZero() {
+		started = t.start
+	}
+	count := firstTokenHistoryCache.recordAt(a.scope, accountID, timedOut, started, now)
 	if a.seen == nil {
 		a.seen = make(map[int64]int)
 	}
@@ -202,6 +207,9 @@ func RecordFirstTokenAffinity(ctx context.Context, accountID int64, timedOut boo
 func firstTokenPreferredExclusions(ctx context.Context, group *int64, session, model string, hard map[int64]struct{}) map[int64]struct{} {
 	a := firstTokenAffinityFrom(ctx)
 	if a == nil || a.group != derefGroupID(group) || session != a.session || model != a.model {
+		return nil
+	}
+	if _, guardian := openAIGuardianParentAffinityFromContext(ctx); guardian {
 		return nil
 	}
 	var result map[int64]struct{}

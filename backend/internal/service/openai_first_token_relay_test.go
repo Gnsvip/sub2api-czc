@@ -284,3 +284,76 @@ func TestFirstTokenRelayLateTimeoutDuringRegistration(t *testing.T) {
 	p.expire()
 	require.Equal(t, 2, RecordFirstTokenAffinity(next(), account, true))
 }
+
+func TestFirstTokenRelayLateDeadlineRace(t *testing.T) {
+	secret := strings.Repeat("r", 40)
+	t.Setenv(firstTokenRelaySecretEnv, secret)
+	db := &lateNoticeLedger{firstTokenProofRepo: &firstTokenProofRepo{
+		guideSettingRepo: &guideSettingRepo{values: map[string]string{
+			SettingKeyStreamTimeoutSettings: `{"first_token":{"relay_enabled":true,"timeout_seconds":120}}`,
+		}},
+	}}
+	inner := newKeepaliveForwardService(0)
+	inner.settingService = NewSettingService(db, inner.cfg)
+	key := &APIKey{ID: 86, UserID: 98}
+	account := &Account{ID: 1510, Platform: PlatformOpenAI}
+	session := uuid.NewString()
+	start := time.Now().Truncate(time.Millisecond)
+	proof := firstTokenEnvelope{
+		Action: "open", Attempt: uuid.NewString(), Request: uuid.NewString(),
+		Issued: start.UnixMilli(), Deadline: start.Add(time.Minute).UnixMilli(),
+	}
+	c, _ := newKeepaliveForwardContext()
+	c.Request.Header.Set("Authorization", "Bearer loopback")
+	c.Request.Header.Set("session_id", session)
+	c.Request.Header.Set(firstTokenRelayHeader, signFirstTokenEnvelope(proof, "Bearer loopback", secret))
+	body := []byte(`{"input":"hello","stream":true}`)
+	stopQueue, finish, err := inner.PrepareFirstTokenTurn(c, key, "test-model", "test-model", body)
+	require.NoError(t, err)
+	finish = sync.OnceFunc(finish)
+	defer finish()
+	stopQueue()
+	ctx := inner.FirstTokenSession(c.Request.Context(), c, key, session, body)
+	turn := tokenTurn(ctx)
+	require.NotNil(t, turn.peer)
+	next := func() context.Context {
+		return WithFirstTokenAffinity(context.Background(), key, session, turn.model, turn.effort, true)
+	}
+	t.Cleanup(func() { RecordFirstTokenAffinity(next(), account.ID, false) })
+	a := &firstTokenSend{turn: turn, event: FirstTokenAttempt{
+		AccountID: account.ID, APIKeyID: key.ID, RequestID: turn.billingID,
+	}}
+	ctx = context.WithValue(ctx, firstTokenAttemptKey{}, a)
+	policy := inner.httpFirstTokenPolicy(ctx, c, account, true, false, turn.effort)
+	require.Equal(t, 120*time.Second, policy.timeout)
+	// Two seconds of transit have already elapsed. Do not restart either clock.
+	dispatch := start.Add(2 * time.Second)
+	require.Equal(t, 57750*time.Millisecond, policy.limit(ctx, dispatch).timeout)
+	beginFirstTokenSend(ctx)
+
+	// Simulate the local deadline firing while the sender's duplicate notices
+	// race the same physical attempt and its cleanup.
+	proof.Action = "timeout"
+	h := c.Request.Header.Clone()
+	h.Set(firstTokenRelayHeader, signFirstTokenEnvelope(proof, "Bearer loopback", secret))
+	fire := make(chan struct{})
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			<-fire
+			_, err := inner.FirstTokenRelayControl(context.Background(), key, h)
+			results <- err
+		}()
+	}
+	close(fire)
+	markFirstTokenTimeout(ctx, false)
+	inner.finishFirstTokenSend(ctx, a)
+	finish()
+	for range 2 {
+		require.NoError(t, <-results)
+	}
+	require.Len(t, db.rows, 1)
+	require.True(t, db.rows[0].TimedOut)
+	require.Equal(t, 1, db.rows[0].Consecutive)
+	require.Equal(t, 2, RecordFirstTokenAffinity(next(), account.ID, true))
+}

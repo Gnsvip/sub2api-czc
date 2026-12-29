@@ -34,6 +34,12 @@ func (s *OpenAIGatewayService) reserveFirstTokenHandoff(ctx context.Context, c *
 	if !ok || ctx.Err() != nil || strings.TrimSpace(c.GetHeader(openAICodexTurnStateHeader)) != "" {
 		return nil
 	}
+	// The handler attaches the parent hint after FirstTokenSession. Review
+	// turns must always keep their existing parent routing semantics.
+	if t := tokenTurn(ctx); t != nil && (strings.EqualFold(strings.TrimSpace(t.requestedModel), codexAutoReviewModel) ||
+		strings.EqualFold(strings.TrimSpace(t.model), codexAutoReviewModel)) {
+		return nil
+	}
 	// Check the current sticky owner before inspecting a potentially large log.
 	// Do not re-evaluate a previous account that is no longer bound.
 	key := s.openAISessionCacheKey(a.session)

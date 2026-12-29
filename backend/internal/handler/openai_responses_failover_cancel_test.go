@@ -659,3 +659,58 @@ func TestOpenAIResponsesFirstTokenHandoff(t *testing.T) {
 	turn(true, 2)
 	turn(false, 2) // session-wide cooldown
 }
+
+func TestOpenAIResponsesFirstTokenHandoffAfterLargeTurns(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	cache := repository.NewGatewayCache(client)
+	settings := service.NewSettingService(&staticHandlerSettingRepo{values: map[string]string{service.SettingKeyStreamTimeoutSettings: `{"first_token":{"timeout_seconds":60,"retry_enabled":true}}`}}, &config.Config{})
+	h := newFirstTokenSessionHandler(t, &imageDialUpstream{}, settings, cache)
+	const model = "gpt-5.1"
+	session := uuid.NewString()
+	const group = int64(3135)
+	require.NoError(t, cache.SetSessionAccountID(t.Context(), group, "openai:"+session, 1, time.Hour))
+	turn := func(body []byte, requested, turnState string, sample int, want int64) {
+		t.Helper()
+		c, _, _ := newOpenAIPassthroughKeepaliveContext(t)
+		v, _ := c.Get(string(middleware2.ContextKeyAPIKey))
+		key := v.(*service.APIKey)
+		key.UserID = 100
+		c.Request.Header.Set("session_id", session)
+		c.Request.Header.Set("x-codex-turn-state", turnState)
+		stop, finish, err := h.gatewayService.PrepareFirstTokenTurn(c, key, model, requested, body)
+		require.NoError(t, err)
+		defer finish()
+		stop()
+		ctx := h.gatewayService.FirstTokenSession(c.Request.Context(), c, key, session, body)
+		pick, _, err := h.gatewayService.SelectAccountWithScheduler(ctx, key.GroupID, "", session, model, nil, service.OpenAIUpstreamTransportAny, false)
+		require.NoError(t, err)
+		require.NotNil(t, pick)
+		if pick.ReleaseFunc != nil {
+			defer pick.ReleaseFunc()
+		}
+		require.Equal(t, want, pick.Account.ID)
+		if sample > 0 {
+			require.Equal(t, sample, service.RecordFirstTokenAffinity(ctx, want, true))
+		}
+		// No completed reply here. Selection must not commit a new owner.
+		got, err := cache.GetSessionAccountID(ctx, group, "openai:"+session)
+		require.NoError(t, err)
+		require.Equal(t, int64(1), got)
+	}
+	// Long multimodal turns still count. Only the NEXT payload must be portable.
+	image := bytes.NewBuffer(make([]byte, 0, 27_000_000))
+	image.WriteString(`{"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,`)
+	image.Write(bytes.Repeat([]byte("A"), 26_990_000))
+	image.WriteString(`"}]}],"stream":true}`)
+	turn(image.Bytes(), model, "", 1, 1)
+	turn(image.Bytes(), model, "", 2, 1)
+	turn(image.Bytes(), model, "", 0, 1)
+	turn([]byte(`{"input":"continue","previous_response_id":"resp_prev"}`), model, "", 0, 1)
+	plain := []byte(`{"input":"continue","stream":true}`)
+	turn(plain, "codex-auto-review", "", 0, 1)
+	turn(plain, model, "state", 0, 1)
+	turn(plain, model, "", 0, 2)
+	turn(plain, model, "", 0, 2) // incomplete handoff released the lease
+}

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -88,10 +89,13 @@ type openAIWSAcquireRequest struct {
 	// CookieWarmup creates a verified, initially unassigned business socket.
 	// The first real request atomically binds it to its execution scope.
 	CookieWarmup bool
+	// Isolate authenticated Codex continuations across OAuth rotations.
+	pinCredential bool
 }
 
 type openAIWSHandshakeCompatibilityKey struct {
 	proxyRoute          [32]byte
+	credential          [sha256.Size]byte
 	cookieGeneration    string
 	cookieScope         string
 	cookieSlot          int
@@ -343,6 +347,7 @@ type openAIWSConn struct {
 	prewarmed     atomic.Bool
 	// The leased socket is authoritative; a session map is only an affinity hint.
 	deltaCheckpoint atomic.Pointer[openAIWSDeltaChainState]
+	nativeAnchor    atomic.Pointer[[sha256.Size]byte]
 }
 
 func newOpenAIWSConn(id string, _ int64, ws openAIWSClientConn, handshakeHeaders http.Header) *openAIWSConn {
@@ -632,6 +637,7 @@ func (c *openAIWSConn) writeJSON(value any, writeCtx context.Context) error {
 	defer c.writeMu.Unlock()
 	// A new native, prewarm, or failed write supersedes the prior checkpoint.
 	c.deltaCheckpoint.Store(nil)
+	c.nativeAnchor.Store(nil)
 	if c.ws == nil {
 		return errOpenAIWSConnClosed
 	}
@@ -645,6 +651,10 @@ func (c *openAIWSConn) writeJSON(value any, writeCtx context.Context) error {
 	}
 	if err := c.ws.WriteJSON(writeCtx, value); err != nil {
 		return err
+	}
+	if frame, ok := value.(json.RawMessage); ok && CodexLongSessionObserved(writeCtx) {
+		size := int64(len(frame))
+		RecordCodexTransfer(writeCtx, "ws", size, size, 0)
 	}
 	if !c.responseCreateSent {
 		c.recordInitialWebSearch(value)
@@ -2672,6 +2682,10 @@ func (p *openAIWSConnPool) dialConn(ctx context.Context, req openAIWSAcquireRequ
 	evict := func() { p.evictConn(accountID, id) }
 	pooledConn.onPeerClosed.Store(&evict)
 	pooledConn.handshakeCompatibility = normalizeOpenAIWSAcquireCompatibility(req)
+	if req.pinCredential {
+		// A per-dial refresh can replace the caller's original bearer.
+		pooledConn.handshakeCompatibility.credential = codexWSHandshakeCredential(headers)
+	}
 	pooledConn.cookieScope = pooledConn.handshakeCompatibility.cookieScope
 	pooledConn.routingAffinity = normalizeOpenAIWSRoutingAffinity(req.Headers)
 	pooledConn.cookieExpiresAt = cookieExpiry
@@ -3014,6 +3028,9 @@ func stringsTrim(value string) string {
 // outbound route. Hashing avoids retaining proxy credentials in diagnostic keys.
 func normalizeOpenAIWSAcquireCompatibility(req openAIWSAcquireRequest) openAIWSHandshakeCompatibilityKey {
 	key := normalizeOpenAIWSHandshakeCompatibility(req.Account, req.Headers)
+	if req.pinCredential {
+		key.credential = codexWSHandshakeCredential(req.Headers)
+	}
 	if route := strings.TrimSpace(req.ProxyURL); route != "" {
 		key.proxyRoute = sha256.Sum256([]byte(route))
 	}

@@ -118,6 +118,10 @@ type WebSearchManagerBuilder func(cfg *WebSearchEmulationConfig, proxyURLs map[i
 
 // SettingService 系统设置服务
 type SettingService struct {
+	codexPolicy                        atomic.Pointer[codexPolicySnapshot]
+	codexPolicyMu                      sync.Mutex
+	firstTokenMu                       sync.Mutex
+	firstTokenCache                    atomic.Pointer[cachedFirstTokenSettings]
 	scopedAdminKeyRepo                 ScopedAdminKeyRepository
 	settingRepo                        SettingRepository
 	defaultSubGroupReader              DefaultSubscriptionGroupReader

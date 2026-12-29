@@ -3,12 +3,16 @@
 package admin
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -267,4 +271,40 @@ func TestUpdateSettingsSubscriptionEnabledIsWritableAndKeptWhenOmitted(t *testin
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "false", repo.values[service.SettingKeySubscriptionEnabled],
 		"a payload without subscription_enabled must not flip the stored value back to true")
+}
+
+func TestStreamTimeoutSettingsAdminRoundTrip(t *testing.T) {
+	cfg := &config.Config{Gateway: config.GatewayConfig{StreamFirstTokenTimeout: 135}}
+	h := &SettingHandler{settingService: service.NewSettingService(newTestSettingRepo(), cfg)}
+	call := func(method, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(method, "/api/v1/admin/settings/stream-timeout", bytes.NewBufferString(body))
+		if method == http.MethodGet {
+			h.GetStreamTimeoutSettings(c)
+		} else {
+			h.UpdateStreamTimeoutSettings(c)
+		}
+		return rec
+	}
+	require.Contains(t, call("GET", "").Body.String(), `"default_seconds":135`)
+	base := `{"enabled":false,"action":"none","temp_unsched_minutes":1,"threshold_count":1,"threshold_window_minutes":1`
+	require.Equal(t, 400, call("PUT", base+`,"first_token":{"group_timeout_seconds":{"9":601}}}`).Code)
+	require.Equal(t, 200, call("PUT", base+`,"first_token":{"timeout_seconds":150,"retry_enabled":true,"group_timeout_seconds":{"9":0}}}`).Code)
+	require.Equal(t, 200, call("PUT", base+"}").Code)
+	raw := call("GET", "").Body.String()
+	require.Contains(t, raw, `"timeout_seconds":150`)
+	require.Contains(t, raw, `"retry_enabled":true`)
+	require.Contains(t, raw, `"group_timeout_seconds":{"9":0}`)
+	for _, invalid := range []string{`"group_high_effort_timeout_seconds":{"0":45}`, `"budget_seconds":601`, `"group_high_effort_budget_seconds":{"9":-1}`, `"disconnect_policy":"bad"`, `"group_disconnect_policy":{"9":"invalid"}`, `"relay_enabled":"yes"`} {
+		require.Equal(t, 400, call("PUT", base+`,"first_token":{`+invalid+`}}`).Code)
+	}
+	require.Contains(t, call("GET", "").Body.String(), `"timeout_seconds":150`)
+	const tiers = `,"first_token":{"split_by_effort":true,"timeout_seconds":0,"high_effort_timeout_seconds":115,"budget_seconds":0,"group_high_effort_budget_seconds":{"9":185},"disconnect_policy":"before_first","group_disconnect_policy":{"9":"never"},"relay_enabled":true}}`
+	require.Equal(t, 200, call("PUT", base+tiers).Code)
+	require.Equal(t, 200, call("PUT", base+"}").Code)
+	raw = call("GET", "").Body.String()
+	for _, field := range []string{`"timeout_seconds":0`, `"high_effort_timeout_seconds":115`, `"group_high_effort_budget_seconds":{"9":185}`, `"group_disconnect_policy":{"9":"never"}`, `"relay_enabled":true`} {
+		require.Contains(t, raw, field)
+	}
 }

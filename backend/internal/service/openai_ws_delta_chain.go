@@ -230,7 +230,7 @@ func (r *openAIWSDeltaRecorder) finalize(accountID int64, fieldsFP string, logic
 func openAIWSDeltaJSONItems(items []json.RawMessage) []gjson.Result {
 	parsed := make([]gjson.Result, len(items))
 	for i, item := range items {
-		parsed[i] = gjson.ParseBytes(item)
+		parsed[i] = parseRawJSONView(item)
 	}
 	return parsed
 }
@@ -266,7 +266,7 @@ func openAIWSExtractRawInputItems(body []byte) []json.RawMessage {
 	if len(body) == 0 {
 		return nil
 	}
-	input := gjson.GetBytes(body, "input")
+	input := gjson.Get(openAIWSPayloadStringView(body), "input")
 	if !input.Exists() {
 		return nil
 	}
@@ -297,10 +297,12 @@ func openAIWSDeltaWireItems(body []byte, payloadInput any) []json.RawMessage {
 	if len(raw) == count && count > 0 {
 		encoded, err := marshalOpenAIUpstreamJSON(payloadInput)
 		if err == nil {
-			values := gjson.ParseBytes(encoded).Array()
+			values := parseRawJSONView(encoded).Array()
 			match := len(values) == len(raw)
 			for i := 0; match && i < len(values); i++ {
-				match = bytes.Equal(normalizeOpenAIWSJSONForCompareOrRaw(raw[i]), normalizeOpenAIWSJSONForCompareOrRaw([]byte(values[i].Raw)))
+				if string(raw[i]) != values[i].Raw {
+					match = bytes.Equal(normalizeOpenAIWSJSONForCompareOrRaw(raw[i]), normalizeOpenAIWSJSONForCompareOrRaw([]byte(values[i].Raw)))
+				}
 			}
 			if match {
 				return raw

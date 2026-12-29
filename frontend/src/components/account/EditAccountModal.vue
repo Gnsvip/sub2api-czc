@@ -2046,6 +2046,13 @@
         </p>
       </div>
 
+      <FirstTokenAccountPolicy
+        v-if="account?.platform === 'openai' && (account.type === 'oauth' || account.type === 'setup-token' || account.type === 'apikey')"
+        v-model="firstTokenDisconnect"
+        v-model:relay="firstTokenRelay"
+        :api-key="account.type === 'apikey'"
+      />
+
       <!-- OpenAI 自动透传开关（OAuth/API Key） -->
       <div
         v-if="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')"
@@ -2872,6 +2879,11 @@
           </button>
         </div>
       </div>
+
+      <CodexLongSessionCompression
+        v-if="account?.platform === 'openai' && !geminiCompatible && ['oauth', 'setup-token', 'apikey'].includes(account.type)"
+        v-model="longSessionCompression"
+      />
 
       <!-- Codex 指纹收敛模式（仅 OpenAI OAuth） -->
       <div
@@ -3700,6 +3712,7 @@ import type {
   Group,
   CheckMixedChannelResponse,
   OpenAICompactMode,
+  CodexLongSessionCompressionMode,
   OpenAIResponsesMode,
   OpenAIEndpointCapability,
   OllamaCloudUsageState,
@@ -3713,11 +3726,13 @@ import type {
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
+import CodexLongSessionCompression from './CodexLongSessionCompression.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
 import OpenAIRequestTimezoneField from '@/components/account/OpenAIRequestTimezoneField.vue'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
+import FirstTokenAccountPolicy from '@/components/account/FirstTokenAccountPolicy.vue'
 import {
   OPENAI_IMAGE_SIZE_TIERS,
   applyOpenAIImageSizeTiersToExtra,
@@ -4494,6 +4509,9 @@ const customBaseUrl = ref('')
 // OpenAI 自动透传开关（OAuth/API Key）
 const bpsSettings = ref(readBPSSettings())
 const openaiPassthroughEnabled = ref(false)
+const firstTokenDisconnect = ref('')
+const firstTokenInitialDisconnect = ref('')
+const firstTokenRelay = ref(false)
 const openaiPassthroughModelFilterEnabled = ref(false)
 // OpenAI Codex namespace 工具摊平兼容开关（仅 OAuth），缺省关闭即原样保留
 const openaiFlattenNamespacesEnabled = ref(false)
@@ -4529,6 +4547,7 @@ const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OF
 const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAppServerEnabled = ref(false)
 const codexRequestCompressionEnabled = ref(false)
+const longSessionCompression = ref<CodexLongSessionCompressionMode>('inherit')
 type CodexFingerprintMode = 'off' | 'device' | 'session' | 'full'
 const codexFingerprintMode = ref<CodexFingerprintMode>('full')
 const codexFingerprintConvergence = ref(true)
@@ -5169,6 +5188,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   codexCLIOnlyEnabled.value = false
   codexCLIOnlyAppServerEnabled.value = false
   codexRequestCompressionEnabled.value = false
+  longSessionCompression.value = 'inherit'
   codexFingerprintMode.value = 'full'
   codexFingerprintConvergence.value = true
   codexImageToolMode.value = 'inherit'
@@ -5179,6 +5199,12 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   openaiRequestTimezone.value = ''
   openaiRequestTimezoneInitial.value = ''
   if (newAccount.platform === 'openai' && (newAccount.type === 'oauth' || newAccount.type === 'setup-token' || newAccount.type === 'apikey')) {
+    const policy = extra?.first_token_disconnect_policy
+    const legacy = extra?.cancel_upstream_on_client_disconnect
+    firstTokenDisconnect.value = typeof policy === 'string' && ['always', 'never', 'legacy', 'before_first'].includes(policy)
+      ? policy : typeof legacy === 'boolean' ? (legacy ? 'always' : 'never') : ''
+    firstTokenInitialDisconnect.value = firstTokenDisconnect.value
+    firstTokenRelay.value = newAccount.type === 'apikey' && extra?.first_token_relay_enabled === true
     openaiPassthroughEnabled.value = extra?.openai_passthrough === true || extra?.openai_oauth_passthrough === true
     openaiPassthroughModelFilterEnabled.value = extra?.openai_passthrough_model_filter === true
     openaiFlattenNamespacesEnabled.value =
@@ -5190,6 +5216,10 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       ? readPlanType(newAccount.credentials as Record<string, unknown> | undefined)
       : ''
     openAICompactMode.value = (extra?.openai_compact_mode as OpenAICompactMode) || 'auto'
+    const encoding = extra?.codex_long_session_compression
+    if (encoding === 'off' || encoding === 'auto' || encoding === 'zstd' || encoding === 'gzip') {
+      longSessionCompression.value = encoding
+    }
     if (newAccount.type === 'apikey') {
       openAIResponsesMode.value = normalizeOpenAIResponsesMode(extra?.openai_responses_mode)
       openAIEndpointCapabilities.value = readOpenAIEndpointCapabilities(
@@ -6804,6 +6834,15 @@ const handleSubmit = async () => {
       const newExtra: Record<string, unknown> = { ...currentExtra }
       const hadCodexCLIOnlyEnabled = currentExtra.codex_cli_only === true
       const hadCodexRequestCompression = currentExtra.codex_request_compression === true
+      if (firstTokenInitialDisconnect.value !== firstTokenDisconnect.value) {
+        delete newExtra.cancel_upstream_on_client_disconnect
+        if (firstTokenDisconnect.value) newExtra.first_token_disconnect_policy = firstTokenDisconnect.value
+        else delete newExtra.first_token_disconnect_policy
+      }
+      if (props.account.type === 'apikey') {
+        if (firstTokenRelay.value) newExtra.first_token_relay_enabled = true
+        else if (currentExtra.first_token_relay_enabled === true) newExtra.first_token_relay_enabled = false
+      }
       if (props.account.type === 'oauth' || props.account.type === 'setup-token') {
         newExtra.openai_oauth_responses_websockets_v2_mode = openaiOAuthResponsesWebSocketV2Mode.value
         newExtra.openai_oauth_responses_websockets_v2_enabled = isOpenAIWSModeEnabled(openaiOAuthResponsesWebSocketV2Mode.value)
@@ -6836,6 +6875,11 @@ const handleSubmit = async () => {
         newExtra[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY] = true
       } else {
         delete newExtra[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY]
+      }
+      if (longSessionCompression.value === 'inherit' || geminiCompatible.value) {
+        delete newExtra.codex_long_session_compression
+      } else {
+        newExtra.codex_long_session_compression = longSessionCompression.value
       }
       if (openAICompactMode.value === 'auto') {
         delete newExtra.openai_compact_mode

@@ -155,6 +155,16 @@ func (s *OpenAIGatewayService) setStickySessionAccountID(ctx context.Context, gr
 	if s == nil || s.cache == nil || accountID <= 0 {
 		return nil
 	}
+	if a := firstTokenAffinityFrom(ctx); a != nil && len(a.avoid) > 0 && a.group == derefGroupID(groupID) && a.session == sessionHash {
+		a.mu.Lock()
+		a.pending = &firstTokenStickyWrite{service: s, account: accountID, ttl: ttl}
+		a.mu.Unlock()
+		return nil
+	}
+	return s.persistStickySessionAccountID(ctx, groupID, sessionHash, accountID, ttl)
+}
+
+func (s *OpenAIGatewayService) persistStickySessionAccountID(ctx context.Context, groupID *int64, sessionHash string, accountID int64, ttl time.Duration) error {
 	primaryKey := s.openAISessionCacheKey(sessionHash)
 	if primaryKey == "" {
 		return nil

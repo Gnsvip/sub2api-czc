@@ -236,13 +236,13 @@ type SystemSettings struct {
 	SubscriptionEnabled bool `json:"subscription_enabled"`
 
 	// Model Plaza feature (public group/model pricing showcase)
-	ModelPlazaEnabled       bool   `json:"model_plaza_enabled"`
-	ModelPlazaRequireAuth   bool   `json:"model_plaza_require_auth"`
-	ModelPlazaDescription   string `json:"model_plaza_description"`
+	ModelPlazaEnabled     bool   `json:"model_plaza_enabled"`
+	ModelPlazaRequireAuth bool   `json:"model_plaza_require_auth"`
+	ModelPlazaDescription string `json:"model_plaza_description"`
 
 	ModelPlazaVisibleModels PlazaVisibleModels `json:"model_plaza_visible_models"`
 
-	PluginManagementEnabled bool   `json:"plugin_management_enabled"`
+	PluginManagementEnabled bool `json:"plugin_management_enabled"`
 
 	// Claude Code version check
 	MinClaudeCodeVersion string
@@ -510,8 +510,28 @@ func (cfg WeChatConnectOAuthConfig) AppSecretForMode(mode string) string {
 	return strings.TrimSpace(firstNonEmpty(cfg.OpenAppSecret, cfg.LegacyAppSecret))
 }
 
-// StreamTimeoutSettings 流超时处理配置（仅控制超时后的处理方式，超时判定由网关配置控制）
+// FirstTokenSettings applies to OpenAI Responses over HTTP/SSE and WebSocket.
+// nil inherits the next level. An explicit zero disables the deadline.
+type FirstTokenSettings struct {
+	TimeoutSeconds      *int           `json:"timeout_seconds"`
+	GroupTimeoutSeconds map[int64]*int `json:"group_timeout_seconds"`
+	RetryEnabled        bool           `json:"retry_enabled"`
+	// Existing single-timeout settings continue to cover both tiers until edited.
+	SplitByEffort                 bool             `json:"split_by_effort,omitempty"`
+	HighEffortTimeoutSeconds      *int             `json:"high_effort_timeout_seconds"`
+	GroupHighEffortTimeoutSeconds map[int64]*int   `json:"group_high_effort_timeout_seconds"`
+	BudgetSeconds                 *int             `json:"budget_seconds"`
+	GroupBudgetSeconds            map[int64]*int   `json:"group_budget_seconds"`
+	HighEffortBudgetSeconds       *int             `json:"high_effort_budget_seconds"`
+	GroupHighEffortBudgetSeconds  map[int64]*int   `json:"group_high_effort_budget_seconds"`
+	DisconnectPolicy              string           `json:"disconnect_policy"`
+	GroupDisconnectPolicy         map[int64]string `json:"group_disconnect_policy"`
+	RelayEnabled                  bool             `json:"relay_enabled"`
+}
+
+// StreamTimeoutSettings keeps account penalties independent of request timeouts.
 type StreamTimeoutSettings struct {
+	FirstToken *FirstTokenSettings `json:"first_token,omitempty"`
 	// Enabled 是否启用流超时处理
 	Enabled bool `json:"enabled"`
 	// Action 超时后的处理方式: "temp_unsched" | "error" | "none"

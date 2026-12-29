@@ -1149,12 +1149,15 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
   it('shows the Codex request compression toggle only for OpenAI OAuth accounts', async () => {
     const wrapper = mountModal()
     await selectButtonByText(wrapper, 'OpenAI')
+    expect(wrapper.find('[data-testid="account-first-token-relay"]').exists()).toBe(false)
+    expect((wrapper.get('[data-testid="account-first-token-disconnect"]').element as HTMLSelectElement).value).toBe('')
 
     expect(wrapper.find('[data-testid="create-codex-request-compression-toggle"]').exists()).toBe(
       true
     )
 
     await selectButtonByText(wrapper, 'API Key')
+    expect((wrapper.get('[data-testid="account-first-token-relay"]').element as HTMLInputElement).checked).toBe(false)
     expect(wrapper.find('[data-testid="create-codex-request-compression-toggle"]').exists()).toBe(
       false
     )
@@ -1167,17 +1170,44 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(importCodexSessionMock.mock.calls[0]?.[0]?.extra).not.toHaveProperty(
       'codex_request_compression'
     )
+    expect(importCodexSessionMock.mock.calls[0]?.[0]?.extra).not.toHaveProperty('codex_long_session_compression')
 
     importCodexSessionMock.mockClear()
     const wrapper = mountModal()
     await selectButtonByText(wrapper, 'OpenAI')
     await wrapper.get('[data-testid="create-codex-request-compression-toggle"]').trigger('click')
+    await wrapper.get('[data-testid="codex-long-session-compression"]').setValue('off')
     await wrapper.get('form#create-account-form input[type="text"]').setValue('Codex import')
     await wrapper.get('form#create-account-form').trigger('submit.prevent')
     await wrapper.get('[data-testid="import-codex-session"]').trigger('click')
     await flushPromises()
 
     expect(importCodexSessionMock.mock.calls[0]?.[0]?.extra?.codex_request_compression).toBe(true)
+    expect(importCodexSessionMock.mock.calls[0]?.[0]?.extra?.codex_long_session_compression).toBe('off')
+  })
+
+  it('keeps long session compression specific to the chosen OpenAI account type', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    const selector = '[data-testid="codex-long-session-compression"]'
+    await wrapper.get(selector).setValue('auto')
+    await selectButtonByText(wrapper, 'API Key')
+    expect(wrapper.get<HTMLSelectElement>(selector).element.value).toBe('inherit')
+    await wrapper.get(selector).setValue('gzip')
+    await wrapper.get('[data-testid="account-first-token-disconnect"]').setValue('before_first')
+    await wrapper.get('[data-testid="account-first-token-relay"]').setValue(true)
+    expect(wrapper.text()).toContain('admin.accounts.openai.longSessionEncodingWarning')
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('compatible')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('test-key')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock.mock.calls[0]?.[0]?.extra).toMatchObject({
+      codex_long_session_compression: 'gzip',
+      first_token_disconnect_policy: 'before_first',
+      first_token_relay_enabled: true
+    })
+    expect(createAccountMock.mock.calls[0]?.[0]?.extra).not.toHaveProperty('codex_request_compression')
+    wrapper.unmount()
   })
 
   it('shows and submits Codex video_read bridge override for OpenAI OAuth and explicit opt-in for OpenAI API Key accounts', async () => {
@@ -1226,6 +1256,7 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     await selectButtonByText(anthropicWrapper, 'Anthropic')
     await selectButtonByText(anthropicWrapper, 'admin.accounts.claudeConsole')
     expect(anthropicWrapper.find('[data-testid="create-codex-video-read-bridge-select"]').exists()).toBe(false)
+    expect(anthropicWrapper.find('[data-testid="codex-long-session-compression"]').exists()).toBe(false)
     anthropicWrapper.unmount()
   })
 

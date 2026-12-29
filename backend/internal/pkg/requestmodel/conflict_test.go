@@ -377,3 +377,22 @@ func TestConflictingFieldMultipartPreambleAndMalformedParts(t *testing.T) {
 	_, conflict = ConflictingField(contentType, body)
 	require.False(t, conflict, "filename* must not be treated as an extended field name")
 }
+
+func TestCodexLongSessionScalarObserver(t *testing.T) {
+	for _, raw := range []string{
+		`{"input":[{"content":[{"image_url":"data:image/png;base64,AAAA","type":"input_image"}],"role":"user"},{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,current"}]}]}`,
+		`{"input":[{"role":"user","role":"assistant"}]}`,
+		`{"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AAAA"}]},`,
+		`{"input":[{"role":"user","content":"broken`,
+	} {
+		stats := new(ResponseInputStats)
+		before, conflict := ConflictingField("application/json", []byte(raw))
+		after, withStats := ConflictingFieldWithStats("application/json", []byte(raw), stats)
+		if before != after || conflict != withStats {
+			t.Fatal("observer changed validation")
+		}
+		if strings.Contains(raw, "current") && stats.HistoryImageBytes != 4 {
+			t.Fatalf("expected 4 historical bytes, got %d", stats.HistoryImageBytes)
+		}
+	}
+}

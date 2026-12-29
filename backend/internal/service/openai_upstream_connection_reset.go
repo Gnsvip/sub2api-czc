@@ -116,7 +116,7 @@ func openAIUpstreamResetRetryAllowed(
 	outputSizeBefore int,
 	connectionReset bool,
 ) bool {
-	if !connectionReset {
+	if !connectionReset || CodexReplayProtected(clientCtx) {
 		return false
 	}
 	if c == nil || c.Writer == nil || req == nil || req.GetBody == nil {

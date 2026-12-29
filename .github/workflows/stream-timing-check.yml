@@ -77,6 +77,14 @@ jobs:
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
+      - name: Verify streaming deadlines across two loopback Nginx proxies
+        working-directory: backend
+        env:
+          SUB2API_TEST_FIRST_TOKEN_NGINX: '1'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends nginx
+          go test -tags=unit ./internal/service ./internal/handler -count=1 -run 'FirstToken|FirstOutput|TestOpenAIResponsesPreoutputWire' -v
       - name: Check diagnostic formatting
         working-directory: backend
         run: |

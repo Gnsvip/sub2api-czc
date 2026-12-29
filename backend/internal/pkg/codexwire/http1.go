@@ -234,7 +234,12 @@ func writeHTTP1Request(ctx context.Context, conn net.Conn, method, path, host st
 	if headerTimeout > 0 {
 		_ = conn.SetDeadline(time.Now().Add(headerTimeout))
 	}
-	if _, err := conn.Write(wire); err != nil {
+	finish := beginUpload(ctx)
+	n, err := conn.Write(wire)
+	if finish != nil {
+		finish(max(0, n-(len(wire)-len(body)))) // Exclude request line and headers.
+	}
+	if err != nil {
 		return fail(err)
 	}
 	br := bufio.NewReader(conn)

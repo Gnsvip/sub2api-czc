@@ -1,11 +1,14 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestOpenAIWSDeltaRecorderTerminalOutputBaseline(t *testing.T) {
@@ -101,6 +104,10 @@ func TestOpenAIWSDeltaCheckpointInvalidatedByEveryWrite(t *testing.T) {
 		captured := &openAIWSCaptureConn{closed: failed}
 		conn := newOpenAIWSConn("checkpoint", 1, captured, nil)
 		conn.deltaCheckpoint.Store(&openAIWSDeltaChainState{ResponseID: "resp_old"})
+		conn.bindCodexWSAnchor("owner", "resp_old")
+		require.True(t, conn.ownsCodexWSAnchor("owner", "resp_old"))
+		require.False(t, conn.ownsCodexWSAnchor("other", "resp_old"))
+		require.False(t, conn.ownsCodexWSAnchor("owner", "resp_other"))
 		err := conn.writeJSON(map[string]any{"type": "response.create", "generate": false}, context.Background())
 		if failed {
 			require.Error(t, err)
@@ -108,6 +115,85 @@ func TestOpenAIWSDeltaCheckpointInvalidatedByEveryWrite(t *testing.T) {
 			require.NoError(t, err)
 		}
 		require.Nil(t, conn.deltaCheckpoint.Load(), "prewarm/native/failed writes all supersede the old socket checkpoint")
+		require.False(t, conn.ownsCodexWSAnchor("owner", "resp_old"))
 		_ = captured.Close()
+	}
+}
+
+func TestOpenAIWSDeltaSmartScope(t *testing.T) {
+	c, _ := httpBridgeContext("")
+	body := []byte(`{"model":"gpt-5.1","input":[]}`)
+	require.Empty(t, codexWSDeltaScope(c, body, "execution", ""), "no authenticated user")
+	c.Set("api_key", &APIKey{ID: 123, UserID: 456})
+	require.Empty(t, codexWSDeltaScope(c, body, "execution", ""), "no explicit HTTP session")
+	native := codexWSDeltaScope(c, body, "socket", "gpt-5.1")
+	require.NotEmpty(t, native)
+	require.Equal(t, native, codexWSDeltaScope(c, []byte(`{"input":[],"previous_response_id":"resp_a"}`), "socket", "gpt-5.1"))
+	require.NotEqual(t, native, codexWSDeltaScope(c, body, "other-socket", "gpt-5.1"))
+	c.Request.Header.Set("session-id", "explicit-session")
+	owner := codexWSDeltaScope(c, body, "execution", "")
+	require.NotEmpty(t, owner)
+	for _, changed := range []string{
+		`{"model":"gpt-5.1","input":[],"stream_id":"worker"}`,
+		`{"model":"gpt-5.1","input":[],"client_metadata":{"forked_from_thread_id":"fork"}}`,
+		`{"model":"gpt-5.1","input":[],"client_metadata":{"parent_thread_id":"parent"}}`,
+		`{"model":"gpt-5.1","input":[],"client_metadata":{"window_id":"other"}}`,
+	} {
+		scope := codexWSDeltaScope(c, []byte(changed), "execution", "")
+		require.NotEmpty(t, scope)
+		require.NotEqual(t, owner, scope)
+	}
+	for _, invalid := range []string{
+		`{"model":"gpt-5.1","input":[],"previous_response_id":"resp_client"}`,
+		`{"model":"gpt-5.1","input":[],"input":[]}`,
+		`{"model":"gpt-5.1","input":[],"conversation":"conv"}`,
+	} {
+		require.Empty(t, codexWSDeltaScope(c, []byte(invalid), "execution", ""))
+	}
+}
+
+func TestOpenAIWSDeltaSmartRejection(t *testing.T) {
+	for _, event := range []string{
+		`{"error":{"code":"previous_response_not_found"},"usage":{"input_tokens":5}}`,
+		`{"error":{"code":"previous_response_not_found"},"response":{"output":[{}]}}`,
+		`{"error":{"code":"previous_response_not_found","code":"server_error"}}`,
+		`{"error":{"code":"previous_response_not_found"},"response":{"status":"completed"}}`,
+	} {
+		require.False(t, codexWSDeltaRejected([]byte(event), gjson.Get(event, "error")))
+	}
+	require.True(t, codexWSProtocolRejected([]byte(`{"error":{"code":"websocket_not_supported"}}`)))
+	require.False(t, codexWSProtocolRejected([]byte(`{"error":{"message":"websocket unsupported"}}`)))
+	require.False(t, codexWSProtocolRejected([]byte(`{"error":{"code":"upgrade_required"},"usage":{"input_tokens":5}}`)))
+}
+
+func TestOpenAIWSDeltaSmartHistoricalImagesAndToolOutput(t *testing.T) {
+	// Synthetic Base64 text only. No image leaves this in-process comparison.
+	const mib = 1 << 20
+	image := `{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,` + strings.Repeat("A", mib) + `"}]}`
+	tool := `{"type":"function_call_output","call_id":"call_lookup","output":"` + strings.Repeat("x", 2*mib) + `"}`
+	body := autoContinuationBody(true, image, image, autoContinuationCall, tool, autoContinuationAnswer, image)
+	require.Equal(t, int64(2*mib), CodexHistoricalImageBytes(body))
+	items := openAIWSExtractRawInputItems(body)
+	require.Len(t, items, 8)
+	baseline, reason := openAIWSDeltaInputSnapshot(items[:7])
+	require.Empty(t, reason)
+	checkpoint := &openAIWSDeltaChainState{ResponseID: "resp_images", AccountID: 1, FieldsFP: "fp", BaselineHashes: baseline}
+	resolve := func() openAIWSDeltaDecision {
+		hashes, why := openAIWSDeltaInputSnapshot(items)
+		require.Empty(t, why)
+		return resolveOpenAIWSDeltaWithHashes(checkpoint, 1, "fp", items, hashes)
+	}
+	decision := resolve()
+	require.True(t, decision.Delta, decision.Reason)
+	require.Len(t, decision.TailItems, 1)
+	require.True(t, bytes.Equal(decision.TailItems[0], []byte(image)), "even an identical current screenshot must be sent in full")
+	t.Logf("synthetic repetitive WS input: complete_json_bytes=%d new_image_item_bytes=%d", len(body), len(decision.TailItems[0]))
+	for _, idx := range []int{2, 5} {
+		original := items[idx]
+		changed := bytes.Clone(original)
+		changed[len(changed)/2] = 'B'
+		items[idx] = changed
+		require.False(t, resolve().Delta, "a changed screenshot or tool result must invalidate the prefix")
+		items[idx] = original
 	}
 }

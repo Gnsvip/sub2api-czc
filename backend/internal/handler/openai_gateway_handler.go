@@ -485,12 +485,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 	legacyCompact := service.IsOpenAIResponsesCompactPath(c)
-	nativeV2 := isBareOpenAIResponsesPath(c) && isOpenAIRemoteCompactionV2Request(body)
-	if nativeV2 {
-		// 原生 v2 压缩出站前补注 x-codex-beta-features: remote_compaction_v2，
-		// 与真实 Codex 线型一致（网关链剥头后本级负责恢复，#5586）。
-		service.MarkOpenAINativeCompactionV2(c)
-	}
+	nativeV2 := service.IsOpenAINativeCompactionV2(c)
+
 	// body-signal compact：上游 unary 等待期间向下游发 SSE 注释行心跳，防止
 	// 反向代理空闲超时掐断长压缩连接（#3887）。首拍延迟一个心跳间隔，快速
 	// 失败仍走 JSON+状态码链路；未标记客户端流式或间隔为 0 时是 no-op。
@@ -683,12 +679,27 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	if videoHandled {
 		return
 	}
+	if !imageIntent && !videoRead && !legacyCompact && !nativeV2 {
+		middleware2.ActivateSmallCodexTurn(c, reqModel)
+	}
 
 	service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(requestStart).Milliseconds())
 	routingStart := time.Now()
 	slowTiming.SetRequest(subject.UserID, apiKey.ID, reqStream)
 	slowTiming.MarkRouting()
 
+	// Limit this policy to streaming OpenAI Responses. Compaction, media,
+	// composite pools and other platforms retain their existing contracts.
+	var stopFirstTokenQueue func()
+	if reqStream && requestPlatform == service.PlatformOpenAI && !imageIntent && !videoRead && !legacyCompact && !nativeV2 && !compositePoolAttemptPolicyApplies(c, apiKey) {
+		stopQueue, finish, prepareErr := h.gatewayService.PrepareFirstTokenTurn(c, apiKey, forwardModel, clientRequestedModel(c, reqModel), forwardBody)
+		if prepareErr != nil {
+			h.handleStreamingAwareError(c, http.StatusConflict, "first_token_relay_rejected", "Unable to verify or reserve this relay request", streamStarted)
+			return
+		}
+		stopFirstTokenQueue = stopQueue
+		defer finish()
+	}
 	userReleaseFunc, acquired := h.acquireResponsesUserSlot(c, subject.UserID, subject.Concurrency, reqStream, &streamStarted, reqLog)
 	if !acquired {
 		return
@@ -740,6 +751,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 
 	// Generate session hash (header first; fallback to prompt_cache_key)
 	sessionHash := h.gatewayService.GenerateSessionHash(c, sessionHashBody)
+	c.Request = c.Request.WithContext(h.gatewayService.FirstTokenSession(c.Request.Context(), c, apiKey, sessionHash, forwardBody))
 	if h.rejectIfCyberSessionBlocked(c, apiKey, sessionHashBody, reqModel, cyberBlockFormatResponses) {
 		return
 	}
@@ -753,6 +765,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	videoCompatSkipCount := 0
 	const maxVideoCompatSkips = 64
 	firstOutputTimeoutSwitchCount := 0
+	var retryFromAccount int64
+	var retryFromRequest string
 	profitVetoCount := 0
 	failedAccountIDs := make(map[int64]struct{})
 	sameAccountRetryCount := make(map[int64]int)
@@ -799,6 +813,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 
 	for {
+		if service.FirstTokenBudgetExpired(c.Request.Context()) {
+			h.handleStreamingAwareError(c, http.StatusGatewayTimeout, "first_output_timeout", "Waiting budget exhausted before dispatch", streamStarted || c.Writer.Written())
+			return
+		}
 		// Streaming Forward intentionally detaches the upstream request so usage can
 		// be drained after a disconnect. Re-check the client context before every
 		// account attempt so a canceled request never starts a failover replay.
@@ -1090,9 +1108,50 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				defer workingLease.ReleaseAll()
 				forwardCtx = openaivideo.WithWorkingLease(forwardCtx, workingLease)
 			}
-			return h.gatewayService.Forward(forwardCtx, c, account, attemptBody)
+			if retryFromAccount != 0 {
+				reqLog.Warn("openai.first_token_timeout_retry",
+					zap.Int64("from_account_id", retryFromAccount), zap.Int64("account_id", account.ID),
+					zap.String("previous_upstream_request_id", retryFromRequest), zap.Int("switch_count", switchCount))
+			}
+			if stopFirstTokenQueue != nil {
+				stopFirstTokenQueue()
+				stopFirstTokenQueue = nil
+				ok, claimErr := h.gatewayService.ClaimFirstTokenTurn(c, body)
+				if claimErr != nil || !ok {
+					if claimErr != nil && !errors.Is(claimErr, service.ErrFirstTokenEvidenceConflict) && !errors.Is(claimErr, service.ErrFirstTokenInvalidEvidence) {
+						h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "idempotency_unavailable", "Could not reserve idempotency key", streamStarted)
+					} else {
+						h.handleStreamingAwareError(c, http.StatusConflict, "idempotency_conflict", "Idempotency key already used or invalid. Check the original request before submitting again.", streamStarted)
+					}
+					return nil, service.ErrFirstTokenEvidenceConflict
+				}
+			}
+			if service.FirstTokenBudgetExpired(forwardCtx) || forwardCtx.Err() != nil {
+				h.handleStreamingAwareError(c, http.StatusGatewayTimeout, "first_output_timeout", "Waiting budget exhausted before dispatch", streamStarted || c.Writer.Written())
+				return nil, context.DeadlineExceeded
+			}
+			return h.gatewayService.ForwardFirstTokenTurn(forwardCtx, c, account, attemptBody)
 		}()
 		slowTiming.MarkForwardEnd()
+		if errors.Is(err, service.ErrFirstTokenEvidenceConflict) || (err == context.DeadlineExceeded && service.FirstTokenBudgetExpired(c.Request.Context())) {
+			return
+		}
+		if retryFromAccount != 0 && videoSlotErr == nil {
+			var requestID string
+			var failure *service.UpstreamFailoverError
+			if result != nil {
+				requestID = service.FirstTokenRequestID(account, result.UpstreamHeaders)
+				if requestID == "" {
+					requestID = result.RequestID
+				}
+			} else if errors.As(err, &failure) {
+				requestID = service.FirstTokenRequestID(account, failure.ResponseHeaders)
+			}
+			reqLog.Info("openai.first_token_timeout_retry_result", zap.Int64("from_account_id", retryFromAccount),
+				zap.String("previous_upstream_request_id", retryFromRequest), zap.Int64("account_id", account.ID),
+				zap.String("upstream_request_id", requestID), zap.Bool("success", err == nil))
+			retryFromAccount = 0
+		}
 		if videoSlotErr != nil {
 			h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "server_error", videoSlotErr.Error(), streamStarted)
 			return
@@ -1200,6 +1259,20 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						)
 						return
 					}
+					if failoverErr.IsOpenAIRequestBodyTooLarge() {
+						service.RecordCodexUpstream413(c.Request.Context())
+					}
+					if service.CodexLongSessionActive(c.Request.Context()) && (failoverErr.IsOpenAIRequestBodyTooLarge() || failoverErr.StatusCode == http.StatusUnsupportedMediaType) {
+						h.handleFailoverExhausted(c, failoverErr, streamStarted || c.Writer.Written())
+						return
+					}
+					if service.CodexUnsafeReplay(c.Request.Context()) {
+						submitResponsesUsage(result)
+						if !service.IsResponseCommitted(c) {
+							h.handleStreamingAwareErrorWithCode(c, http.StatusConflict, "invalid_request_error", "delivery_unknown", "Upstream execution may have started. Check the previous turn before resubmitting.", streamStarted || c.Writer.Written(), false)
+						}
+						return
+					}
 					if !openAIForwardMayFailover(c, writerSizeBeforeForward, failoverErr) {
 						h.gatewayService.ObserveOpenAIAccountHealthFailure(c.Request.Context(), account, err)
 						h.handleFailoverExhausted(c, failoverErr, true)
@@ -1272,6 +1345,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
 						return
 					}
+					if failoverErr.Reason == service.OpenAIHTTPFirstTokenTimeoutReason {
+						retryFromAccount = account.ID
+						retryFromRequest = service.FirstTokenRequestID(account, failoverErr.ResponseHeaders)
+					}
 					failoverSwitchFields := []zap.Field{
 						zap.Int64("account_id", account.ID),
 						zap.Int("upstream_status", failoverErr.StatusCode),
@@ -1333,6 +1410,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 
 		// 使用量记录通过有界 worker 池提交，避免请求热路径创建无界 goroutine。
 		submitResponsesUsage(result)
+		if err == nil && result != nil && !result.ClientDisconnect && !result.ClientInterrupted && result.SucceededForScheduling() {
+			service.MarkCodexHTTPSuccess(c)
+		}
 		reqLog.Debug("openai.request_completed",
 			zap.Int64("account_id", account.ID),
 			zap.Int("switch_count", switchCount),
@@ -1388,7 +1468,10 @@ func (h *OpenAIGatewayHandler) normalizeOpenAIResponsesCompactRequest(c *gin.Con
 		} else if changed {
 			body = normalized
 		}
-		if isOpenAIRemoteCompactionV2Request(body) {
+		// The trigger was already checked on this bare path. Retain the
+		// native streaming decision rather than rescanning the full history.
+		if stream, valid := parseOpenAICompatibleStream(body); valid && stream {
+			service.MarkOpenAINativeCompactionV2(c)
 			return body, true
 		}
 		c.Request.URL.Path = strings.TrimRight(c.Request.URL.Path, "/") + "/compact"
@@ -3260,6 +3343,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, fmt.Sprintf("response.create payload declares field %.64q more than once", field))
 		return
 	}
+	wsPolicy := service.RefreshCodexWebSocketPolicy(ctx)
+	const wsSizeAdvice = "Request too large. Use HTTP /compact with a supported client or start a new session."
+	if !service.CodexWSBodyAllowed(wsPolicy, firstMessage, reqModel) {
+		closeOpenAIClientWS(wsConn, coderws.StatusMessageTooBig, wsSizeAdvice)
+		return
+	}
 	// Keep the client model in the frame for admission, response identity and usage.
 	// Apply the resolved upstream model through MapRequestModel on every turn.
 	wsRouteModel := reqModel
@@ -3845,6 +3934,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					middleware2.MarkIngressRejected(c, middleware2.IngressRejectConflictingRequestFields)
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("websocket request payload declares field %.64q more than once", field), nil)
 				}
+				if !service.CodexWSBodyAllowed(service.RefreshCodexWebSocketPolicy(ctx), payload, model) {
+					return service.NewOpenAIWSClientCloseError(coderws.StatusMessageTooBig, wsSizeAdvice, nil)
+				}
 				if decision := h.checkContentModerationStage(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, model, payload, "subsequent_turn"); decision != nil && !decision.Allowed {
 					writeContentModerationGateWSError(ctx, wsConn, decision)
 					return service.NewOpenAIWSClientCloseError(contentModerationWSCloseStatus(decision), contentModerationWSCloseReason(decision), nil)
@@ -4413,6 +4505,13 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		return
 	}
 	applyRateLimitRetryAfter(c, failoverErr, h.cfg)
+	if failoverErr.StatusCode == http.StatusUnsupportedMediaType && c.Request != nil && service.CodexLongSessionActive(c.Request.Context()) {
+		if h.applyOpenAIFailoverPassthroughRule(c, failoverErr.StatusCode, failoverErr.ResponseBody, streamStarted) {
+			return
+		}
+		h.handleStreamingAwareErrorWithCode(c, http.StatusUnsupportedMediaType, "invalid_request_error", "unsupported_media_type", "Upstream rejected the request encoding. Check the upstream compression setting.", streamStarted, false)
+		return
+	}
 	if failoverErr.IsOpenAIRequestBodyTooLarge() {
 		// An operator-configured passthrough rule wins over the built-in body
 		// limit mapping below. Failover on 413 exists because different
@@ -4426,6 +4525,10 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 			return
 		}
 		service.SetOpsUpstreamError(c, http.StatusRequestEntityTooLarge, service.OpenAIRequestBodyTooLargeClientMessage, "")
+		if c.Request != nil && service.CodexLongSessionActive(c.Request.Context()) {
+			h.handleStreamingAwareErrorWithCode(c, http.StatusRequestEntityTooLarge, "invalid_request_error", "request_too_large", "Upstream rejected the payload size. Use /compact if supported, reduce local history, or start a new session. Do not resend the same body.", streamStarted, false)
+			return
+		}
 		switch {
 		case inboundIsResponses(c) && !streamStarted:
 			service.WriteOpenAIResponsesContextLengthExceeded(c, "")

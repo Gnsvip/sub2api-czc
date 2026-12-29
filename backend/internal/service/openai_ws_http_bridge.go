@@ -15,6 +15,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
+	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -530,6 +531,38 @@ func buildOpenAIWSHTTPBridgeFailedEvent(responseID, model string, createdAt int6
 	return body
 }
 
+// The downstream connection is already upgraded. Reuse the HTTP deadline
+// primitives, but never run the HTTP SSE writer on a WebSocket or return a
+// failover error for a timed-out request that the provider may have accepted.
+func (s *OpenAIGatewayService) wsHTTPBridgeFirstTokenGuard(ctx context.Context, c *gin.Context, account *Account, start time.Time, body []byte, model, actualModel, imageBillingModel string) openAIWSFirstTokenGuard {
+	if account.Platform != PlatformOpenAI || imageBillingModel != "" || isOpenAIResponsesCompactPath(c) || HasCompactionTriggerInInput(body) {
+		return openAIWSFirstTokenGuard{}
+	}
+	if c != nil {
+		if group := apiKeyGroup(getAPIKeyFromContext(c)); group != nil && group.Platform != "" && group.Platform != PlatformOpenAI {
+			return openAIWSFirstTokenGuard{}
+		}
+	}
+	g := s.wsFirstTokenGuard(ctx, c, account, start, model, firstTokenEffort(body, actualModel))
+	g.upstreamModel = actualModel
+	return g
+}
+
+func (s *OpenAIGatewayService) wsHTTPBridgeFirstTokenTimeout(ctx context.Context, c *gin.Context, account *Account, g openAIWSFirstTokenGuard, resp *http.Response, phase, responseID string, sent bool) error {
+	var headers http.Header
+	if resp != nil {
+		headers = resp.Header
+		if resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+	}
+	s.recordFirstOutputTimeout(ctx, c, account, opsUpstreamProxyID(account), opsUpstreamProxyName(account), g.start,
+		g.model, g.effort, g.deadline.Sub(g.start), phase, headers, true,
+		fmt.Sprintf(" transport=ws_http_bridge sent=%t cancel_requested=%t retry_allowed=false response_id=%q", sent, sent, truncateUTF8(responseID, maxUsageUpstreamRequestIDLen)))
+	s.recordWSFirstTokenException(ctx, c, account, g, responseID, sent, true)
+	return NewOpenAIWSClientCloseError(coderws.StatusGoingAway, "upstream produced no semantic output; please reconnect", nil)
+}
+
 func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	ctx context.Context,
 	c *gin.Context,
@@ -558,6 +591,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	if writeClientMessage == nil {
 		return nil, errors.New("client websocket writer is nil")
 	}
+	// Normalization and explicit field-rejection retries consume the same
+	// turn budget. Keep the existing usage duration and TTFT origin below.
+	budgetStart := time.Now()
 	responseModelObserver := &upstreamResponseModelObserver{}
 
 	body, err := prepareOpenAIWSHTTPBridgeBody(account, payload)
@@ -673,15 +709,61 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		c.Set("openai_ws_http_bridge", true)
 	}
 
+	guard := s.wsHTTPBridgeFirstTokenGuard(ctx, c, account, budgetStart, body, originalModel, actualModel, imageBillingModel)
+	guarded := !guard.deadline.IsZero()
+	unknownDelivery := func(responseID string) error {
+		s.recordWSFirstTokenException(ctx, c, account, guard, responseID, true, false)
+		return NewOpenAIWSClientCloseError(coderws.StatusGoingAway, "upstream delivery unknown; please reconnect", nil)
+	}
 	turnStart := time.Now()
 	rejectedFieldRetryState := newOpenAIResponsesRejectedFieldRetryState(body)
 	var resp *http.Response
+	var stopDeadline func() bool
 	for {
 		upstreamReq, buildErr := buildUpstreamRequest(body)
 		if buildErr != nil {
 			return nil, buildErr
 		}
+		var wait *openAIFirstOutputHeaderGuard
+		if guarded {
+			if guard.expired() {
+				if upstreamReq.Body != nil {
+					_ = upstreamReq.Body.Close()
+				}
+				return nil, s.wsHTTPBridgeFirstTokenTimeout(ctx, c, account, guard, nil, "before_dispatch", "", false)
+			}
+			var requestCtx context.Context
+			requestCtx, wait = newOpenAIFirstOutputHeaderGuard(upstreamReq.Context(), guard.deadline)
+			upstreamReq = upstreamReq.WithContext(requestCtx)
+		}
 		resp, err = s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+		if wait != nil {
+			expired := wait.stopHeaderWait() || guard.expired()
+			if err != nil && (errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "timeout awaiting response headers")) {
+				expired = true
+			}
+			if expired && ctx.Err() == nil {
+				wait.close()
+				return nil, s.wsHTTPBridgeFirstTokenTimeout(ctx, c, account, guard, resp, "ws_http_bridge_headers", "", resp != nil || !firstTokenDialFailure(err))
+			}
+			if err != nil || resp == nil || resp.Body == nil {
+				wait.close()
+				if resp != nil && resp.Body != nil {
+					_ = resp.Body.Close()
+				}
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				if err == nil || !firstTokenDialFailure(err) {
+					if err != nil {
+						_ = s.handleOpenAIUpstreamTransportError(ctx, c, account, err, true)
+					}
+					return nil, unknownDelivery("")
+				}
+			} else {
+				resp.Body = &openAIRequestContextReadCloser{ReadCloser: resp.Body, cleanup: wait.close}
+			}
+		}
 		if err != nil {
 			if turn == 1 {
 				return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, true)
@@ -693,6 +775,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			}
 			return nil, fmt.Errorf("upstream http bridge request failed: %s", safeErr)
 		}
+		stopDeadline = watchFirstTokenBody(resp.Body, guard.start, guard.deadline.Sub(guard.start))
 		if resp.StatusCode < 400 {
 			responseModelObserver.adoptOpenAICodexTicketWatch(c)
 			s.observeOpenAICodexTicketResponseHeader(c, resp.Header)
@@ -701,8 +784,18 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, openAIWSHTTPBridgeErrorBodyLimitBytes))
 		_ = resp.Body.Close()
+		if stopDeadline() && ctx.Err() == nil {
+			return nil, s.wsHTTPBridgeFirstTokenTimeout(ctx, c, account, guard, resp, "ws_http_bridge_error_body", "", true)
+		}
+		if guarded && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if !markOpenAICyberPolicyEvent(c, respBody, resp.StatusCode, nil) {
 			MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, respBody, resp.Header.Get("x-request-id"))
+		}
+		if guarded && (resp.StatusCode == http.StatusGatewayTimeout || resp.StatusCode == http.StatusRequestTimeout) {
+			// A timeout reported by another gateway cannot prove non-delivery.
+			return nil, s.wsHTTPBridgeFirstTokenTimeout(ctx, c, account, guard, resp, "ws_http_bridge_upstream_timeout", "", true)
 		}
 		if resp.StatusCode == http.StatusBadRequest &&
 			extractUpstreamErrorCode(respBody) == openAIWSFallbackReasonInvalidEncryptedContent {
@@ -749,8 +842,12 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		}
 		return nil, fmt.Errorf("upstream http bridge error: status=%d message=%s", resp.StatusCode, upstreamMsg)
 	}
+	defer stopDeadline()
 	defer func() { _ = resp.Body.Close() }()
-	stopCancelBody := context.AfterFunc(ctx, func() { _ = resp.Body.Close() })
+	// Capture the transport body before the tool adapter replaces resp.Body.
+	// The sync.Once wrapper serializes cancellation, expiry and normal close.
+	transportBody := resp.Body
+	stopCancelBody := context.AfterFunc(ctx, func() { _ = transportBody.Close() })
 	defer stopCancelBody()
 	if account.Platform == PlatformGrok {
 		s.updateGrokUsageFromResponse(withGrokTeamRateLimitModel(ctx, resolveGrokWSUpstreamModel(account, body, originalModel)), account, resp.Header, resp.StatusCode)
@@ -907,6 +1004,12 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if responseID == "" && eventResponseID != "" {
 			responseID = eventResponseID
 		}
+		if guarded && !guard.progress {
+			guard.observe(ctx, eventType, upstreamMessage)
+			if (guard.progress || isOpenAIWSTerminalEvent(eventType) || guard.expired()) && stopDeadline() && ctx.Err() == nil {
+				return nil, s.wsHTTPBridgeFirstTokenTimeout(ctx, c, account, guard, resp, "ws_http_bridge_output", responseID, true)
+			}
+		}
 		if eventType != "" {
 			eventCount++
 			if firstEventType == "" {
@@ -992,6 +1095,12 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			// A disconnected client needs this attempt drained for usage, not replayed,
 			// even when only non-semantic heartbeats were delivered.
 			if !clientDisconnected && !wroteDownstream && shouldFailover && (turn == 1 || statusCode == http.StatusTooManyRequests) {
+				if guarded && ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				if guarded && (stopDeadline() || statusCode == http.StatusGatewayTimeout || statusCode == http.StatusRequestTimeout) {
+					return nil, s.wsHTTPBridgeFirstTokenTimeout(ctx, c, account, guard, resp, "ws_http_bridge_output", responseID, true)
+				}
 				if account.Platform == PlatformGrok {
 					return nil, newOpenAIUpstreamFailoverError(statusCode, resp.Header, upstreamMessage, errMessage, false)
 				}
@@ -1039,6 +1148,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 				isOpenAIWSTerminalEvent(eventType)
 			if stageBeforeSemanticOutput && !commitStagedMessages && !isKeepalive {
 				if pendingClientMessageBytes+int64(len(clientMessage)) > openAIFirstOutputStageMaxBytes {
+					if guarded {
+						return nil, unknownDelivery(responseID)
+					}
 					return nil, s.newOpenAIStreamFailoverError(
 						c,
 						account,
@@ -1123,6 +1235,12 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			return resultWithUsage(), nil
 		}
 	}
+	if stopDeadline() && ctx.Err() == nil {
+		return nil, s.wsHTTPBridgeFirstTokenTimeout(ctx, c, account, guard, resp, "ws_http_bridge_output", responseID, true)
+	}
+	if guarded && ctx.Err() != nil && !wroteDownstream && !bareErrorPending {
+		return nil, ctx.Err()
+	}
 	if bareErrorPending {
 		if finalizeErr := finalizeBareError(); finalizeErr != nil {
 			return resultWithUsage(), finalizeErr
@@ -1135,6 +1253,10 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	if err := scanner.Err(); err != nil {
 		streamErr := fmt.Errorf("read upstream http bridge stream: %w", err)
 		if turn == 1 && !clientDisconnected && !wroteDownstream {
+			if guarded && ctx.Err() == nil {
+				_ = s.handleOpenAIUpstreamTransportError(ctx, c, account, streamErr, true)
+				return nil, unknownDelivery(responseID)
+			}
 			return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, streamErr, true)
 		}
 		return resultWithUsage(), streamErr
@@ -1144,6 +1266,10 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		terminalErr = errors.New("upstream http bridge stream sent [DONE] before terminal event")
 	}
 	if turn == 1 && !clientDisconnected && !wroteDownstream {
+		if guarded && ctx.Err() == nil {
+			_ = s.handleOpenAIUpstreamTransportError(ctx, c, account, terminalErr, true)
+			return nil, unknownDelivery(responseID)
+		}
 		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, terminalErr, true)
 	}
 	return resultWithUsage(), terminalErr

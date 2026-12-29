@@ -40,6 +40,7 @@ func startWSIngressTestServer(
 	t *testing.T,
 	svc *OpenAIGatewayService,
 	account *Account,
+	smartUser ...*APIKey,
 ) (*httptest.Server, chan error) {
 	t.Helper()
 	serverErrCh := make(chan error, 1)
@@ -71,10 +72,63 @@ func startWSIngressTestServer(
 			serverErrCh <- errors.New("unsupported websocket client message type")
 			return
 		}
-		serverErrCh <- svc.ProxyResponsesWebSocketFromClient(r.Context(), ginCtx, conn, account, "sk-test", firstMessage, nil)
+		ctx := r.Context()
+		if len(smartUser) > 0 {
+			ginCtx.Set("api_key", smartUser[0])
+			ctx = WithCodexLongSession(ctx, CodexLongSessionPolicy{Mode: "smart"})
+		}
+		serverErrCh <- svc.ProxyResponsesWebSocketFromClient(ctx, ginCtx, conn, account, "sk-test", firstMessage, nil)
 	}))
 	t.Cleanup(wsServer.Close)
 	return wsServer, serverErrCh
+}
+
+func TestOpenAIWSDeltaSmartNativeOwnership(t *testing.T) {
+	cfg := newWSFailLoudTestConfig()
+	upstream := &openAIWSCaptureConn{events: [][]byte{
+		[]byte(`{"type":"response.completed","response":{"id":"resp_one","model":"gpt-5.1","status":"completed","output":[]}}`),
+		[]byte(`{"type":"response.completed","response":{"id":"resp_two","model":"gpt-5.1","status":"completed","output":[]}}`),
+	}}
+	pool := newOpenAIWSConnPool(cfg)
+	t.Cleanup(pool.Close)
+	pool.setClientDialerForTest(&openAIWSQueueDialer{conns: []openAIWSClientConn{upstream}})
+	svc := &OpenAIGatewayService{
+		cfg: cfg, cache: &stubGatewayCache{}, httpUpstream: &httpUpstreamRecorder{},
+		openaiWSResolver: NewOpenAIWSProtocolResolver(cfg), toolCorrector: NewCodexToolCorrector(), openaiWSPool: pool,
+	}
+	account := &Account{
+		ID: 213, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true,
+		Concurrency: 1, Credentials: map[string]any{"api_key": "sk-test"}, Extra: map[string]any{"responses_websockets_v2_enabled": true},
+	}
+	server, done := startWSIngressTestServer(t, svc, account, &APIKey{ID: 123, UserID: 456})
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	client, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	require.NoError(t, err)
+	defer client.CloseNow()
+	exchange := func(frame string) []byte {
+		t.Helper()
+		require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(frame)))
+		_, msg, readErr := client.Read(ctx)
+		require.NoError(t, readErr)
+		return msg
+	}
+	first := exchange(`{"type":"response.create","model":"gpt-5.1","store":false,"input":[{"type":"input_text","text":"first"}]}`)
+	require.Equal(t, "resp_one", gjson.GetBytes(first, "response.id").String())
+	second := exchange(`{"type":"response.create","store":false,"previous_response_id":"resp_one","input":[{"type":"input_text","text":"second"}]}`)
+	require.Equal(t, "resp_two", gjson.GetBytes(second, "response.id").String())
+	other := exchange(`{"type":"response.create","model":"gpt-5.1","store":false,"previous_response_id":"resp_two","stream_id":"another","input":[{"type":"input_text","text":"unrelated"}]}`)
+	require.Equal(t, "previous_response_not_found", gjson.GetBytes(other, "error.code").String())
+	select {
+	case serverErr := <-done:
+		require.Error(t, serverErr)
+	case <-ctx.Done():
+		t.Fatal("timeout waiting for websocket ownership check")
+	}
+	upstream.mu.Lock()
+	defer upstream.mu.Unlock()
+	require.Len(t, upstream.writes, 2, "an unowned tail cannot reach the provider")
+	require.Equal(t, "resp_one", upstream.writes[1]["previous_response_id"])
 }
 
 func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_PreviousResponseNotFoundRelaysErrorOnDeltaSeededSocket(t *testing.T) {

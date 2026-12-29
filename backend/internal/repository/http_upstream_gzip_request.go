@@ -8,6 +8,8 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 const (
@@ -29,14 +31,17 @@ type upstreamRequestGzipTransport struct {
 }
 
 func (t *upstreamRequestGzipTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if transfer := service.CodexHTTPTransferFromContext(req.Context()); transfer != nil {
+		return t.upstream.sendCodexHTTP(req, transfer, true, t.base.RoundTrip)
+	}
 	return t.base.RoundTrip(t.upstream.gzipUpstreamRequestBody(req))
 }
 
-// httpClientWithGzip wraps client with a gzip request-body transport when the
-// host allowlist is configured. The transport and its connection pool are
-// shared with the original client.
-func (s *httpUpstreamService) httpClientWithGzip(client *http.Client) *http.Client {
-	if client == nil || s.cfg == nil || len(s.cfg.Gateway.UpstreamGzipRequestHosts) == 0 {
+// Keep the original transport and connection pool. No additional wrapper is
+// needed outside the existing allowlist and observed Codex requests.
+func (s *httpUpstreamService) httpClientWithRequestCompression(client *http.Client, req *http.Request) *http.Client {
+	if client == nil || ((s.cfg == nil || len(s.cfg.Gateway.UpstreamGzipRequestHosts) == 0) &&
+		(req == nil || service.CodexHTTPTransferFromContext(req.Context()) == nil)) {
 		return client
 	}
 	if _, ok := client.Transport.(*upstreamRequestGzipTransport); ok {
@@ -55,7 +60,7 @@ func (s *httpUpstreamService) httpClientWithGzip(client *http.Client) *http.Clie
 // body addressed to an allowlisted host and gzip saves at least 10% of the
 // bytes. The original body is never consumed on a skip.
 func (s *httpUpstreamService) gzipUpstreamRequestBody(req *http.Request) *http.Request {
-	if req == nil || req.URL == nil || req.Body == nil || req.GetBody == nil {
+	if s.cfg == nil || req == nil || req.URL == nil || req.Body == nil || req.GetBody == nil {
 		return req
 	}
 	if req.ContentLength < upstreamGzipMinBodyBytes || req.ContentLength > upstreamGzipMaxBodyBytes {

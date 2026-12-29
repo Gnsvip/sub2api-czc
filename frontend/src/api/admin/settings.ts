@@ -1553,12 +1553,94 @@ export async function updatePanelRateLimitSettings(
 /**
  * Stream timeout settings interface
  */
+export type FirstTokenDisconnect = "legacy" | "before_first" | "always" | "never";
+
 export interface StreamTimeoutSettings {
+  first_token?: {
+    timeout_seconds: number | null;
+    group_timeout_seconds: Record<string, number | null> | null;
+    retry_enabled: boolean;
+    split_by_effort?: boolean;
+    high_effort_timeout_seconds?: number | null;
+    group_high_effort_timeout_seconds?: Record<string, number | null> | null;
+    budget_seconds?: number | null;
+    group_budget_seconds?: Record<string, number | null> | null;
+    high_effort_budget_seconds?: number | null;
+    group_high_effort_budget_seconds?: Record<string, number | null> | null;
+    disconnect_policy?: FirstTokenDisconnect | "";
+    group_disconnect_policy?: Record<string, FirstTokenDisconnect> | null;
+    relay_enabled?: boolean;
+  } | null;
+  default_seconds?: number;
+  high_effort_default_seconds?: number;
+  passthrough_default_seconds?: number;
+  passthrough_high_effort_default_seconds?: number;
   enabled: boolean;
   action: "temp_unsched" | "error" | "none";
   temp_unsched_minutes: number;
   threshold_count: number;
   threshold_window_minutes: number;
+}
+
+interface FirstTokenTarget {
+  account_id: number;
+  model: string;
+  requested_model: string;
+  upstream_model: string;
+  transport: "http" | "ws" | "";
+  effort: string;
+}
+
+export interface FirstTokenStats extends FirstTokenTarget {
+  attempts: number;
+  timeouts: number;
+  cancel_requested: number;
+  cancel_confirmed: number;
+  retries: number;
+  consecutive_timeouts: number;
+  first_token_samples: number;
+  p50_ms: number | null;
+  p95_ms: number | null;
+  p99_ms: number | null;
+  upstream_confirmed: number;
+  local_confirmed: number;
+  unknown_costs: number;
+  upstream_cost: string | null;
+  upstream_unbilled_cost: string | null;
+  upstream_completed_after_timeout: number;
+  local_cost: string | null;
+  retry_cost: string | null;
+}
+
+export interface FirstTokenAttempt extends FirstTokenTarget {
+  attempt_id: string;
+  request_id: string;
+  upstream_request_id: string;
+  timed_out: boolean;
+  upstream_completed_after_timeout: boolean;
+  cancel_requested: boolean;
+  cancel_confirmed: boolean;
+  retry: boolean;
+  not_sent: boolean;
+  first_token_ms: number | null;
+  upstream_cost: string | null;
+  local_cost: string | null;
+  created_at: string;
+  completed?: boolean;
+  canceled_reason?: string;
+  consecutive?: number;
+}
+
+export interface FirstTokenMetrics {
+  window_hours: number;
+  summary: FirstTokenStats;
+  breakdown: FirstTokenStats[];
+  recent: FirstTokenAttempt[];
+}
+
+export async function getFirstTokenMetrics(): Promise<FirstTokenMetrics> {
+  const { data } = await apiClient.get<FirstTokenMetrics>("/admin/settings/first-token-metrics");
+  return data;
 }
 
 /**
@@ -1759,6 +1841,9 @@ export async function resetWebSearchUsage(payload: {
 }
 
 export const settingsAPI = {
+  getCodexLongSession,
+  updateCodexLongSession,
+  getCodexLongSessionMetrics,
   getAstraAutoGroupSettings,
   updateAstraAutoGroupSettings,
   getSettings,
@@ -1789,6 +1874,7 @@ export const settingsAPI = {
   getPanelRateLimitSettings,
   updatePanelRateLimitSettings,
   getStreamTimeoutSettings,
+  getFirstTokenMetrics,
   updateStreamTimeoutSettings,
   getRectifierSettings,
   updateRectifierSettings,
@@ -1801,6 +1887,51 @@ export const settingsAPI = {
 };
 
 export default settingsAPI;
+
+export interface CodexLongSessionPolicy {
+  mode: "off" | "observe" | "smart";
+  stats_mib: number;
+  soft_mib: number;
+  hard_mib: number;
+  recovery_mib: number;
+}
+
+export interface CodexLongSessionSettings {
+  global: CodexLongSessionPolicy;
+  groups: Record<string, CodexLongSessionPolicy>;
+}
+
+export type CodexLongSessionMetric =
+  | "requests" | "large_requests" | "soft_candidates" | "soft_hints"
+  | "rejected_413" | "upstream_413" | "duplicates" | "busy" | "ws_rejected" | "ws_message_bytes"
+  | "raw_bytes" | "decoded_bytes" | "history_image_bytes" | "forwarded_bytes"
+  | "transfer_before_bytes" | "transfer_saved_bytes" | "transfer_compressed" | "transfer_415"
+  | "delta_hit" | "delta_skip" | "delta_fallback" | "delta_failed" | "delta_saved_bytes"
+  | "compact_attempts" | "compact_success" | "compact_failed"
+  | "compact_before_bytes" | "compact_after_bytes" | "compact_pairs"
+  | "avg_read_ms" | "avg_decode_ms" | "avg_queue_ms" | "avg_upload_ms" | "avg_first_ms" | "avg_compress_ms";
+
+export type CodexLongSessionMetrics = Record<CodexLongSessionMetric, number> &
+  Record<"read_samples" | "decode_samples" | "queue_samples" | "upload_samples" | "first_samples" | "compress_samples", number> & {
+  failures: Record<string, number>;
+};
+
+const codexLongSessionURL = "/admin/settings/codex-long-session";
+
+export async function getCodexLongSession() {
+  const { data } = await apiClient.get<CodexLongSessionSettings>(codexLongSessionURL);
+  return data;
+}
+
+export async function updateCodexLongSession(settings: CodexLongSessionSettings) {
+  const { data } = await apiClient.put<CodexLongSessionSettings>(codexLongSessionURL, settings);
+  return data;
+}
+
+export async function getCodexLongSessionMetrics() {
+  const { data } = await apiClient.get<CodexLongSessionMetrics>(codexLongSessionURL + "/metrics");
+  return data;
+}
 
 export interface AstraAutoGroupSettings {
   enabled: boolean;

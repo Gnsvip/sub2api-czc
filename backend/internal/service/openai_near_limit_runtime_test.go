@@ -196,6 +196,54 @@ func TestStreamFirstTokenTimeoutDefaultAndOff(t *testing.T) {
 	require.Equal(t, 60*time.Second, svc.httpStreamFirstTokenTimeout())
 }
 
+func TestOpenAIHTTPStreamFirstTokenTimeoutTiers(t *testing.T) {
+	var p *FirstTokenSettings
+	high, groupHigh, normal, zero, budget := 120, 144, 70, 0, 180
+	cfg := &config.Config{Gateway: config.GatewayConfig{StreamFirstTokenTimeout: 60, StreamHighEffortFirstTokenTimeout: &high}}
+	for _, mode := range []bool{true, false} {
+		for _, effort := range []string{"", "low", "medium", "high", "xhigh", "max"} {
+			r := p.Resolve(cfg, 9, nil, effort, mode)
+			want := 60 * time.Second
+			if effort == "high" || effort == "xhigh" || effort == "max" {
+				want = 120 * time.Second
+			}
+			require.Equal(t, want, r.Timeout)
+			require.Equal(t, want, r.Budget)
+			require.False(t, r.RetryEnabled)
+			require.False(t, r.RelayEnabled)
+			require.Equal(t, "legacy", r.DisconnectPolicy)
+		}
+	}
+	cfg.Gateway.OpenAIHighEffortFirstOutputTimeoutSeconds = 190
+	require.Equal(t, 190*time.Second, p.Resolve(cfg, 9, nil, "high", true).Timeout)
+	p = &FirstTokenSettings{TimeoutSeconds: &normal, GroupTimeoutSeconds: map[int64]*int{9: &zero}}
+	require.Zero(t, p.Resolve(cfg, 9, nil, "max", false).Timeout, "older settings had one tier")
+	p.SplitByEffort = true
+	require.Equal(t, 190*time.Second, p.Resolve(cfg, 9, nil, "max", false).Timeout)
+	p.HighEffortTimeoutSeconds = &high
+	p.GroupHighEffortTimeoutSeconds = map[int64]*int{9: &groupHigh}
+	p.GroupHighEffortBudgetSeconds = map[int64]*int{9: &budget}
+	p.BudgetSeconds = &zero
+	p.DisconnectPolicy = "before_first"
+	p.GroupDisconnectPolicy = map[int64]string{9: "never"}
+	p.RelayEnabled = true
+	require.NoError(t, p.validate())
+	r := p.Resolve(cfg, 9, nil, "HIGH", true)
+	require.Equal(t, 144*time.Second, r.Timeout)
+	require.Equal(t, 180*time.Second, r.Budget)
+	require.Equal(t, "never", r.DisconnectPolicy)
+	require.True(t, r.RelayEnabled)
+	require.Zero(t, p.Resolve(cfg, 9, nil, "low", false).Timeout)
+	require.Zero(t, p.Resolve(cfg, 10, nil, "medium", false).Budget)
+	require.Equal(t, "before_first", p.Resolve(cfg, 10, nil, "", false).DisconnectPolicy)
+	account := &Account{Extra: map[string]any{"cancel_upstream_on_client_disconnect": true}}
+	require.Equal(t, "always", p.Resolve(cfg, 9, account, "", false).DisconnectPolicy)
+	account.Extra["cancel_upstream_on_client_disconnect"] = false
+	require.Equal(t, "never", p.Resolve(cfg, 10, account, "", false).DisconnectPolicy)
+	account.Extra["first_token_disconnect_policy"] = "legacy"
+	require.Equal(t, "legacy", p.Resolve(cfg, 9, account, "", false).DisconnectPolicy)
+}
+
 func TestOpenAIHTTPStreamFirstTokenTimeoutIgnoresPreamble(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{

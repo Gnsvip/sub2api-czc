@@ -1410,6 +1410,9 @@ export interface Account {
   }
   // Extra fields including Codex usage, OpenAI compact capability, and model-level rate limits.
   extra?: (CodexUsageSnapshot & OpenAICompactState & {
+    first_token_disconnect_policy?: 'legacy' | 'before_first' | 'always' | 'never'
+    cancel_upstream_on_client_disconnect?: boolean
+    first_token_relay_enabled?: boolean
     model_rate_limits?: Record<string, { rate_limited_at: string; rate_limit_reset_at: string }>
     antigravity_credits_overages?: Record<string, { activated_at: string; active_until: string }>
     upstream_billing_probe_enabled?: boolean
@@ -1775,6 +1778,7 @@ export interface CodexUsageSnapshot {
 }
 
 export type OpenAICompactMode = 'auto' | 'force_on' | 'force_off'
+export type CodexLongSessionCompressionMode = 'inherit' | 'off' | 'auto' | 'zstd' | 'gzip'
 export type OpenAIResponsesMode = 'auto' | 'force_responses' | 'force_chat_completions'
 export type OpenAIEndpointCapability = 'chat_completions' | 'embeddings' | 'seedance'
 

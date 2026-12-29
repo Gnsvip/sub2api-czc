@@ -111,9 +111,20 @@ func TestOpenAINativeCompactionWithItemSucceedsOnHTTP(t *testing.T) {
 			account.Extra = astraHealthyTestExtra(map[string]any{"openai_passthrough": passthrough})
 			c, rec := newNativeCompactionContext("/v1/responses")
 
-			result, err := svc.Forward(context.Background(), c, account, []byte(nativeCompactionBody))
+			// Exercise both the deadline-wrapped transport and long-session
+			// tracking on the same request, including the passthrough scanner.
+			ctx := WithCodexHTTPState(WithCodexLongSession(c.Request.Context(), CodexLongSessionPolicy{Mode: "smart"}), true, true)
+			c.Request = c.Request.WithContext(ctx)
+			svc.cfg.Gateway.StreamFirstTokenTimeout = 120
+			result, err := svc.Forward(ctx, c, account, []byte(nativeCompactionBody))
 			require.NoError(t, err)
 			require.NotNil(t, result)
+			require.Len(t, upstream.requests, 1)
+			require.True(t, CodexUnsafeReplay(ctx), "accepted compaction cannot be replayed")
+			MarkCodexHTTPSuccess(c)
+			require.True(t, CodexHTTPCompleted(ctx), "exactly one compaction item and a terminal event")
+			require.EqualValues(t, 120, result.Usage.InputTokens)
+			require.EqualValues(t, 30, result.Usage.OutputTokens)
 			require.Contains(t, rec.Body.String(), `"type":"compaction"`)
 			require.Contains(t, rec.Body.String(), "response.completed")
 		})
@@ -230,6 +241,7 @@ func TestOrdinaryTurnStillTimesOutAfterStreamInterval(t *testing.T) {
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
 	require.True(t, failoverErr.SafeToFailoverAfterWrite)
+	require.False(t, failoverErr.ShouldRetryNextAccount(), "idle timeout must respect the default no-replay policy")
 	require.Contains(t, gjson.GetBytes(failoverErr.ResponseBody, "error.message").String(), "stream idle timeout before model output")
-	require.Empty(t, rec.Body.String(), "the timeout must remain retryable before any model output")
+	require.Empty(t, rec.Body.String(), "no model output should escape on timeout")
 }

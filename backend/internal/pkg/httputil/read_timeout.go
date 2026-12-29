@@ -2,6 +2,7 @@ package httputil
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -21,6 +22,9 @@ func WithBodyReadTimeout(next http.Handler, timeout time.Duration) http.Handler 
 			body := &bodyReadTimeout{ReadCloser: r.Body, controller: http.NewResponseController(w), timeout: timeout}
 			r.Body = body
 			if r.ProtoMajor == 1 {
+				if r.ContentLength >= 1<<20 {
+					r = r.WithContext(context.WithValue(r.Context(), largeUploadReadKey{}, body))
+				}
 				writer := &bodyDrainTimeoutWriter{ResponseWriter: w, body: body}
 				defer func() {
 					if !writer.hijacked.Load() {
@@ -37,7 +41,36 @@ func WithBodyReadTimeout(next http.Handler, timeout time.Duration) http.Handler 
 	})
 }
 
+// DiscardRejectedUpload drains only the bounded HTTP/1 remainder. A buffered
+// proxy can otherwise get a TCP reset instead of the rejection while writing
+// a large POST. Do not read unbounded, stalled, or Expect: 100-continue bodies.
+// The caller supplies both its admission limit and remaining byte count.
+func DiscardRejectedUpload(w http.ResponseWriter, r *http.Request, remaining int64, timeout time.Duration) int64 {
+	if r.ProtoMajor != 1 || r.Body == nil || remaining <= 0 || r.Header.Get("Expect") != "" || timeout <= 0 {
+		return 0
+	}
+	until := time.Now().Add(timeout)
+	ctrl := http.NewResponseController(w)
+	if body, ok := r.Context().Value(largeUploadReadKey{}).(*bodyReadTimeout); ok {
+		// The idle timer would otherwise reset the deadline on every chunk.
+		ctrl = body.controller
+		body.discardUntil = until
+		defer func() { body.discardUntil = time.Time{} }()
+	}
+	if ctrl.SetReadDeadline(until) != nil {
+		return 0
+	}
+	n, err := io.CopyN(io.Discard, r.Body, remaining)
+	if err == nil {
+		_ = ctrl.SetReadDeadline(time.Time{})
+	}
+	return n
+}
+
+type largeUploadReadKey struct{}
+
 type bodyReadTimeout struct {
+	discardUntil time.Time // used by the single reader only during a bounded discard
 	io.ReadCloser
 	controller *http.ResponseController
 	timeout    time.Duration
@@ -46,7 +79,11 @@ type bodyReadTimeout struct {
 }
 
 func (r *bodyReadTimeout) Read(p []byte) (int, error) {
-	err := r.controller.SetReadDeadline(time.Now().Add(r.timeout))
+	deadline := time.Now().Add(r.timeout)
+	if !r.discardUntil.IsZero() && r.discardUntil.Before(deadline) {
+		deadline = r.discardUntil
+	}
+	err := r.controller.SetReadDeadline(deadline)
 	if err != nil && !errors.Is(err, http.ErrNotSupported) {
 		return 0, err
 	}

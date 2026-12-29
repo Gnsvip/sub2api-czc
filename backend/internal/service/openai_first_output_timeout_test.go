@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -801,4 +802,144 @@ func TestOpenAINativeFirstOutputFailoverKeepsAttemptHeadersPrivateAfterKeepalive
 	case <-time.After(time.Second):
 		t.Fatal("first account writer did not exit after timeout")
 	}
+}
+
+func TestOpenAIFirstOutputDynamicGroupPolicy(t *testing.T) {
+	ctx := context.Background()
+	cfg := &config.Config{Gateway: config.GatewayConfig{StreamFirstTokenTimeout: 120, OpenAIFirstOutputTimeoutSeconds: 80, OpenAIHighEffortFirstOutputTimeoutSeconds: 240}}
+	settings := NewSettingService(&guideSettingRepo{values: map[string]string{}}, cfg)
+	svc := &OpenAIGatewayService{cfg: cfg, settingService: settings}
+	c, _ := newKeepaliveForwardContext()
+	group := int64(77)
+	c.Set("api_key", &APIKey{GroupID: &group})
+	account := &Account{Platform: PlatformOpenAI}
+	resolve := func() openAIHTTPFirstTokenPolicy {
+		return svc.httpFirstTokenPolicy(ctx, c, account, true, false, "high")
+	}
+	require.Equal(t, 240*time.Second, resolve().timeout)
+	require.False(t, resolve().retry)
+	require.Equal(t, 120*time.Second, svc.httpFirstTokenPolicy(ctx, c, account, true, true, "").timeout)
+	require.Zero(t, svc.httpFirstTokenPolicy(ctx, c, account, false, false, "").timeout)
+	require.Zero(t, svc.httpFirstTokenPolicy(ctx, c, &Account{Platform: PlatformGrok}, true, false, "").timeout)
+	global, override, off := 155, 215, 0
+	update := DefaultStreamTimeoutSettings()
+	update.FirstToken = &FirstTokenSettings{TimeoutSeconds: &global, GroupTimeoutSeconds: map[int64]*int{77: &override, 78: &off, 79: nil}, RetryEnabled: true}
+	require.NoError(t, settings.SetStreamTimeoutSettings(ctx, update))
+	snapshot := resolve()
+	require.Equal(t, 215*time.Second, snapshot.timeout)
+	require.True(t, snapshot.retry)
+	group = 78
+	require.Zero(t, resolve().timeout)
+	group = 79
+	require.Equal(t, 155*time.Second, resolve().timeout)
+	require.NoError(t, settings.SetStreamTimeoutSettings(ctx, DefaultStreamTimeoutSettings()))
+	require.Equal(t, 155*time.Second, resolve().timeout, "legacy PUT must preserve new options")
+	update.FirstToken = &FirstTokenSettings{TimeoutSeconds: &off}
+	require.NoError(t, settings.SetStreamTimeoutSettings(ctx, update))
+	require.Zero(t, resolve().timeout)
+	require.False(t, resolve().retry)
+	require.Equal(t, 215*time.Second, snapshot.timeout)
+	require.Equal(t, 240*time.Second, svc.openAIFirstOutputTimeout("high"), "WS settings remain independent")
+	for _, bad := range []int{-1, 601} {
+		update.FirstToken = &FirstTokenSettings{TimeoutSeconds: &bad}
+		require.Error(t, settings.SetStreamTimeoutSettings(ctx, update))
+		update.FirstToken = &FirstTokenSettings{GroupTimeoutSeconds: map[int64]*int{77: &bad}}
+		require.Error(t, settings.SetStreamTimeoutSettings(ctx, update))
+	}
+	require.Zero(t, resolve().timeout)
+	update.FirstToken = &FirstTokenSettings{}
+	require.NoError(t, settings.SetStreamTimeoutSettings(ctx, update))
+	require.Equal(t, 240*time.Second, resolve().timeout)
+}
+
+func TestOpenAIFirstOutputPassthroughCancelsBeforeOutput(t *testing.T) {
+	svc := newKeepaliveForwardService(0)
+	svc.cfg.Gateway.StreamFirstTokenTimeout = 1
+	c, rec := newKeepaliveForwardContext()
+	resp := stalledKeepaliveResponse(upstreamKeepaliveEvent)
+	account := &Account{ID: 31, Platform: PlatformOpenAI, Extra: map[string]any{AccountExtraUpstreamRequestIDHeader: "X-Relay-ID"}}
+	resp.Header.Set("X-Relay-ID", "relay-123")
+	_, err := svc.handleStreamingResponsePassthrough(c.Request.Context(), resp, c, account, time.Now(), "test", "test")
+	var fail *UpstreamFailoverError
+	require.ErrorAs(t, err, &fail)
+	require.False(t, fail.ShouldRetryNextAccount())
+	require.False(t, fail.RetryableOnSameAccount)
+	require.NotContains(t, rec.Body.String(), "resp_stalled")
+	events := c.MustGet(OpsUpstreamErrorsKey).([]*OpsUpstreamErrorEvent)
+	require.Len(t, events, 1)
+	require.Equal(t, "relay-123", events[0].UpstreamRequestID)
+	require.Contains(t, events[0].Detail, "cancel_requested=true")
+	require.True(t, events[0].Passthrough)
+}
+
+// Use the Go test clock to cover the production time scale without sleeping
+// for minutes. The stream lasts past the original 120-second deadline.
+func TestOpenAIFirstOutputSlowSuccess(t *testing.T) {
+	for _, seconds := range []int{65, 90} {
+		t.Run(fmt.Sprintf("first_delta_after_%ds", seconds), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				svc := newKeepaliveForwardService(0)
+				svc.cfg.Gateway.StreamFirstTokenTimeout = 120
+				svc.cfg.Gateway.StreamDataIntervalTimeout = 60
+				svc.cfg.Gateway.StreamKeepaliveInterval = 10
+				c, rec := newKeepaliveForwardContext()
+				reader, writer := io.Pipe()
+				defer reader.Close()
+				start := time.Now()
+				go func() {
+					defer writer.Close()
+					_, _ = io.WriteString(writer, "data: {\"type\":\"response.in_progress\"}\n\n")
+					time.Sleep(time.Duration(seconds) * time.Second)
+					_, _ = io.WriteString(writer, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n")
+					time.Sleep(time.Duration(122-seconds) * time.Second)
+					_, _ = io.WriteString(writer, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_late\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n\n")
+				}()
+				resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: reader}
+				result, err := svc.handleStreamingResponse(c.Request.Context(), resp, c, &Account{ID: 22, Platform: PlatformOpenAI}, start, "test", "test")
+				require.NoError(t, err)
+				require.NotNil(t, result.firstTokenMs)
+				require.Equal(t, seconds*1000, *result.firstTokenMs)
+				require.EqualValues(t, 3, result.usage.InputTokens)
+				require.EqualValues(t, 1, result.usage.OutputTokens)
+				require.GreaterOrEqual(t, strings.Count(rec.Body.String(), ":\n\n"), 6)
+				require.Equal(t, 1, strings.Count(rec.Body.String(), "response.completed"))
+				require.NotContains(t, rec.Body.String(), "response.failed")
+			})
+		})
+	}
+}
+
+func TestOpenAIFirstOutputExpiredBeforeDispatch(t *testing.T) {
+	svc := newKeepaliveForwardService(0)
+	upstream := &httpUpstreamRecorder{}
+	svc.httpUpstream = upstream
+	c, _ := newKeepaliveForwardContext()
+	p := openAIHTTPFirstTokenPolicy{timeout: time.Second, retry: true}
+	_, err := svc.sendResponsesWithDeadline(c.Request.Context(), c, c.Request, "", &Account{ID: 31, Platform: PlatformOpenAI}, true, time.Now().Add(-2*time.Second), p, "model", "")
+	var timeout *UpstreamFailoverError
+	require.ErrorAs(t, err, &timeout)
+	require.False(t, timeout.ShouldRetryNextAccount())
+	require.Empty(t, upstream.requests)
+	events := c.MustGet(OpsUpstreamErrorsKey).([]*OpsUpstreamErrorEvent)
+	require.Contains(t, events[0].Detail, "sent=false")
+}
+
+func TestOpenAIFirstOutputPassthroughKeepsFailedHeadersPrivate(t *testing.T) {
+	svc := newKeepaliveForwardService(0)
+	c, rec := newKeepaliveForwardContext()
+	p := openAIHTTPFirstTokenPolicy{timeout: time.Second, retry: true, passthrough: true}
+	_, err := svc.handleStreamingResponsePassthroughWithPolicy(c.Request.Context(), stalledKeepaliveResponse(), c, &Account{ID: 1, Platform: PlatformOpenAI}, time.Now(), "test", "test", p)
+	var timeout *UpstreamFailoverError
+	require.ErrorAs(t, err, &timeout)
+	require.False(t, timeout.ShouldRetryNextAccount(), "local Close does not prove the attempt was free")
+	require.Empty(t, rec.Header().Get("X-Request-Id"))
+	require.Empty(t, rec.Body.String())
+	winning := &http.Response{
+		StatusCode: 200, Header: http.Header{"X-Request-Id": {"success-B"}},
+		Body: io.NopCloser(strings.NewReader("data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n")),
+	}
+	_, err = svc.handleStreamingResponsePassthroughWithPolicy(c.Request.Context(), winning, c, &Account{ID: 2, Platform: PlatformOpenAI}, time.Now(), "test", "test", p)
+	require.NoError(t, err)
+	require.Equal(t, "success-B", rec.Result().Header.Get("X-Request-Id"))
+	require.Equal(t, 1, strings.Count(rec.Body.String(), "hello"))
 }

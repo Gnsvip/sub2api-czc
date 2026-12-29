@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -88,12 +89,34 @@ func (s *OpenAIGatewayService) doOpenAIResponsesUpstream(c *gin.Context, request
 		stop := startOpenAISSEKeepalive(c, time.Duration(s.cfg.Gateway.StreamKeepaliveInterval)*time.Second)
 		defer stop()
 	}
+	// A reconnect or redirect may fail DNS after the first POST was sent.
+	// Keep evidence across the whole RoundTrip, even for non-streaming requests.
+	var handed atomic.Bool
+	attempt := tokenSend(request.Context())
+	if CodexReplayProtected(request.Context()) || (attempt != nil && timing == nil) {
+		mark := func() { handed.Store(true) }
+		trace := &httptrace.ClientTrace{
+			GotConn:              func(httptrace.GotConnInfo) { mark() },
+			WroteHeaderField:     func(string, []string) { mark() },
+			WroteHeaders:         mark,
+			WroteRequest:         func(httptrace.WroteRequestInfo) { mark() },
+			GotFirstResponseByte: mark,
+		}
+		timedRequest = timedRequest.WithContext(httptrace.WithClientTrace(timedRequest.Context(), trace))
+	}
 	response, err := s.doOpenAIUpstream(timedRequest, proxyURL, account)
 	// A transport can consume a one-shot body. Carry its replay restriction
 	// back through the context copy before the caller decides whether to retry.
 	if timedRequest.GetBody == nil {
 		request.GetBody = nil
 	}
+	// A final dial error cannot undo evidence from a prior connection.
+	// Reuse the timing trace on ordinary streams to avoid a second trace.
+	reached := handed.Load() || (timing != nil && (timing.connection.Load() != 0 || timing.written.Load() != 0 || timing.firstResponseByte.Load() != 0))
+	if err != nil && attempt != nil && reached {
+		attempt.uncertain = true
+	}
+	markCodexHTTPAttempt(request.Context(), response, err, reached)
 	timing.markResponse(response, err)
 	return response, err
 }

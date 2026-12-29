@@ -17,6 +17,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 )
 
 const (
@@ -240,7 +241,7 @@ func (s *OpenAIGatewayService) httpStreamFirstTokenTimeout() time.Duration {
 }
 
 func (s *OpenAIGatewayService) openAIFirstOutputTimeout(reasoningEffort string) time.Duration {
-	if s == nil || s.cfg == nil || s.cfg.Gateway.OpenAIFirstOutputTimeoutSeconds <= 0 {
+	if s == nil || s.cfg == nil {
 		return 0
 	}
 	seconds := s.cfg.Gateway.OpenAIFirstOutputTimeoutSeconds
@@ -253,39 +254,143 @@ func (s *OpenAIGatewayService) openAIFirstOutputTimeout(reasoningEffort string) 
 	return time.Duration(seconds) * time.Second
 }
 
-// newOpenAIFirstOutputTimeoutError records the timeout as an upstream attempt
-// and returns the failover error. proxyID/proxyName are supplied by the caller
-// because the same deadline is enforced over HTTP and WebSocket transports,
-// whose direct-route semantics differ (see opsUpstreamWSProxyAttribution).
+const OpenAIHTTPFirstTokenTimeoutReason GatewayFailureReason = "http_first_token_timeout"
+
+// One snapshot covers both HTTP phases. A live update never restarts a
+// request's clock or changes its replay policy in the middle of an attempt.
+type openAIHTTPFirstTokenPolicy struct {
+	timeout     time.Duration
+	retry       bool
+	passthrough bool
+	budget      time.Duration
+	disconnect  string
+	relay       bool
+	effort      string
+	unsent      bool
+}
+
+func (s *OpenAIGatewayService) httpFirstTokenPolicy(ctx context.Context, c *gin.Context, account *Account, stream, passthrough bool, effort string) (p openAIHTTPFirstTokenPolicy) {
+	if s == nil || !stream || account == nil || account.Platform != PlatformOpenAI {
+		return
+	}
+	var settings *FirstTokenSettings
+	t := tokenTurn(ctx)
+	if t != nil {
+		settings = t.settings
+	} else {
+		settings = s.settingService.firstTokenSettings(ctx)
+	}
+	group := getOpenAIGroupIDFromContext(c)
+	if t != nil {
+		group = t.group
+	}
+	r := settings.Resolve(s.cfg, group, account, effort, passthrough)
+	if t != nil && !t.fixed {
+		t.setBudget(r.Budget)
+		t.fixed = true
+	}
+	if a := tokenSend(ctx); a != nil {
+		a.event.Effort = truncateUTF8(effort, 64)
+	}
+	return openAIHTTPFirstTokenPolicy{timeout: r.Timeout, budget: r.Budget, retry: r.RetryEnabled, passthrough: passthrough,
+		disconnect: r.DisconnectPolicy, relay: r.RelayEnabled, effort: effort}
+}
+
+func (p openAIHTTPFirstTokenPolicy) limit(ctx context.Context, start time.Time) openAIHTTPFirstTokenPolicy {
+	if tokenTurn(ctx) == nil && p.budget > 0 && p.budget < p.timeout {
+		p.timeout = p.budget
+	}
+	if t := tokenTurn(ctx); t != nil && !t.budgetEnd.IsZero() {
+		cap := t.budgetEnd.Sub(start)
+		if cap <= 0 {
+			cap = time.Nanosecond
+		}
+		if p.timeout == 0 || cap < p.timeout {
+			p.timeout = cap
+		}
+	}
+	return p
+}
+
+// FirstTokenRequestID prefers the direct relay's configured accounting ID.
+func FirstTokenRequestID(account *Account, headers http.Header) string {
+	if id := usageUpstreamRequestIDPtr(account, headers, false); id != nil {
+		return *id
+	}
+	return truncateUTF8(strings.TrimSpace(headers.Get("x-request-id")), maxUsageUpstreamRequestIDLen)
+}
+
+func (p openAIHTTPFirstTokenPolicy) apply(ctx context.Context, c *gin.Context, account *Account, err *UpstreamFailoverError, phase, responseID string, closeErr error) *UpstreamFailoverError {
+	err.Reason = OpenAIHTTPFirstTokenTimeoutReason
+	err.RetryableOnSameAccount = false
+	if phase == "stream_idle" {
+		markFirstTokenTimeout(ctx, false)
+	}
+	// Only non-semantic heartbeats may have been written.
+	err.SafeToFailoverAfterWrite = true
+	// Closing a socket proves nothing about execution or charges. An expired
+	// dial that demonstrably never established a connection is safe to retry.
+	t := tokenTurn(ctx)
+	if !p.unsent || !p.retry || t == nil || !t.movable || t.expired() || t.sends > 1 || ctx.Err() != nil || closeErr != nil || OpenAICompactKeepaliveAdjustedWrittenSize(c) > 0 {
+		err.NextAccountAction = NextAccountStop
+	}
+	logger.FromContext(ctx).Warn("openai.first_token_timeout_cancel",
+		zap.Int64("account_id", account.ID), zap.Int64("group_id", getOpenAIGroupIDFromContext(c)),
+		zap.String("phase", phase), zap.Bool("passthrough", p.passthrough),
+		zap.String("upstream_request_id", FirstTokenRequestID(account, err.ResponseHeaders)),
+		zap.String("upstream_response_id", truncateUTF8(responseID, maxUsageUpstreamRequestIDLen)), zap.Bool("cancel_requested", !p.unsent),
+		zap.Bool("close_failed", closeErr != nil), zap.Bool("retry_allowed", err.ShouldRetryNextAccount()))
+	return err
+}
+
+func (s *OpenAIGatewayService) httpFirstTokenTimeoutError(
+	ctx context.Context, c *gin.Context, account *Account, start time.Time, model, effort string,
+	p openAIHTTPFirstTokenPolicy, phase string, resp *http.Response, responseID string,
+) *UpstreamFailoverError {
+	var headers http.Header
+	var closeErr error
+	if resp != nil {
+		headers = resp.Header
+		if resp.Body != nil {
+			closeErr = resp.Body.Close()
+		}
+	}
+	markFirstTokenTimeout(ctx, p.unsent)
+	if !p.unsent && tokenSend(ctx) == nil {
+		MarkOpenAINearLimitFirstTokenTimeout(account)
+	}
+	err := s.recordFirstOutputTimeout(ctx, c, account, opsUpstreamProxyID(account), opsUpstreamProxyName(account),
+		start, model, effort, p.timeout, phase, headers, p.passthrough,
+		fmt.Sprintf(" cancel_requested=%t close_failed=%t retry_enabled=%t response_id=%q", !p.unsent, closeErr != nil, p.retry, truncateUTF8(responseID, maxUsageUpstreamRequestIDLen)))
+	return p.apply(ctx, c, account, err, phase, responseID, closeErr)
+}
+
+// WebSocket reports its own connection and proxy attribution.
 func (s *OpenAIGatewayService) newOpenAIFirstOutputTimeoutError(
-	ctx context.Context,
-	c *gin.Context,
-	account *Account,
-	proxyID *int64,
-	proxyName string,
-	startTime time.Time,
-	originalModel string,
-	reasoningEffort string,
-	timeout time.Duration,
-	phase string,
-	responseHeaders http.Header,
+	ctx context.Context, c *gin.Context, account *Account, proxyID *int64, proxyName string,
+	startTime time.Time, originalModel, reasoningEffort string, timeout time.Duration, phase string, responseHeaders http.Header,
+) *UpstreamFailoverError {
+	return s.recordFirstOutputTimeout(ctx, c, account, proxyID, proxyName, startTime, originalModel, reasoningEffort, timeout, phase, responseHeaders, false, "")
+}
+
+func (s *OpenAIGatewayService) recordFirstOutputTimeout(
+	ctx context.Context, c *gin.Context, account *Account, proxyID *int64, proxyName string,
+	startTime time.Time, originalModel, reasoningEffort string, timeout time.Duration, phase string, responseHeaders http.Header, passthrough bool, detail string,
 ) *UpstreamFailoverError {
 	elapsed := time.Since(startTime)
-	logger.LegacyPrintf(
-		"service.openai_gateway",
-		"OpenAI first output timeout: account=%d model=%s effort=%s phase=%s elapsed=%s limit=%s",
-		account.ID, originalModel, reasoningEffort, phase, elapsed, timeout,
-	)
-	requestID := strings.TrimSpace(responseHeaders.Get("x-request-id"))
+	requestID := FirstTokenRequestID(account, responseHeaders)
+	logger.FromContext(ctx).Warn("openai.first_output_timeout",
+		zap.Int64("account_id", account.ID), zap.String("model", originalModel), zap.String("effort", reasoningEffort),
+		zap.String("phase", phase), zap.Duration("elapsed", elapsed), zap.Duration("limit", timeout),
+		zap.String("upstream_request_id", requestID))
 	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
-		ProxyID:   proxyID,
-		ProxyName: proxyName,
-		Platform:  account.Platform, AccountID: account.ID, AccountName: account.Name,
+		ProxyID: proxyID, ProxyName: proxyName, Passthrough: passthrough,
+		Platform: account.Platform, AccountID: account.ID, AccountName: account.Name,
 		UpstreamStatusCode: http.StatusGatewayTimeout, UpstreamRequestID: requestID,
 		Kind: "first_output_timeout", Message: "OpenAI upstream produced no semantic output before the deadline",
-		Detail: fmt.Sprintf("phase=%s elapsed_ms=%d timeout_ms=%d", phase, elapsed.Milliseconds(), timeout.Milliseconds()),
+		Detail: fmt.Sprintf("phase=%s elapsed_ms=%d timeout_ms=%d", phase, elapsed.Milliseconds(), timeout.Milliseconds()) + detail,
 	})
-	if s.rateLimitService != nil && !account.isBPSCredential() {
+	if phase != "before_dispatch" && tokenSend(ctx) == nil && s.rateLimitService != nil && !account.isBPSCredential() {
 		s.rateLimitService.HandleStreamTimeout(ctx, account, originalModel)
 	}
 	return &UpstreamFailoverError{
@@ -295,28 +400,123 @@ func (s *OpenAIGatewayService) newOpenAIFirstOutputTimeoutError(
 	}
 }
 
+// Bound the header wait and keep the cancellation handle alive through body
+// reads. Closing the response cancels the detached HTTP context before Close.
+func (s *OpenAIGatewayService) sendResponsesWithDeadline(
+	ctx context.Context, c *gin.Context, req *http.Request, proxy string, account *Account, stream bool,
+	start time.Time, policy openAIHTTPFirstTokenPolicy, model, effort string,
+) (*http.Response, error) {
+	var guard *openAIFirstOutputHeaderGuard
+	if a := tokenSend(ctx); a != nil && a.sent {
+		// A second physical send here can only follow a compatibility rejection.
+		// Never spend a second retry after switching because of a timeout.
+		if a.turn.timeoutRetried || firstTokenUnsafeReplay(ctx) {
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, ResponseBody: openAITransportFailoverBody, NextAccountAction: NextAccountStop}
+		}
+		s.finishFirstTokenSend(ctx, a)
+		a.sent = false
+		a.event.AttemptID = ""
+		a.event.UpstreamRequestID = ""
+		a.relay = nil
+	}
+	if policy.timeout > 0 {
+		if time.Since(start) >= policy.timeout || FirstTokenBudgetExpired(ctx) {
+			markFirstTokenTimeout(ctx, true)
+			// Preparation or a previous compatibility retry consumed the budget.
+			// No request left the gateway on this iteration.
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			err := s.recordFirstOutputTimeout(ctx, c, account, opsUpstreamProxyID(account), opsUpstreamProxyName(account),
+				start, model, effort, policy.timeout, "before_dispatch", nil, policy.passthrough, " cancel_requested=false sent=false")
+			err.Reason = OpenAIHTTPFirstTokenTimeoutReason
+			err.NextAccountAction = NextAccountStop
+			return nil, err
+		}
+		var guarded context.Context
+		guarded, guard = newOpenAIFirstOutputHeaderGuard(req.Context(), start.Add(policy.timeout))
+		original := req
+		req = req.WithContext(guarded)
+		defer func() {
+			if req.GetBody == nil {
+				original.GetBody = nil
+			}
+		}()
+	}
+	beginFirstTokenSend(ctx)
+	if a := tokenSend(ctx); a != nil {
+		a.event.Transport = "http"
+		a.event.UpstreamModel = truncateUTF8(strings.TrimSpace(c.GetString(OpsUpstreamModelKey)), 256)
+	}
+	req, cleanup := policy.watchDisconnect(ctx, req)
+	req = s.attachFirstTokenRelay(ctx, req, account, proxy, policy, start)
+	resp, err := s.doOpenAIResponsesUpstream(c, req, proxy, account, stream)
+	if a := tokenSend(ctx); a != nil {
+		if resp != nil {
+			a.event.UpstreamRequestID = FirstTokenRequestID(account, resp.Header)
+			// 5xx or a gateway timeout can follow an accepted generation. Do not
+			// restart it on another route without positive non-execution evidence.
+			if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout {
+				a.uncertain = true
+			}
+		}
+		if (err != nil && !firstTokenDialFailure(err)) || (resp == nil && err == nil) {
+			a.uncertain = true
+		}
+	}
+	if err != nil || resp == nil || resp.Body == nil {
+		cleanup()
+	} else {
+		resp.Body = &openAIRequestContextReadCloser{ReadCloser: resp.Body, cleanup: cleanup}
+	}
+	expired := guard != nil && (guard.stopHeaderWait() || !time.Now().Before(start.Add(policy.timeout)))
+	// A shorter transport header deadline can also expire after submission.
+	headerTimeout := stream && account.Platform == PlatformOpenAI && err != nil && strings.Contains(err.Error(), "timeout awaiting response headers")
+	if (expired || headerTimeout) && (ctx.Err() == nil || policy.disconnect == "never" || policy.disconnect == "legacy") {
+		a := tokenSend(ctx)
+		policy.unsent = resp == nil && firstTokenDialFailure(err) && !CodexUnsafeReplay(ctx) && (a == nil || !a.uncertain)
+		if guard != nil {
+			guard.close()
+		}
+		phase := "response_headers"
+		if !expired {
+			phase = "transport_response_headers"
+		}
+		return nil, s.httpFirstTokenTimeoutError(ctx, c, account, start, model, effort, policy, phase, resp, "")
+	}
+	if guard != nil {
+		if err != nil || resp == nil || resp.Body == nil {
+			guard.close()
+		} else {
+			resp.Body = &openAIRequestContextReadCloser{ReadCloser: resp.Body, cleanup: guard.close}
+		}
+	}
+	return resp, err
+}
+
 type openAIFirstOutputHeaderGuard struct {
-	cancel  context.CancelFunc
-	release context.CancelFunc
-	timer   *time.Timer
-	fired   chan struct{}
-	once    sync.Once
+	cancel context.CancelFunc
+	timer  *time.Timer
+	fired  chan struct{}
+	once   sync.Once
 }
 
 func newOpenAIFirstOutputHeaderGuard(
 	ctx context.Context,
-	release context.CancelFunc,
 	deadline time.Time,
 ) (context.Context, *openAIFirstOutputHeaderGuard) {
 	guardedCtx, cancel := context.WithCancel(ctx)
-	guard := &openAIFirstOutputHeaderGuard{cancel: cancel, release: release, fired: make(chan struct{})}
+	guard := &openAIFirstOutputHeaderGuard{cancel: cancel, fired: make(chan struct{})}
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
 		remaining = time.Nanosecond
 	}
 	guard.timer = time.AfterFunc(remaining, func() {
-		close(guard.fired)
 		cancel()
+		close(guard.fired)
 	})
 	return guardedCtx, guard
 }
@@ -333,7 +533,26 @@ func (g *openAIFirstOutputHeaderGuard) close() {
 	g.once.Do(func() {
 		g.timer.Stop()
 		g.cancel()
-		g.release()
+	})
+}
+
+// Passthrough scans synchronously. Close the body to unblock Scan and join
+// the callback before writing any semantic byte or returning a retry verdict.
+func watchFirstTokenBody(body io.ReadCloser, start time.Time, timeout time.Duration) func() bool {
+	if timeout <= 0 {
+		return func() bool { return false }
+	}
+	done := make(chan struct{})
+	timer := time.AfterFunc(time.Until(start.Add(timeout)), func() {
+		defer close(done)
+		_ = body.Close()
+	})
+	return sync.OnceValue(func() bool {
+		if timer.Stop() {
+			return !time.Now().Before(start.Add(timeout))
+		}
+		<-done
+		return true
 	})
 }
 

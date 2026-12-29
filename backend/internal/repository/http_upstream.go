@@ -176,8 +176,9 @@ type httpUpstreamService struct {
 	bpsHTTP2Fallbacks    map[[32]byte]bpsHTTP2Fallback
 	// Codex HTTP/2 保真客户端池（hyper/h2 线级复刻）；仅 profile.H2 的请求
 	// 路由到这里，按需懒初始化。
-	codexH2Once sync.Once
-	codexH2Pool *codexwire.H2Pool
+	codexH2Once               sync.Once
+	codexH2Pool               *codexwire.H2Pool
+	codexCompressionCooldowns codexCompressionCooldowns
 }
 
 // NewHTTPUpstream 创建通用 HTTP 上游服务
@@ -229,7 +230,7 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 
 	// 执行请求（按配置对上游 JSON 请求体做 gzip 压缩）
 	client := s.httpClientForUpstreamRequest(entry.client, req)
-	client = s.httpClientWithGzip(client)
+	client = s.httpClientWithRequestCompression(client, req)
 	client = httpClientWithGrokAccessDeniedFallback(client)
 	var bpsTrace *transportdiag.Trace
 	if profile == service.HTTPUpstreamProfileBPS {
@@ -314,11 +315,18 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 		return nil, err
 	}
 
-	if profile.H2 {
-		return s.doCodexH2Uncontrolled(req, proxyURL, accountID, profile)
-	}
-	if profile.H1 {
-		return s.doCodexH1Uncontrolled(req, proxyURL, profile, upstreamProfile)
+	if profile.H2 || profile.H1 {
+		// These native clients bypass net/http's RoundTripper chain.
+		send := func(wire *http.Request) (*http.Response, error) {
+			if profile.H2 {
+				return s.doCodexH2Uncontrolled(wire, proxyURL, accountID, profile)
+			}
+			return s.doCodexH1Uncontrolled(wire, proxyURL, profile, upstreamProfile)
+		}
+		if transfer := service.CodexHTTPTransferFromContext(req.Context()); transfer != nil {
+			return s.sendCodexHTTP(req, transfer, false, send)
+		}
+		return send(req)
 	}
 
 	entry, err := s.acquireClientWithTLS(proxyURL, accountID, accountConcurrency, profile, upstreamProfile)
@@ -328,7 +336,7 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 	}
 
 	client := s.httpClientForUpstreamRequest(entry.client, req)
-	client = s.httpClientWithGzip(client)
+	client = s.httpClientWithRequestCompression(client, req)
 	client = httpClientWithGrokAccessDeniedFallback(client)
 	resp, err := doUpstreamRequest(client, req, s.upstreamDrainTimeout())
 	if err != nil {

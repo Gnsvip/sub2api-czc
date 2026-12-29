@@ -396,6 +396,72 @@
               </div>
 
               <template v-else>
+                <fieldset
+                  class="space-y-4 border-b border-gray-100 pb-5 dark:border-dark-700"
+                  :disabled="!streamTimeoutReady || streamTimeoutSaving"
+                >
+                  <legend class="font-medium text-gray-900 dark:text-white">
+                    {{ t("admin.settings.streamTimeout.firstToken") }}
+                  </legend>
+                  <p class="text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.streamTimeout.firstTokenHint", firstToken.defaults) }}
+                  </p>
+                  <div v-for="row in firstTokenRows" :key="row.id" class="space-y-3 rounded-lg bg-gray-50 p-3 dark:bg-dark-700">
+                    <div class="flex items-center justify-between gap-2 text-sm font-medium">
+                      <span class="break-all">{{ row.name }}</span>
+                      <button v-if="row.id" type="button" class="btn btn-secondary btn-sm" @click="delete firstToken.groups[row.id]">
+                        {{ t("common.remove") }}
+                      </button>
+                    </div>
+                    <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                      <label v-for="field in deadlineFields" :key="field" class="text-xs">
+                        {{ t("admin.settings.streamTimeout.tier." + field) }}
+                        <input
+                          v-model.number="row.tier[field]" type="number" min="0" max="600" step="1"
+                          :placeholder="row.id ? t('admin.settings.streamTimeout.inherit') :
+                            (field === 'seconds' || field === 'high' ? String(firstToken.defaults[field]) : t('admin.settings.streamTimeout.matchTier'))"
+                          class="input mt-1 w-full"
+                          :data-testid="'first-token-' + (row.id ? 'group-' + row.id : 'global') + (field === 'seconds' ? '' : '-' + field)"
+                        />
+                      </label>
+                    </div>
+                    <label class="flex flex-wrap items-center gap-2 text-sm">
+                      {{ t("admin.settings.streamTimeout.disconnectLabel") }}
+                      <select v-model="row.tier.disconnect" class="input max-w-xs"
+                        :data-testid="'first-token-disconnect-' + (row.id || 'global')">
+                        <option v-if="row.id" value="">{{ t("admin.settings.streamTimeout.inherit") }}</option>
+                        <option v-for="policy in ['legacy', 'before_first', 'always', 'never']" :key="policy" :value="policy">
+                          {{ t("admin.settings.streamTimeout.disconnect." + policy) }}
+                        </option>
+                      </select>
+                    </label>
+                  </div>
+                  <label class="flex flex-wrap items-center gap-3 text-sm">
+                    {{ t("admin.settings.streamTimeout.groupSeconds") }}
+                    <select class="input max-w-xs" data-testid="first-token-group" value="" @change="addFirstTokenGroup">
+                      <option value="" disabled>{{ t("admin.settings.streamTimeout.chooseGroup") }}</option>
+                      <option v-for="group in availableTimeoutGroups" :key="group.id" :value="group.id">
+                        {{ group.name }} (#{{ group.id }})
+                      </option>
+                    </select>
+                  </label>
+                  <p class="text-xs leading-relaxed text-gray-500 dark:text-gray-400">{{ t("admin.settings.streamTimeout.groupHint") }}</p>
+                  <div class="flex items-center justify-between gap-3">
+                    <div>
+                      <span class="text-sm font-medium">{{ t("admin.settings.streamTimeout.firstTokenRetry") }}</span>
+                      <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t("admin.settings.streamTimeout.retryHint") }}</p>
+                    </div>
+                    <Toggle v-model="firstToken.retry" data-testid="first-token-retry" />
+                  </div>
+                  <div class="flex items-center justify-between gap-3">
+                    <div>
+                      <span class="text-sm font-medium">{{ t("admin.settings.streamTimeout.relay") }}</span>
+                      <p class="mt-1 break-words text-xs text-gray-500 dark:text-gray-400">{{ t("admin.settings.streamTimeout.relayHint") }}</p>
+                    </div>
+                    <Toggle v-model="firstToken.relay" data-testid="first-token-relay" />
+                  </div>
+                </fieldset>
+                <FirstTokenMetrics />
                 <!-- Enable Stream Timeout -->
                 <div class="flex items-center justify-between">
                   <div>
@@ -517,7 +583,8 @@
                   <button
                     type="button"
                     @click="saveStreamTimeoutSettings"
-                    :disabled="streamTimeoutSaving"
+                    :disabled="streamTimeoutSaving || !streamTimeoutReady"
+                    data-testid="stream-timeout-save"
                     class="btn btn-primary btn-sm"
                   >
                     <svg
@@ -4686,6 +4753,17 @@
                 </div>
             </div>
           </div>
+
+          <details
+            class="card"
+            data-testid="codex-long-session"
+            @toggle="($event.target as HTMLDetailsElement).open && (codexLongSessionLoaded = true)"
+          >
+            <summary class="cursor-pointer px-6 py-4 text-lg font-semibold text-gray-900 dark:text-white">
+              {{ t("admin.settings.codexLongSession.title") }}
+            </summary>
+            <CodexLongSessionSettings v-if="codexLongSessionLoaded" />
+          </details>
 
           <!-- Upstream Billing Probe Settings -->
           <div class="card" data-testid="upstream-billing-probe-settings">
@@ -9005,7 +9083,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, nextTick, onMounted, watch } from "vue";
+import { ref, reactive, computed, defineAsyncComponent, nextTick, onMounted, watch } from "vue";
+import { deadlineFields, emptyFirstTokenTier, firstTokenForm, serializeFirstToken } from "./settings/firstTokenForm";
+import FirstTokenMetrics from "./settings/FirstTokenMetrics.vue";
 import { useRoute, useRouter } from "vue-router";
 import { listPlatformIds } from "@/constants/platformCatalog";
 import { useI18n } from "vue-i18n";
@@ -9025,6 +9105,7 @@ import {
 } from "@/api/admin/settings";
 import type {
   AuthSourceDefaultsState,
+  StreamTimeoutSettings,
   AuthSourceType,
   SystemSettings,
   UpdateSettingsRequest,
@@ -9146,6 +9227,8 @@ const route = useRoute();
 const router = useRouter();
 const guideEditorOpen = ref(false);
 const guideEditorLoaded = ref(false);
+const CodexLongSessionSettings = defineAsyncComponent(() => import("./settings/CodexLongSessionSettings.vue"));
+const codexLongSessionLoaded = ref(false);
 const bpsSettingsLoaded = ref(false);
 const mihomoSettingsLoaded = ref(false);
 const settingsTabs = [
@@ -9309,6 +9392,30 @@ const panelRateLimitForm = reactive({
 
 // Stream Timeout 状态
 const streamTimeoutLoading = ref(true);
+const streamTimeoutReady = ref(false);
+const timeoutGroups = ref<AdminGroup[]>([]);
+const firstToken = ref(firstTokenForm());
+const firstTokenRows = computed(() => [
+  { id: "", name: t("admin.settings.streamTimeout.globalSeconds"), tier: firstToken.value.global },
+  ...Object.entries(firstToken.value.groups).map(([id, tier]) => ({
+    id, tier, name: (timeoutGroups.value.find(g => String(g.id) === id)?.name ?? "") + " #" + id,
+  })),
+]);
+const availableTimeoutGroups = computed(() =>
+  timeoutGroups.value.filter(group =>
+    (group.platform === "openai" || group.platform === "composite") && !(group.id in firstToken.value.groups)),
+);
+
+function addFirstTokenGroup(event: Event) {
+  const select = event.target as HTMLSelectElement;
+  if (select.value) firstToken.value.groups[select.value] = emptyFirstTokenTier();
+  select.value = "";
+}
+
+function applyStreamTimeoutSettings(settings: StreamTimeoutSettings) {
+  Object.assign(streamTimeoutForm, settings);
+  firstToken.value = firstTokenForm(settings);
+}
 const streamTimeoutSaving = ref(false);
 const streamTimeoutForm = reactive({
   enabled: true,
@@ -11329,14 +11436,18 @@ async function loadSettings() {
   }
 }
 
+let settingsGroupsRequest: Promise<AdminGroup[]> | undefined;
 async function loadSubscriptionGroups() {
   try {
-    const groups = await adminAPI.groups.getAll();
+    settingsGroupsRequest ??= adminAPI.groups.getAll();
+    const groups = await settingsGroupsRequest;
+    timeoutGroups.value = groups;
     subscriptionGroups.value = groups.filter(
       (group) =>
         group.subscription_type === "subscription" && group.status === "active",
     );
   } catch (_error: unknown) {
+    settingsGroupsRequest = undefined;
     subscriptionGroups.value = [];
   }
 }
@@ -12394,25 +12505,34 @@ async function loadStreamTimeoutSettings() {
   streamTimeoutLoading.value = true;
   try {
     const settings = await adminAPI.settings.getStreamTimeoutSettings();
-    Object.assign(streamTimeoutForm, settings);
-  } catch (_error: unknown) {
-    // Silent fail - settings will use defaults
+    applyStreamTimeoutSettings(settings);
+    streamTimeoutReady.value = true;
+  } catch (error: unknown) {
+    streamTimeoutReady.value = false;
+    appStore.showError(extractApiErrorMessage(error, t("admin.settings.failedToLoad")));
   } finally {
     streamTimeoutLoading.value = false;
   }
 }
 
 async function saveStreamTimeoutSettings() {
+  if (!streamTimeoutReady.value || streamTimeoutSaving.value) return;
+  const policy = serializeFirstToken(firstToken.value);
+  if (!policy) {
+    appStore.showError(t("admin.settings.streamTimeout.invalidSeconds"));
+    return;
+  }
   streamTimeoutSaving.value = true;
   try {
     const updated = await adminAPI.settings.updateStreamTimeoutSettings({
+      first_token: policy,
       enabled: streamTimeoutForm.enabled,
       action: streamTimeoutForm.action,
       temp_unsched_minutes: streamTimeoutForm.temp_unsched_minutes,
       threshold_count: streamTimeoutForm.threshold_count,
       threshold_window_minutes: streamTimeoutForm.threshold_window_minutes,
     });
-    Object.assign(streamTimeoutForm, updated);
+    applyStreamTimeoutSettings(updated);
     appStore.showSuccess(t("admin.settings.streamTimeout.saved"));
   } catch (error: unknown) {
     appStore.showError(
@@ -13031,7 +13151,7 @@ async function handleDeleteProvider() {
 watch(activeTab, (tab) => {
   if (visitedTabs.has(tab)) return;
   visitedTabs.add(tab);
-  if (tab === "users") void loadSubscriptionGroups();
+  if (tab === "users" || tab === "gateway") void loadSubscriptionGroups();
   if (tab === "security") {
     void loadAdminApiKey();
     void loadPanelRateLimitSettings();

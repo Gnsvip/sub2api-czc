@@ -3416,6 +3416,13 @@
         </p>
       </div>
 
+      <FirstTokenAccountPolicy
+        v-if="form.platform === 'openai'"
+        v-model="firstTokenDisconnect"
+        v-model:relay="firstTokenRelay"
+        :api-key="accountCategory === 'apikey'"
+      />
+
       <!-- OpenAI 自动透传开关（OAuth/API Key） -->
       <div
         v-if="form.platform === 'openai'"
@@ -3777,6 +3784,11 @@
           </button>
         </div>
       </div>
+
+      <CodexLongSessionCompression
+        v-if="form.platform === 'openai' && !geminiCompatible && (accountCategory === 'oauth-based' || accountCategory === 'apikey')"
+        v-model="longSessionCompression"
+      />
 
       <!-- Codex 视频读取桥接（OpenAI OAuth 三态 / API Key 显式开关） -->
       <div
@@ -4472,6 +4484,7 @@ import type {
   CreateAccountRequest,
   CodexSessionImportMessage,
   OpenAICompactMode,
+  CodexLongSessionCompressionMode,
   OpenAIResponsesMode,
   OpenAIEndpointCapability,
   TempUnschedulableScope
@@ -4479,10 +4492,12 @@ import type {
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
+import CodexLongSessionCompression from './CodexLongSessionCompression.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
+import FirstTokenAccountPolicy from '@/components/account/FirstTokenAccountPolicy.vue'
 import {
   OPENAI_IMAGE_SIZE_TIERS,
   applyOpenAIImageSizeTiersToExtra,
@@ -5145,6 +5160,8 @@ const applyGrokOAuthUpstreamConfig = (credentials: Record<string, unknown>) => {
 const interceptWarmupRequests = ref(false)
 const autoPauseOnExpired = ref(false)
 const openaiPassthroughEnabled = ref(false)
+const firstTokenDisconnect = ref('')
+const firstTokenRelay = ref(false)
 const openaiPassthroughModelFilterEnabled = ref(false)
 // OpenAI Codex namespace 工具摊平兼容开关（仅 OAuth），缺省关闭即原样保留
 const openaiFlattenNamespacesEnabled = ref(false)
@@ -5175,6 +5192,7 @@ const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OF
 const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAppServerEnabled = ref(false)
 const codexRequestCompressionEnabled = ref(false)
+const longSessionCompression = ref<CodexLongSessionCompressionMode>('inherit')
 type CodexVideoReadBridgeMode = 'inherit' | 'enabled' | 'disabled'
 const codexVideoReadBridgeMode = ref<CodexVideoReadBridgeMode>('inherit')
 const codexVideoReadBridgeModeOptions = computed(() => {
@@ -5698,6 +5716,8 @@ watch(
       interceptWarmupRequests.value = false
     }
     if (newPlatform !== 'openai') {
+      firstTokenDisconnect.value = ''
+      firstTokenRelay.value = false
       openaiPassthroughEnabled.value = false
       openaiPassthroughModelFilterEnabled.value = false
       openaiFlattenNamespacesEnabled.value = false
@@ -5737,6 +5757,8 @@ watch(
 watch(
   [accountCategory, () => form.platform],
   ([category, platform]) => {
+    longSessionCompression.value = 'inherit'
+    if (platform !== 'openai' || category !== 'apikey') firstTokenRelay.value = false
     if (platform === 'openai' && category !== 'oauth-based') {
       codexCLIOnlyEnabled.value = false
       codexCLIOnlyAppServerEnabled.value = false
@@ -6183,6 +6205,8 @@ const resetForm = () => {
   autoPauseOnExpired.value = false
   openaiPassthroughEnabled.value = false
   openaiPassthroughModelFilterEnabled.value = false
+  firstTokenDisconnect.value = ''
+  firstTokenRelay.value = false
   openaiFlattenNamespacesEnabled.value = false
   openAILongContextBillingEnabled.value = true
   openAILongContextBillingTouched.value = false
@@ -6196,6 +6220,7 @@ const resetForm = () => {
   codexCLIOnlyEnabled.value = false
   codexCLIOnlyAppServerEnabled.value = false
   codexRequestCompressionEnabled.value = false
+  longSessionCompression.value = 'inherit'
   codexVideoReadBridgeMode.value = 'inherit'
   codexFingerprintMode.value = 'full'
   codexFingerprintConvergence.value = true
@@ -6260,6 +6285,8 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
   }
 
   const extra: Record<string, unknown> = { ...(base || {}) }
+  if (firstTokenDisconnect.value) extra.first_token_disconnect_policy = firstTokenDisconnect.value
+  if (accountCategory.value === 'apikey' && firstTokenRelay.value) extra.first_token_relay_enabled = true
   if (isOpenAIOAuth.value) {
     delete extra.codex_image_generation_bridge_enabled
     delete extra.codex_image_generation_explicit_tool_policy
@@ -6328,6 +6355,11 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
     extra.codex_request_compression = true
   } else {
     delete extra.codex_request_compression
+  }
+  if (!geminiCompatible.value && longSessionCompression.value !== 'inherit') {
+    extra.codex_long_session_compression = longSessionCompression.value
+  } else {
+    delete extra.codex_long_session_compression
   }
   delete extra.codex_video_read_bridge_enabled
   if (form.type === 'oauth') {

@@ -182,3 +182,21 @@ func TestNormalizeLenientJSONRequestBody_rejects_expansion_past_limit(t *testing
 		t.Fatalf("limit mismatch: got %d want %d", maxErr.Limit, len(body)+5)
 	}
 }
+
+func TestCodexLongSessionControlScan(t *testing.T) {
+	for lane := 0; lane < 17; lane++ {
+		for value := 0; value <= 255; value++ {
+			b := bytes.Repeat([]byte("x"), 17)
+			b[lane] = byte(value)
+			if mayContainJSONControl(b) != isJSONControlByte(byte(value)) {
+				t.Fatalf("byte %x lane %d", value, lane)
+			}
+		}
+	}
+	body := append([]byte("{\"input\":\""), bytes.Repeat([]byte("x"), 1<<20)...)
+	body = append(body, 0x7f, '"', '}')
+	normalized, err := NormalizeLenientJSONRequestBody(body, 2<<20)
+	if err != nil || !bytes.Contains(normalized, []byte("\\u007f")) {
+		t.Fatalf("large body control was not escaped: %v", err)
+	}
+}

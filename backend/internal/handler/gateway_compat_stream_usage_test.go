@@ -16,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/userfacing"
 	middleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -272,7 +273,7 @@ func TestGatewayMessages_UpstreamCutAfterContentSendsOneErrorEvent(t *testing.T)
 			require.True(t, found, rec.Body.String())
 			require.Contains(t, failure, tc.wantError)
 			require.Equal(t, 1, strings.Count(failure, "data:"), "the handler must not append a fallback frame")
-			require.Equal(t, "Upstream request failed", (<-opsErrorLogQueue).entry.ErrorMessage)
+			require.Equal(t, userfacing.UpstreamRequestFailed, (<-opsErrorLogQueue).entry.ErrorMessage)
 		})
 	}
 }

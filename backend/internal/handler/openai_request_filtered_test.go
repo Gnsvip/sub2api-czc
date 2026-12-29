@@ -263,6 +263,9 @@ type filteredFixture struct {
 func newRequestFilteredHandler(t *testing.T, accounts []service.Account, upstream service.HTTPUpstream, f *filteredFixture) (*OpenAIGatewayHandler, *grokCredentialHandlerRepo) {
 	t.Helper()
 	cfg := &config.Config{RunMode: config.RunModeSimple}
+	// The scripted transport counts client forwards. A cold Tibo health probe
+	// would consume the first rejection or redirect before the client request.
+	cfg.Gateway.OpenAITiboRoute.Enabled = new(false)
 	cfg.Default.RateMultiplier = 1
 	cfg.SimpleMode.GroupIsolation = true
 	cfg.Gateway.OpenAIRequestFilteredHosts = []string{"a.example", "b.example", "c.example"}
@@ -272,6 +275,7 @@ func newRequestFilteredHandler(t *testing.T, accounts []service.Account, upstrea
 	t.Cleanup(billing.Stop)
 	gateway := service.NewOpenAIGatewayService(repo, &f.logs, nil, nil, nil, nil, f.cache, cfg, f.snapshot, f.slots,
 		service.NewBillingService(cfg, nil), nil, billing, upstream, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil)
+	t.Cleanup(gateway.StopOpenAICodexTicketHarvester)
 	return NewOpenAIGatewayHandler(gateway, service.NewConcurrencyService(nil), billing,
 		service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg), nil, nil, nil, nil, cfg), repo
 }

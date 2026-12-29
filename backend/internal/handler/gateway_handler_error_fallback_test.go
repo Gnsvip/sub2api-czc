@@ -102,11 +102,11 @@ func TestGatewayEnsureForwardErrorResponse_SkipsCommittedSSEError(t *testing.T) 
 // Ops reads the fallback's data line in both cases, never the event line.
 func TestGatewayEnsureForwardErrorResponse_OneErrorEvent(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	const fallback = "event: error\n" + `data: {"type":"error","error":{"type":"upstream_error","message":"Upstream request failed"}}` + "\n\n"
+	recorded := userfacing.UpstreamRequestFailed
+	fallback := "event: error\n" + `data: {"type":"error","error":{"type":"upstream_error","message":"` + recorded + `"}}` + "\n\n"
 	const named = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"
 	unnamed := strings.TrimPrefix(named, "event: error\n")
 	long := "data: {\"error\":\"" + strings.Repeat("x", opsTerminalSSEFrameProbeLimit) + "\"}\n\n"
-	const recorded = "Upstream request failed"
 	pool := opsCaptureWriterPool
 	opsCaptureWriterPool = &deterministicOpsCaptureWriterStatePool{}
 	t.Cleanup(func() { opsCaptureWriterPool = pool })

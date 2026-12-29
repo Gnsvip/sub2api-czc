@@ -13,6 +13,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/userfacing"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -455,7 +456,7 @@ func TestHandleCCFailoverExhaustedAfterQueueHeartbeat(t *testing.T) {
 		h := &OpenAIGatewayHandler{}
 		require.True(t, h.ensureAnthropicErrorResponse(c, true))
 		require.Contains(t, w.Body.String(), "event: error\n")
-		require.Contains(t, w.Body.String(), `"Upstream request failed"`)
+		require.Contains(t, w.Body.String(), `"message":"`+userfacing.UpstreamRequestFailed+`"`)
 	})
 
 	t.Run("responses failover exhausted emits response.failed after OpenAI keepalive only", func(t *testing.T) {

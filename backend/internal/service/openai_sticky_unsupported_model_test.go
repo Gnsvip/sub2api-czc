@@ -351,6 +351,9 @@ func TestOpenAISticky_UnsupportedModelRebindsWhenStickyInvalid(t *testing.T) {
 			reqImgCap: OpenAIImagesCapabilityAPIKey,
 			mutate: func(acc1, acc2 *Account) {
 				acc1.Type = AccountTypeOAuth
+				// Native OAuth ignores stale model mappings. Opt into the
+				// passthrough allowlist so this is an unsupported-model miss.
+				acc1.Extra = map[string]any{"openai_passthrough": true, "openai_passthrough_model_filter": true}
 				acc2.Credentials = stickyModelCreds("big-model", "gpt-image-1")
 			},
 		},
@@ -360,6 +363,12 @@ func TestOpenAISticky_UnsupportedModelRebindsWhenStickyInvalid(t *testing.T) {
 			acc2 := stickyTestAccount(2, 9, groupID, stickyModelCreds("big-model", "small-model"))
 			if tc.mutate != nil {
 				tc.mutate(&acc1, &acc2)
+			}
+			if tc.reqImgCap != "" {
+				require.False(t, acc1.IsModelSupported(tc.model))
+				require.False(t, acc1.SupportsOpenAIImageCapability(tc.reqImgCap))
+				require.True(t, acc2.IsModelSupported(tc.model))
+				require.True(t, acc2.SupportsOpenAIImageCapability(tc.reqImgCap))
 			}
 
 			cache := &stubGatewayCache{sessionBindings: map[string]int64{"openai:s": 1}}

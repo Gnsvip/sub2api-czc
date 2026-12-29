@@ -66,7 +66,7 @@ func TestChatInputAudioCommittedWriterBoundary(t *testing.T) {
 					case "gemini":
 						_, err = (&GeminiMessagesCompatService{httpUpstream: upstream}).ForwardAsChatCompletions(context.Background(), ginContext, &Account{}, body)
 					default:
-						queued := &queuedHTTPUpstreamStub{}
+						queued := &googleQueuedHTTPUpstreamStub{}
 						_, err = newAntigravityCompatService(config.GatewayConfig{}, queued).ForwardAsChatCompletions(context.Background(), ginContext, newAntigravityCompatAccount(AccountTypeOAuth), body, nil)
 						require.Empty(t, queued.requestBodies)
 					}
@@ -109,7 +109,7 @@ func TestChatInputAudioFullConversionChain(t *testing.T) {
 				c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/chat/completions", body)
 				var sent []byte
 				if strings.HasPrefix(route, "antigravity") {
-					upstream := &queuedHTTPUpstreamStub{responses: []*http.Response{antigravityCompatSuccessResponse()}}
+					upstream := &googleQueuedHTTPUpstreamStub{responses: []*http.Response{antigravityCompatSuccessResponse()}}
 					svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, upstream)
 					account := newAntigravityCompatAccount(AccountTypeOAuth)
 					account.Credentials["model_mapping"].(map[string]any)["audio-alias"] = "gemini-3.1-pro-high"
@@ -213,7 +213,7 @@ func TestChatInputAudioInvalidOrUnsupportedReturns400(t *testing.T) {
 					_, err = svc.ForwardAsChatCompletions(context.Background(), c, &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth}, body, "", "")
 					require.Zero(t, upstream.calls)
 				default:
-					upstream := &queuedHTTPUpstreamStub{}
+					upstream := &googleQueuedHTTPUpstreamStub{}
 					svc := newAntigravityCompatService(config.GatewayConfig{}, upstream)
 					_, err = svc.ForwardAsChatCompletions(context.Background(), c, newAntigravityCompatAccount(AccountTypeOAuth), body, nil)
 					require.Empty(t, upstream.requestBodies)
@@ -241,7 +241,7 @@ func TestAntigravityChatInputAudioThinkingAwareFamily(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			body := []byte(`{"model":"gemini-3.8-flash","reasoning_effort":"medium","messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"YXVkaW8=","format":"wav"}}]}]}`)
 			c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/chat/completions", body)
-			upstream := &queuedHTTPUpstreamStub{responses: []*http.Response{antigravityCompatSuccessResponse()}}
+			upstream := &googleQueuedHTTPUpstreamStub{responses: []*http.Response{antigravityCompatSuccessResponse()}}
 			svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, upstream)
 			account := newAntigravityCompatAccount(AccountTypeOAuth)
 			account.Credentials["model_mapping"] = map[string]any{
@@ -275,7 +275,7 @@ func TestAntigravityChatInputAudioImageGenerationGate(t *testing.T) {
 			body := []byte(`{"model":"gemini-3.8-flash","reasoning_effort":"medium","messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"YXVkaW8=","format":"wav"}}]}]}`)
 			ginContext, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/chat/completions", body)
 			withGeminiImageGateAPIKey(ginContext, &Group{ID: 20, Platform: PlatformAntigravity, AllowImageGeneration: allowImages})
-			upstream := &queuedHTTPUpstreamStub{responses: []*http.Response{antigravityCompatSuccessResponse()}}
+			upstream := &googleQueuedHTTPUpstreamStub{responses: []*http.Response{antigravityCompatSuccessResponse()}}
 			svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, upstream)
 			account := newAntigravityCompatAccount(AccountTypeOAuth)
 			account.Credentials["model_mapping"] = map[string]any{
@@ -337,7 +337,7 @@ func TestChatAudioFileDataURIKeepsDocumentBehavior(t *testing.T) {
 				c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/chat/completions", body)
 				var sent []byte
 				if route == "antigravity" {
-					upstream := &queuedHTTPUpstreamStub{responses: []*http.Response{antigravityCompatSuccessResponse()}}
+					upstream := &googleQueuedHTTPUpstreamStub{responses: []*http.Response{antigravityCompatSuccessResponse()}}
 					svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, upstream)
 					_, err := svc.ForwardAsChatCompletions(context.Background(), c, newAntigravityCompatAccount(AccountTypeOAuth), body, nil)
 					require.NoError(t, err)
@@ -441,7 +441,7 @@ func TestChatInputAudioMalformedSiblingReturns400(t *testing.T) {
 						require.Error(t, err)
 						require.Zero(t, upstream.calls)
 					} else {
-						upstream := &queuedHTTPUpstreamStub{}
+						upstream := &googleQueuedHTTPUpstreamStub{}
 						svc := newAntigravityCompatService(config.GatewayConfig{}, upstream)
 						_, err := svc.ForwardAsChatCompletions(context.Background(), c, newAntigravityCompatAccount(AccountTypeOAuth), body, nil)
 						require.Error(t, err)
@@ -483,7 +483,7 @@ func TestChatInputAudioDuplicateFieldsReturns400(t *testing.T) {
 						_, err = (&GeminiMessagesCompatService{httpUpstream: upstream}).ForwardAsChatCompletions(context.Background(), c, &Account{}, body)
 						require.Zero(t, upstream.calls)
 					case "antigravity":
-						upstream := &queuedHTTPUpstreamStub{}
+						upstream := &googleQueuedHTTPUpstreamStub{}
 						svc := newAntigravityCompatService(config.GatewayConfig{}, upstream)
 						_, err = svc.ForwardAsChatCompletions(context.Background(), c, newAntigravityCompatAccount(AccountTypeOAuth), body, nil)
 						require.Empty(t, upstream.requestBodies)
@@ -532,7 +532,7 @@ func TestChatInputAudioDuplicateNegativeControlsForwarded(t *testing.T) {
 					sent, err = io.ReadAll(upstream.lastReq.Body)
 					require.NoError(t, err)
 				} else {
-					upstream := &queuedHTTPUpstreamStub{responses: []*http.Response{antigravityCompatSuccessResponse()}}
+					upstream := &googleQueuedHTTPUpstreamStub{responses: []*http.Response{antigravityCompatSuccessResponse()}}
 					svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, upstream)
 					_, err := svc.ForwardAsChatCompletions(context.Background(), c, newAntigravityCompatAccount(AccountTypeOAuth), body, nil)
 					require.NoError(t, err)

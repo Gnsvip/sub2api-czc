@@ -16,7 +16,7 @@ const (
 	defaultOpenAINearLimit429ProbeBackoffSec = 2
 	defaultOpenAINearLimitTTFTThresholdMS    = 15000
 	defaultOpenAINearLimitTTFTBackoffSec     = 30
-	defaultOpenAIStreamFirstTokenTimeoutSec  = 60
+	openAINearLimitDisabledTimerLeaseBase    = time.Minute
 	openAINearLimitProbeLeaseGrace           = 30 * time.Second
 )
 
@@ -90,7 +90,7 @@ func openAINearLimitTTFTBackoff(cfg *config.Config) time.Duration {
 
 func streamFirstTokenTimeout(cfg *config.Config) time.Duration {
 	if cfg == nil {
-		return time.Duration(defaultOpenAIStreamFirstTokenTimeoutSec) * time.Second
+		return config.DefaultStreamFirstTokenTimeout * time.Second
 	}
 	if cfg.Gateway.StreamFirstTokenTimeout <= 0 {
 		return 0
@@ -101,7 +101,8 @@ func streamFirstTokenTimeout(cfg *config.Config) time.Duration {
 func openAINearLimitProbeLease(cfg *config.Config) time.Duration {
 	timeout := streamFirstTokenTimeout(cfg)
 	if timeout <= 0 {
-		timeout = time.Duration(defaultOpenAIStreamFirstTokenTimeoutSec) * time.Second
+		// Explicitly disabled deadlines retain the existing probe lease.
+		timeout = openAINearLimitDisabledTimerLeaseBase
 	}
 	return timeout + openAINearLimitProbeLeaseGrace
 }

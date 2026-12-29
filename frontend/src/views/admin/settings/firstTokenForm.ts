@@ -17,7 +17,7 @@ export function firstTokenForm(settings?: StreamTimeoutSettings) {
     high: (split ? p?.high_effort_timeout_seconds : p?.timeout_seconds) ?? '',
     budget: p?.budget_seconds ?? '',
     highBudget: p?.high_effort_budget_seconds ?? '',
-    disconnect: p?.disconnect_policy || 'legacy'
+    disconnect: p?.disconnect_policy || 'before_first'
   }
   const groups: Record<string, Tier> = {}
   const ids = new Set([
@@ -41,10 +41,10 @@ export function firstTokenForm(settings?: StreamTimeoutSettings) {
     retry: p?.retry_enabled ?? false,
     relay: p?.relay_enabled ?? false,
     defaults: {
-      seconds: settings?.default_seconds ?? 60,
-      high: settings?.high_effort_default_seconds ?? 120,
-      passthrough: settings?.passthrough_default_seconds ?? 60,
-      passthroughHigh: settings?.passthrough_high_effort_default_seconds ?? settings?.high_effort_default_seconds ?? 120
+      seconds: settings?.default_seconds ?? 75,
+      high: settings?.high_effort_default_seconds ?? 150,
+      passthrough: settings?.passthrough_default_seconds ?? 75,
+      passthroughHigh: settings?.passthrough_high_effort_default_seconds ?? settings?.high_effort_default_seconds ?? 150
     }
   }
 }

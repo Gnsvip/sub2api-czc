@@ -371,10 +371,16 @@ func (s *OpenAIGatewayService) finishFirstTokenSend(ctx context.Context, a *firs
 	}
 }
 
-// The transport keeps its bounded billing drain. Only the opted-in early
-// cancellation watcher is detached at the first semantic event.
+// The transport keeps its bounded billing drain. The before_first watcher
+// stops canceling once the first semantic event has arrived.
 func (p openAIHTTPFirstTokenPolicy) watchDisconnect(ctx context.Context, req *http.Request) (*http.Request, func()) {
 	a := tokenSend(ctx)
+	// Media, compaction and other untracked HTTP paths have no semantic
+	// progress signal. Do not turn before_first into an unconditional cancel
+	// that could discard terminal usage after output on these paths.
+	if p.disconnect == "before_first" && a == nil {
+		return req, func() {}
+	}
 	var peer *firstTokenPeer
 	if a != nil {
 		peer = a.turn.peer
@@ -386,7 +392,7 @@ func (p openAIHTTPFirstTokenPolicy) watchDisconnect(ctx context.Context, req *ht
 	stop := func() bool { return true }
 	if p.disconnect == "always" || p.disconnect == "before_first" {
 		stop = context.AfterFunc(ctx, func() {
-			if p.disconnect == "always" || a == nil || !a.progress.Load() {
+			if p.disconnect == "always" || !a.progress.Load() {
 				if a != nil {
 					a.canceled.Store(true)
 				}

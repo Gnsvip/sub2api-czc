@@ -70,6 +70,13 @@ const DefaultUpstreamResponseReadMaxBytes int64 = 128 * 1024 * 1024
 // 可通过 gateway.models_list_read_max_bytes 配置项覆盖。
 const DefaultModelsListReadMaxBytes int64 = 8 * 1024 * 1024
 
+// Default first-output deadlines in seconds for streaming OpenAI Responses.
+// Explicit deployment settings (including zero) take precedence.
+const (
+	DefaultStreamFirstTokenTimeout           = 75
+	DefaultStreamHighEffortFirstTokenTimeout = 150
+)
+
 type Config struct {
 	Server                   ServerConfig                   `mapstructure:"server"`
 	Log                      LogConfig                      `mapstructure:"log"`
@@ -2766,8 +2773,8 @@ func setDefaults() {
 	viper.SetDefault("gateway.grok_stream_data_interval_timeout", 0)
 	viper.SetDefault("gateway.openai_first_output_timeout_seconds", 0)
 	viper.SetDefault("gateway.openai_high_effort_first_output_timeout_seconds", 0)
-	viper.SetDefault("gateway.stream_first_token_timeout", 60)
-	viper.SetDefault("gateway.stream_high_effort_first_token_timeout", 120)
+	viper.SetDefault("gateway.stream_first_token_timeout", DefaultStreamFirstTokenTimeout)
+	viper.SetDefault("gateway.stream_high_effort_first_token_timeout", DefaultStreamHighEffortFirstTokenTimeout)
 	viper.SetDefault("gateway.openai_near_limit_max_concurrency", 20)
 	viper.SetDefault("gateway.openai_near_limit_429_probe_backoff_seconds", 2)
 	viper.SetDefault("gateway.openai_near_limit_ttft_threshold_ms", 15000)

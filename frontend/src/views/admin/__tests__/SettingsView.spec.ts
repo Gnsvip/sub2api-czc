@@ -1684,6 +1684,9 @@ describe("admin SettingsView payment visible method controls", () => {
     await openGatewayTab(wrapper);
     const global = wrapper.get('[data-testid="first-token-global"]');
     const save = wrapper.get('[data-testid="stream-timeout-save"]');
+    expect(global.attributes("placeholder")).toBe("75");
+    expect(wrapper.get('[data-testid="first-token-global-high"]').attributes("placeholder")).toBe("150");
+    expect((wrapper.get('[data-testid="first-token-disconnect-global"]').element as HTMLSelectElement).value).toBe("before_first");
     await global.setValue(601);
     await save.trigger("click");
     expect(updateStreamTimeoutSettings).not.toHaveBeenCalled();

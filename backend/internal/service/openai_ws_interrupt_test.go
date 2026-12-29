@@ -553,6 +553,9 @@ func TestNativeReasoningReplayWSInterruptHTTPDrainAndReuse(t *testing.T) {
 			defer pool.Close()
 			svc := &OpenAIGatewayService{cfg: cfg, httpUpstream: &httpUpstreamRecorder{}, cache: &stubGatewayCache{}, openaiWSResolver: NewOpenAIWSProtocolResolver(cfg), toolCorrector: NewCodexToolCorrector(), openaiWSPool: pool}
 			account := &Account{ID: 91992, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Concurrency: 1, Credentials: map[string]any{"api_key": "synthetic-token"}, Extra: map[string]any{"openai_apikey_responses_websockets_v2_mode": OpenAIWSIngressModeCtxPool}}
+			// The writer disconnects after a text delta. Exercise the legacy
+			// interrupt/ACK protocol explicitly, including all failure cases.
+			account.Extra["first_token_disconnect_policy"] = "legacy"
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			writer := &cancelOnFirstWriteResponseWriter{cancel: cancel}

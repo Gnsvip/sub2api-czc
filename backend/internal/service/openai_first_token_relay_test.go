@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -152,4 +153,134 @@ func TestFirstTokenTwoHopWithLateSettlement(t *testing.T) {
 	require.NoError(t, outer.readFirstTokenReceipt(a.relay, a.event, "status"))
 	require.True(t, db.reported)
 	require.Equal(t, "0.04321000", db.received)
+}
+
+// A late control request can contribute one routing sample, never another
+// attempt, a generation or a charge.
+type lateNoticeLedger struct {
+	*firstTokenProofRepo
+	rows []FirstTokenAttempt
+}
+
+func (db *lateNoticeLedger) SaveFirstTokenAttempt(_ context.Context, e FirstTokenAttempt) error {
+	db.rows = append(db.rows, e)
+	return nil
+}
+
+func TestFirstTokenRelayLateTimeout(t *testing.T) {
+	secret := strings.Repeat("r", 40)
+	t.Setenv(firstTokenRelaySecretEnv, secret)
+	const account = int64(1508)
+	for _, tc := range []struct {
+		name string
+		want int // Consecutive count on the next distinct local timeout.
+	}{
+		{"late", 2}, {"during_cleanup", 2}, {"local_timeout", 2},
+		{"disconnect_only", 1}, {"stale", 1}, {"newer_success", 1},
+		{"unsent", 1}, {"output", 1}, {"completed", 1}, {"uncertain", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := &lateNoticeLedger{firstTokenProofRepo: &firstTokenProofRepo{
+				guideSettingRepo: &guideSettingRepo{values: map[string]string{
+					SettingKeyStreamTimeoutSettings: `{"first_token":{"relay_enabled":true,"timeout_seconds":120}}`,
+				}},
+			}}
+			inner := newKeepaliveForwardService(0)
+			inner.settingService = NewSettingService(db, inner.cfg)
+			key := &APIKey{ID: 84, UserID: 96}
+			session := uuid.NewString()
+			next := func() context.Context {
+				return WithFirstTokenAffinity(context.Background(), key, session, "test-model", "high", true)
+			}
+			t.Cleanup(func() { RecordFirstTokenAffinity(next(), account, false) })
+			notice := firstTokenEnvelope{
+				Action: "open", Attempt: uuid.NewString(), Request: uuid.NewString(),
+				Issued: time.Now().UnixMilli(), Deadline: time.Now().Add(time.Minute).UnixMilli(),
+			}
+			headers := func(e firstTokenEnvelope) http.Header {
+				h := http.Header{"Authorization": {"Bearer loopback"}}
+				h.Set(firstTokenRelayHeader, signFirstTokenEnvelope(e, h.Get("Authorization"), secret))
+				return h
+			}
+			c, _ := newKeepaliveForwardContext()
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			c.Request.Header = headers(notice)
+			turn := &firstTokenTurn{billingID: "client:inner", keyID: key.ID, start: time.Now().Add(-time.Second)}
+			require.NoError(t, inner.acceptFirstTokenPeer(c, key, turn))
+			defer turn.peer.release()
+			a := &firstTokenSend{turn: turn, sent: true, event: FirstTokenAttempt{
+				AttemptID: uuid.NewString(), RequestID: turn.billingID, APIKeyID: key.ID, AccountID: account,
+			}}
+			switch tc.name {
+			case "local_timeout":
+				a.expired = true
+			case "unsent":
+				a.unsent = true
+			case "output":
+				a.progress.Store(true)
+			case "completed":
+				a.event.Completed = true
+			case "uncertain":
+				a.uncertain = true
+			}
+			ctx, cancel := context.WithCancel(next())
+			cancel()
+			inner.finishFirstTokenSend(ctx, a)
+			notice.Action = "timeout"
+			notify := func(e firstTokenEnvelope) {
+				t.Helper()
+				_, err := inner.FirstTokenRelayControl(context.Background(), key, headers(e))
+				require.NoError(t, err)
+			}
+			if tc.name == "during_cleanup" {
+				notify(notice)
+			}
+			if tc.name == "stale" {
+				require.NotNil(t, turn.peer.late)
+				turn.peer.late.until = time.Now().Add(-time.Second)
+			}
+			turn.peer.release()
+			if tc.name == "newer_success" {
+				RecordFirstTokenAffinity(next(), account, false)
+			}
+			if tc.name == "disconnect_only" {
+				status := notice
+				status.Action = "status"
+				notify(status)
+				wrong := notice
+				wrong.Request = uuid.NewString()
+				notify(wrong)
+				_, err := inner.FirstTokenRelayControl(context.Background(), &APIKey{ID: key.ID + 1}, headers(notice))
+				require.Error(t, err)
+				invalid := headers(notice)
+				invalid.Set("Authorization", "Bearer unrelated")
+				_, err = inner.FirstTokenRelayControl(context.Background(), key, invalid)
+				require.Error(t, err)
+			} else {
+				notify(notice)
+				notify(notice)
+			}
+			require.Len(t, db.rows, 1)
+			require.Equal(t, tc.want, RecordFirstTokenAffinity(next(), account, true))
+		})
+	}
+}
+
+func TestFirstTokenRelayLateTimeoutDuringRegistration(t *testing.T) {
+	const account = int64(1509)
+	key := &APIKey{ID: 85, UserID: 97}
+	session := uuid.NewString()
+	next := func() context.Context {
+		return WithFirstTokenAffinity(context.Background(), key, session, "test-model", "high", true)
+	}
+	t.Cleanup(func() { RecordFirstTokenAffinity(next(), account, false) })
+	p := &firstTokenPeer{}
+	started := time.Now()
+	ctx := next()
+	// A notice can win immediately after finishFirstTokenSend sampled timeout.
+	require.False(t, p.timedOut())
+	p.expire()
+	p.rememberDisconnect(ctx, account, started)
+	p.expire()
+	require.Equal(t, 2, RecordFirstTokenAffinity(next(), account, true))
 }

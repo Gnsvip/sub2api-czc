@@ -20,9 +20,13 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/repository"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -64,6 +68,11 @@ func newOpenAIResponsesFailoverTestHandler(t *testing.T, upstream service.HTTPUp
 
 func newResponsesHandlerWithTimeoutSettings(t *testing.T, upstream service.HTTPUpstream, settings *service.SettingService) *OpenAIGatewayHandler {
 	t.Helper()
+	return newFirstTokenSessionHandler(t, upstream, settings, nil)
+}
+
+func newFirstTokenSessionHandler(t *testing.T, upstream service.HTTPUpstream, settings *service.SettingService, cache service.GatewayCache) *OpenAIGatewayHandler {
+	t.Helper()
 	accounts := []service.Account{
 		{
 			ID:          1,
@@ -99,7 +108,7 @@ func newResponsesHandlerWithTimeoutSettings(t *testing.T, upstream service.HTTPU
 		nil,
 		nil,
 		nil,
-		nil,
+		cache,
 		cfg,
 		nil,
 		nil,
@@ -596,4 +605,57 @@ func TestOpenAIResponsesFirstTokenRelayNeverAcceptsUserContent(t *testing.T) {
 		h.FirstTokenRelayControl(c)
 		require.Equal(t, http.StatusNotFound, c.Writer.Status())
 	}
+}
+
+// The handler, SSE deadline, scheduler, sticky cache and Lua lease all run
+// together. Each logical turn has its own context and only one HTTP send.
+func TestOpenAIResponsesFirstTokenHandoff(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	cache := repository.NewGatewayCache(client)
+	policy := `{"first_token":{"timeout_seconds":2,"retry_enabled":true}}`
+	settings := service.NewSettingService(&staticHandlerSettingRepo{values: map[string]string{service.SettingKeyStreamTimeoutSettings: policy}}, &config.Config{})
+	timeout := false
+	upstream := &imageDialUpstream{}
+	upstream.attempt = func(req *http.Request, id int64) (*http.Response, error) {
+		if timeout {
+			select {
+			case <-req.Context().Done():
+				return nil, req.Context().Err()
+			case <-time.After(5 * time.Second):
+				return nil, fmt.Errorf("header deadline did not cancel transport")
+			}
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(openAIPassthroughKeepaliveSuccessSSE))}, nil
+	}
+	h := newFirstTokenSessionHandler(t, upstream, settings, cache)
+	session := uuid.NewString()
+	turn := func(slow bool, expected int64) {
+		t.Helper()
+		timeout = slow
+		c, rec, _ := newOpenAIPassthroughKeepaliveContext(t)
+		v, _ := c.Get(string(middleware2.ContextKeyAPIKey))
+		v.(*service.APIKey).UserID = 100
+		c.Request.Header.Set("session_id", session)
+		size := len(upstream.calls)
+		h.Responses(c)
+		t.Logf("turn=%d sent=%v timeout=%v", size+1, upstream.calls[size:], slow)
+		require.Equal(t, []int64{expected}, upstream.calls[size:], rec.Body.String())
+		if slow {
+			require.NotContains(t, rec.Body.String(), "response.completed")
+		} else {
+			require.Contains(t, rec.Body.String(), "response.completed")
+		}
+	}
+	turn(false, 1)
+	turn(true, 1)
+	turn(false, 1) // success resets the first isolated timeout
+	turn(true, 1)
+	turn(true, 1)
+	turn(false, 2)
+	turn(false, 2)
+	turn(true, 2)
+	turn(true, 2)
+	turn(false, 2) // session-wide cooldown
 }

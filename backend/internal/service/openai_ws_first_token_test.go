@@ -235,3 +235,32 @@ func TestOpenAIFirstTokenWSHTTPBridgeNoReplay(t *testing.T) {
 		t.Fatal("HTTP-to-WS timeout did not send an interrupt")
 	}
 }
+
+func TestFirstTokenWSInterruptEvidence(t *testing.T) {
+	g := &openAIWSFirstTokenGuard{disconnect: "before_first"}
+	require.True(t, g.interruptOnDisconnect())
+	g.progress = true
+	require.False(t, g.interruptOnDisconnect())
+	g.disconnect = "always"
+	require.True(t, g.interruptOnDisconnect())
+	g.disconnect = "never"
+	g.progress = false
+	require.False(t, g.interruptOnDisconnect())
+	a := &firstTokenSend{}
+	ctx := context.WithValue(context.Background(), firstTokenAttemptKey{}, a)
+	state := &openAIWSInterruptState{responseID: "resp_1"}
+	require.NotEmpty(t, state.automaticRequest())
+	recordFirstTokenWSInterrupt(ctx, state, false)
+	require.True(t, a.canceled.Load())
+	require.False(t, a.event.CancelConfirmed)
+	_, err := state.observe([]byte(`{"type":"response.interrupt.accepted","response_id":"resp_1"}`), "response.interrupt.accepted", "resp_1")
+	require.NoError(t, err)
+	recordFirstTokenWSInterrupt(ctx, state, true)
+	require.False(t, a.event.CancelConfirmed, "an ack without a terminal cannot prove cancellation")
+	_, err = state.observe([]byte(`{"type":"response.incomplete","response":{"id":"resp_1","incomplete_details":{"reason":"interrupted"}}}`), "response.incomplete", "resp_1")
+	require.NoError(t, err)
+	recordFirstTokenWSInterrupt(ctx, state, false)
+	require.False(t, a.event.CancelConfirmed, "a normal completion must never count as interruption")
+	recordFirstTokenWSInterrupt(ctx, state, true)
+	require.True(t, a.event.CancelConfirmed)
+}

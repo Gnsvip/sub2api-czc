@@ -407,6 +407,21 @@ func (s *OpenAIGatewayService) sendResponsesWithDeadline(
 	start time.Time, policy openAIHTTPFirstTokenPolicy, model, effort string,
 ) (*http.Response, error) {
 	var guard *openAIFirstOutputHeaderGuard
+	if a := tokenSend(ctx); a != nil && a.sent {
+		// A second physical send here can only follow a compatibility rejection.
+		// Never spend a second retry after switching because of a timeout.
+		if a.turn.timeoutRetried || firstTokenUnsafeReplay(ctx) {
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, ResponseBody: openAITransportFailoverBody, NextAccountAction: NextAccountStop}
+		}
+		s.finishFirstTokenSend(ctx, a)
+		a.sent = false
+		a.event.AttemptID = ""
+		a.event.UpstreamRequestID = ""
+		a.relay = nil
+	}
 	if policy.timeout > 0 {
 		if time.Since(start) >= policy.timeout || FirstTokenBudgetExpired(ctx) {
 			markFirstTokenTimeout(ctx, true)
@@ -430,9 +445,6 @@ func (s *OpenAIGatewayService) sendResponsesWithDeadline(
 				original.GetBody = nil
 			}
 		}()
-	}
-	if a := tokenSend(ctx); a != nil && a.sent {
-		s.finishFirstTokenSend(ctx, a)
 	}
 	beginFirstTokenSend(ctx)
 	if a := tokenSend(ctx); a != nil {

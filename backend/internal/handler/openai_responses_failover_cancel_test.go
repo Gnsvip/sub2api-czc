@@ -398,3 +398,16 @@ func TestOpenAIResponsesFirstTokenUnknownExecutionStopsReplay(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenAIResponsesFirstTokenRelayNeverAcceptsUserContent(t *testing.T) {
+	for _, body := range []string{"", "{}"} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/sub2api/first-token", bytes.NewBufferString(body))
+		h := &OpenAIGatewayHandler{}
+		if body != "" {
+			c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{ID: 1})
+		}
+		h.FirstTokenRelayControl(c)
+		require.Equal(t, http.StatusNotFound, c.Writer.Status())
+	}
+}

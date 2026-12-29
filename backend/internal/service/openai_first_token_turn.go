@@ -34,6 +34,7 @@ type firstTokenTurn struct {
 	fixed                                               bool
 	movable                                             bool
 	sends                                               int
+	timeoutRetried                                      bool
 }
 
 type firstTokenSend struct {
@@ -172,10 +173,13 @@ func (s *OpenAIGatewayService) ForwardFirstTokenTurn(ctx context.Context, c *gin
 	result, err := s.Forward(ctx, c, account, body)
 	var fail *UpstreamFailoverError
 	if errors.As(err, &fail) {
-		if a.uncertain || a.progress.Load() || a.canceled.Load() || FirstTokenBudgetExpired(ctx) ||
+		if t.timeoutRetried || a.uncertain || a.progress.Load() || a.canceled.Load() || FirstTokenBudgetExpired(ctx) ||
 			(a.expired && !a.unsent) || (a.sent && a.relay != nil && fail.StatusCode >= 500) {
 			fail.NextAccountAction = NextAccountStop
 			fail.RetryableOnSameAccount = false
+		}
+		if fail.Reason == OpenAIHTTPFirstTokenTimeoutReason && fail.ShouldRetryNextAccount() {
+			t.timeoutRetried = true
 		}
 		if a.event.UpstreamRequestID == "" {
 			a.event.UpstreamRequestID = FirstTokenRequestID(account, fail.ResponseHeaders)

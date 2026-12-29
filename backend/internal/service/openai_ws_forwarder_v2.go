@@ -688,6 +688,8 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	upstreamOutputStarted := false
 	responseID := ""
 	interruptState := &openAIWSInterruptState{}
+	interrupted := false
+	defer func() { recordFirstTokenWSInterrupt(ctx, interruptState, interrupted) }()
 	interruptReader := &openAIWSInterruptReader{lease: lease}
 	defer interruptReader.close()
 	var finalResponse []byte
@@ -728,11 +730,13 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			upstreamReadCtx = context.WithoutCancel(ctx)
 			upstreamReadDetached = true
 		}
-		if raw := interruptState.automaticRequest(); len(raw) > 0 {
-			interruptReader.deadline = time.Time{}
-			if err := lease.WriteJSONWithContextTimeout(context.WithoutCancel(ctx), json.RawMessage(raw), s.openAIWSWriteTimeout()); err != nil {
-				interruptState.failure = err
-				lease.MarkBroken()
+		if guard.interruptOnDisconnect() {
+			if raw := interruptState.automaticRequest(); len(raw) > 0 {
+				interruptReader.deadline = time.Time{}
+				if err := lease.WriteJSONWithContextTimeout(context.WithoutCancel(ctx), json.RawMessage(raw), s.openAIWSWriteTimeout()); err != nil {
+					interruptState.failure = err
+					lease.MarkBroken()
+				}
 			}
 		}
 		logOpenAIWSModeInfo(
@@ -1042,7 +1046,10 @@ readLoop:
 			}
 			continue
 		}
-		if clientDisconnected && !interruptState.requested && interruptState.responseID != "" {
+		if interruptState.requested && interruptErr == nil && eventType == "response.incomplete" && gjson.GetBytes(message, "response.incomplete_details.reason").String() == "interrupted" {
+			interrupted = true
+		}
+		if clientDisconnected && guard.interruptOnDisconnect() && !interruptState.requested && interruptState.responseID != "" {
 			if raw := interruptState.automaticRequest(); len(raw) > 0 {
 				interruptReader.deadline = time.Time{}
 				if err := lease.WriteJSONWithContextTimeout(context.WithoutCancel(ctx), json.RawMessage(raw), s.openAIWSWriteTimeout()); err != nil {

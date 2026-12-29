@@ -20,15 +20,32 @@ type openAIWSFirstTokenGuard struct {
 	deadline                     time.Time
 	model, upstreamModel, effort string
 	progress                     bool
+	disconnect                   string
 }
 
 func (s *OpenAIGatewayService) wsFirstTokenGuard(ctx context.Context, c *gin.Context, account *Account, start time.Time, model, effort string) openAIWSFirstTokenGuard {
 	g := openAIWSFirstTokenGuard{start: start, model: model, effort: effort}
 	p := s.httpFirstTokenPolicy(ctx, c, account, true, false, effort).limit(ctx, start)
+	g.disconnect = p.disconnect
 	if p.timeout > 0 {
 		g.deadline = start.Add(p.timeout)
 	}
 	return g
+}
+
+func (g *openAIWSFirstTokenGuard) interruptOnDisconnect() bool {
+	return g.disconnect != "never" && (g.disconnect != "before_first" || !g.progress)
+}
+
+// A successful write or an accepted interrupt is not a cancellation. Require
+// a correlated terminal interruption, validated by the existing WS tracker.
+func recordFirstTokenWSInterrupt(ctx context.Context, state *openAIWSInterruptState, interrupted bool) {
+	a := tokenSend(ctx)
+	if a == nil || state == nil || !state.requested {
+		return
+	}
+	a.canceled.Store(true)
+	a.event.CancelConfirmed = interrupted && state.accepted && state.terminal && state.failure == nil
 }
 
 func (g *openAIWSFirstTokenGuard) limit(timeout time.Duration) time.Duration {

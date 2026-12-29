@@ -222,6 +222,49 @@ func TestCodexLongSessionRejectFakeRecovery(t *testing.T) {
 		r.ServeHTTP(w, codexUpload("/responses", []byte(body)))
 		require.Equal(t, 413, w.Code)
 	}
+	for _, disabled := range []string{`"stream":false`, `"stream":"true"`, `"other":true`} {
+		w := httptest.NewRecorder()
+		b := bytes.Replace(sessionBody(4<<20, true), []byte(`"stream":true`), []byte(disabled), 1)
+		r.ServeHTTP(w, codexUpload("/responses", b))
+		require.Equal(t, 413, w.Code)
+	}
+}
+
+func TestCodexLongSessionRetainedImages(t *testing.T) {
+	var forwarded int
+	r, _ := sessionRouter(t, sessionPolicy("smart"), 128<<20, func(c *gin.Context) {
+		forwarded++
+		c.Status(200)
+	})
+	post := func(compact bool, id, model, checkpoint, last, key string, size int) *httptest.ResponseRecorder {
+		t.Helper()
+		tail := ""
+		if compact {
+			tail = `,{"type":"compaction_trigger"}`
+		}
+		b := fmt.Sprintf(`{"model":%q,"stream":true,"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,%s%s"}]},{"type":"compaction","encrypted_content":%q},{"role":"user","content":"continue"}%s]}`,
+			model, strings.Repeat("A", size), last, checkpoint, tail)
+		req := codexUpload("/responses", []byte(b))
+		req.Header.Set("session_id", id)
+		req.Header.Set("Test-Key", key)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+	const n = 3 << 20
+	// A checkpoint by itself must not prevent a first legitimate compaction.
+	require.Equal(t, 200, post(true, "a", "gpt-5.4", "token", "AA", "3", n).Code)
+	w := post(false, "a", "gpt-5.4", "token", "AA", "3", n)
+	require.Equal(t, 413, w.Code)
+	require.Contains(t, w.Body.String(), "retained_images_too_large")
+	require.Equal(t, 413, post(true, "a", "gpt-5.4", "token", "AA", "3", n).Code)
+	require.Equal(t, 1, forwarded)
+	require.Equal(t, 200, post(true, "b", "gpt-5.4", "token", "AA", "3", n).Code)
+	require.Equal(t, 200, post(true, "a", "gpt-5.4", "token", "AA", "4", n).Code)
+	require.Equal(t, 200, post(true, "a", "gpt-5.5", "token", "AA", "3", n).Code)
+	require.Equal(t, 200, post(true, "a", "gpt-5.4", "other", "AA", "3", n).Code)
+	require.Equal(t, 200, post(true, "a", "gpt-5.4", "token", "BB", "3", n).Code)
+	require.Equal(t, 200, post(false, "a", "gpt-5.4", "token", "AA", "3", 100).Code)
 }
 
 func TestCodexLongSessionInFlightKeys(t *testing.T) {

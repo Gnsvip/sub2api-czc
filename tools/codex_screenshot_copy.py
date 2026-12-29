@@ -24,11 +24,11 @@ EVENTS = {
     "task_started", "turn_started", "task_complete", "turn_complete", "turn_aborted",
     "user_message", "agent_message", "agent_reasoning", "agent_reasoning_raw_content",
     "token_count", "error", "warning", "stream_error", "model_reroute",
-    "item_started", "item_completed", "thread_name_updated", "session_configured",
+    "item_started", "item_completed", "thread_name_updated", "session_configured", "thread_settings_applied",
 }
 OTHER_ITEMS = {
     "reasoning", "web_search_call", "function_call", "function_call_output",
-    "custom_tool_call", "custom_tool_call_output", "local_shell_call",
+    "custom_tool_call", "custom_tool_call_output", "local_shell_call", "additional_tools",
 }
 FORMATS = {"png": b"\x89PNG\r\n\x1a\n", "jpeg": b"\xff\xd8\xff",
            "gif": b"GIF8", "webp": b"RIFF"}

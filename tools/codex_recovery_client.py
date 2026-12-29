@@ -326,7 +326,8 @@ def recover_copy(client, upstream, images):
         p = subprocess.run(command + list(args), timeout=45, capture_output=True)
         check(p.returncode == 0, "copy: " + p.stderr.decode(errors="replace")[-240:])
         return json.loads(p.stdout)
-    run_tool()
+    dry = run_tool()
+    print(f"analysis eligible={dry['image_count']} kept={dry['preserved_user_images']}", flush=True)
     check(before == original_digest(), "analysis edited source")
     report = run_tool("--create-copy")
     check(report["thread_id"] != client.thread and report["image_count"] == PICTURES-1,
@@ -372,7 +373,11 @@ def exercise(client, upstream, images, current):
         # ordinary post-checkpoint body still exceeds the ordinary limit.
         check(status == "failed" and "413" in events and ANSWER not in events,
               "expected post-compaction user-image limit")
+        guided = "retained_images_too_large" in events or "Codex kept" in events
+        status, events = client.turn("thread/compact/start")
+        check(status == "failed" and "413" in events, "did not block repeated paid compaction")
         check(upstream.calls == ["compact"], "unexpected submission after user-image 413")
+        check(guided, "missing retained-image recovery guidance")
         return
     check(status == "completed" and ANSWER in events, "missing model answer")
     start = "summary" if case == PASTED else "compact"
@@ -411,7 +416,7 @@ def run(args):
                 if case == "legacy":
                     check(statuses >= 2, "missing baseline failures")
                 else:
-                    expected = {"no-retry": 2, "manual": 1, "user-images": 1, COPY: 1}.get(case, 0)
+                    expected = {"no-retry": 2, "manual": 1, "user-images": 2, COPY: 1}.get(case, 0)
                     check(statuses == expected, "unexpected client replay or missing 413")
             except Exception as exc:
                 print(f"{case} failure: {type(exc).__name__} {str(exc)[:240]}", flush=True)

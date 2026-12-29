@@ -689,6 +689,18 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	slowTiming.SetRequest(subject.UserID, apiKey.ID, reqStream)
 	slowTiming.MarkRouting()
 
+	// Limit this policy to streaming OpenAI Responses. Compaction, media,
+	// composite pools and other platforms retain their existing contracts.
+	var stopFirstTokenQueue func()
+	if reqStream && requestPlatform == service.PlatformOpenAI && !imageIntent && !videoRead && !legacyCompact && !nativeV2 && !compositePoolAttemptPolicyApplies(c, apiKey) {
+		stopQueue, finish, prepareErr := h.gatewayService.PrepareFirstTokenTurn(c, apiKey, forwardModel, forwardBody)
+		if prepareErr != nil {
+			h.handleStreamingAwareError(c, http.StatusConflict, "first_token_relay_rejected", "Unable to verify or reserve this relay request", streamStarted)
+			return
+		}
+		stopFirstTokenQueue = stopQueue
+		defer finish()
+	}
 	userReleaseFunc, acquired := h.acquireResponsesUserSlot(c, subject.UserID, subject.Concurrency, reqStream, &streamStarted, reqLog)
 	if !acquired {
 		return
@@ -740,6 +752,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 
 	// Generate session hash (header first; fallback to prompt_cache_key)
 	sessionHash := h.gatewayService.GenerateSessionHash(c, sessionHashBody)
+	c.Request = c.Request.WithContext(h.gatewayService.FirstTokenSession(c.Request.Context(), c, apiKey, sessionHash, forwardBody))
 	if h.rejectIfCyberSessionBlocked(c, apiKey, sessionHashBody, reqModel, cyberBlockFormatResponses) {
 		return
 	}
@@ -801,6 +814,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 
 	for {
+		if service.FirstTokenBudgetExpired(c.Request.Context()) {
+			h.handleStreamingAwareError(c, http.StatusGatewayTimeout, "first_output_timeout", "Waiting budget exhausted before dispatch", streamStarted || c.Writer.Written())
+			return
+		}
 		// Streaming Forward intentionally detaches the upstream request so usage can
 		// be drained after a disconnect. Re-check the client context before every
 		// account attempt so a canceled request never starts a failover replay.
@@ -1097,9 +1114,29 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					zap.Int64("from_account_id", retryFromAccount), zap.Int64("account_id", account.ID),
 					zap.String("previous_upstream_request_id", retryFromRequest), zap.Int("switch_count", switchCount))
 			}
-			return h.gatewayService.Forward(forwardCtx, c, account, attemptBody)
+			if stopFirstTokenQueue != nil {
+				stopFirstTokenQueue()
+				stopFirstTokenQueue = nil
+				ok, claimErr := h.gatewayService.ClaimFirstTokenTurn(c, body)
+				if claimErr != nil || !ok {
+					if claimErr != nil && !errors.Is(claimErr, service.ErrFirstTokenEvidenceConflict) && !errors.Is(claimErr, service.ErrFirstTokenInvalidEvidence) {
+						h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "idempotency_unavailable", "Could not reserve idempotency key", streamStarted)
+					} else {
+						h.handleStreamingAwareError(c, http.StatusConflict, "idempotency_conflict", "Idempotency key already used or invalid. Check the original request before submitting again.", streamStarted)
+					}
+					return nil, service.ErrFirstTokenEvidenceConflict
+				}
+			}
+			if service.FirstTokenBudgetExpired(forwardCtx) || forwardCtx.Err() != nil {
+				h.handleStreamingAwareError(c, http.StatusGatewayTimeout, "first_output_timeout", "Waiting budget exhausted before dispatch", streamStarted || c.Writer.Written())
+				return nil, context.DeadlineExceeded
+			}
+			return h.gatewayService.ForwardFirstTokenTurn(forwardCtx, c, account, attemptBody)
 		}()
 		slowTiming.MarkForwardEnd()
+		if errors.Is(err, service.ErrFirstTokenEvidenceConflict) || (err == context.DeadlineExceeded && service.FirstTokenBudgetExpired(c.Request.Context())) {
+			return
+		}
 		if retryFromAccount != 0 && videoSlotErr == nil {
 			var requestID string
 			var failure *service.UpstreamFailoverError

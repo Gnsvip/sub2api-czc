@@ -24,6 +24,7 @@ const {
   getPanelRateLimitSettings,
   updatePanelRateLimitSettings,
   getStreamTimeoutSettings,
+  getFirstTokenMetrics,
   updateStreamTimeoutSettings,
   getRectifierSettings,
   getBetaPolicySettings,
@@ -61,6 +62,7 @@ const {
   }),
   updatePanelRateLimitSettings: vi.fn().mockImplementation(async (payload) => payload),
   getStreamTimeoutSettings: vi.fn(),
+  getFirstTokenMetrics: vi.fn(),
   updateStreamTimeoutSettings: vi.fn(),
   getRectifierSettings: vi.fn(),
   getBetaPolicySettings: vi.fn(),
@@ -121,6 +123,7 @@ vi.mock("@/api", () => ({
       getPanelRateLimitSettings,
       updatePanelRateLimitSettings,
       getStreamTimeoutSettings,
+      getFirstTokenMetrics,
       updateStreamTimeoutSettings,
       getRectifierSettings,
       getBetaPolicySettings,
@@ -1634,21 +1637,54 @@ describe("admin SettingsView payment visible method controls", () => {
     await save.trigger("click");
     expect(updateStreamTimeoutSettings).not.toHaveBeenCalled();
     await global.setValue(150);
+    await wrapper.get('[data-testid="first-token-global-high"]').setValue(225);
+    await wrapper.get('[data-testid="first-token-global-budget"]').setValue(245);
+    await wrapper.get('[data-testid="first-token-disconnect-global"]').setValue("before_first");
+    await wrapper.get('[data-testid="first-token-relay"]').setValue(true);
     await wrapper.get('[data-testid="first-token-group"]').setValue("9");
     await wrapper.get('[data-testid="first-token-group-9"]').setValue(0);
+    await wrapper.get('[data-testid="first-token-group-9-highBudget"]').setValue(250);
+    await wrapper.get('[data-testid="first-token-disconnect-9"]').setValue("never");
     await wrapper.get('[data-testid="first-token-retry"]').setValue(true);
     await save.trigger("click");
     await flushPromises();
     expect(updateStreamTimeoutSettings).toHaveBeenCalledWith(expect.objectContaining({
-      first_token: { timeout_seconds: 150, retry_enabled: true, group_timeout_seconds: { "9": 0 } },
+      first_token: expect.objectContaining({
+        split_by_effort: true, timeout_seconds: 150, high_effort_timeout_seconds: 225,
+        retry_enabled: true, relay_enabled: true, group_timeout_seconds: { "9": 0 },
+        group_high_effort_timeout_seconds: {}, budget_seconds: 245, high_effort_budget_seconds: null,
+        group_high_effort_budget_seconds: { "9": 250 }, disconnect_policy: "before_first",
+        group_disconnect_policy: { "9": "never" },
+      }),
     }));
     await global.setValue("");
     await wrapper.get('[data-testid="first-token-group-9"]').setValue("");
     await save.trigger("click");
     await flushPromises();
     expect(updateStreamTimeoutSettings).toHaveBeenLastCalledWith(expect.objectContaining({
-      first_token: { timeout_seconds: null, retry_enabled: true, group_timeout_seconds: {} },
+      first_token: expect.objectContaining({ timeout_seconds: null, high_effort_timeout_seconds: 225, retry_enabled: true, group_timeout_seconds: {} }),
     }));
+    wrapper.unmount();
+  });
+
+  it("reads first-token costs on demand and keeps unknown amounts distinct from zero", async () => {
+    getFirstTokenMetrics.mockReset().mockResolvedValue({
+      window_hours: 24, recent: [], breakdown: [],
+      summary: { attempts: 20, timeouts: 1, upstream_cost: null, local_cost: "0.00000000", p95_ms: 991 },
+    });
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    expect(getFirstTokenMetrics).not.toHaveBeenCalled();
+    const details = wrapper.get('[data-testid="first-token-metrics"]');
+    (details.element as HTMLDetailsElement).open = true;
+    await details.trigger("toggle");
+    await flushPromises();
+    expect(getFirstTokenMetrics).toHaveBeenCalledTimes(1);
+    expect(wrapper.get('[data-testid="first-token-timeoutRate"]').text()).toBe("5.0%");
+    expect(wrapper.get('[data-testid="first-token-upstream_cost"]').text()).not.toContain("$");
+    expect(wrapper.get('[data-testid="first-token-local_cost"]').text()).toBe("$0.00000000");
+    expect(wrapper.get('[data-testid="first-token-p95_ms"]').text()).toBe("991 ms");
     wrapper.unmount();
   });
 

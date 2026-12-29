@@ -1351,7 +1351,11 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 				wsLastFailureReason,
 				&agentTaskRecoveryTried,
 			)
-			if wsErr == nil {
+			var firstTokenFailure *UpstreamFailoverError
+			if errors.As(wsErr, &firstTokenFailure) && firstTokenFailure.Reason == OpenAIHTTPFirstTokenTimeoutReason {
+				return wsResult, wsErr
+			}
+			if wsErr == nil || firstTokenUnsafeReplay(ctx) {
 				break
 			}
 			if c != nil && c.Writer != nil && c.Writer.Written() {
@@ -1482,7 +1486,7 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 			if action.markDisable {
 				s.markOpenAIWSSessionDisabled(wsSessionScope, action.reason)
 			}
-			if action.fallbackHTTP && !openAIStreamClientOutputStarted(c, false) {
+			if !firstTokenUnsafeReplay(ctx) && action.fallbackHTTP && !openAIStreamClientOutputStarted(c, false) {
 				if marshaled, marshalErr := marshalOpenAIUpstreamJSON(wsReqBody); marshalErr == nil {
 					if account.UsesOpenAICodexProtocol() {
 						// 全 map 重编码会按字母序重排顶层键；还原为官方声明序。
@@ -1573,7 +1577,7 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 	if reasoningEffort != nil {
 		reasoningEffortValue = *reasoningEffort
 	}
-	policy := s.httpFirstTokenPolicy(ctx, c, account, reqStream, false, reasoningEffortValue)
+	policy := s.httpFirstTokenPolicy(ctx, c, account, reqStream, false, reasoningEffortValue).limit(ctx, startTime)
 
 	httpInvalidEncryptedContentRetryTried := false
 	compactModelFallbackRetried := false
@@ -1594,7 +1598,7 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 		}
 		// Build upstream request
 		upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
-		if account.IsCancelUpstreamOnClientDisconnectEnabled() {
+		if policy.disconnect == "always" || ((policy.disconnect == "legacy" || policy.disconnect == "") && account.IsCancelUpstreamOnClientDisconnectEnabled()) {
 			upstreamCtx = ctx
 		}
 		syncOpenAIResponsesInstructionsEchoRaw(c, requestView.HasInstructions, requestView.InstructionsRaw)
@@ -1632,7 +1636,7 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 			// request before the first client byte. The same account is still healthy
 			// (the shared connection died), so replay once on a fresh connection
 			// instead of turning the incident into an account failure / 502.
-			if !connectionResetRetryUsed && !openAIUpstreamRequestMayHaveReachedUpstreamViaPlugin(err) && openAIUpstreamResetRetryAllowed(
+			if tokenSend(ctx) == nil && !connectionResetRetryUsed && !openAIUpstreamRequestMayHaveReachedUpstreamViaPlugin(err) && openAIUpstreamResetRetryAllowed(
 				c, upstreamReq, ctx, attemptOutputSizeBefore, isOpenAIUpstreamConnectionResetError(err),
 			) {
 				connectionResetRetryUsed = true
@@ -1794,7 +1798,10 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 				// the same account; the reset is a transport incident, not an account
 				// failure, so no failover/health bookkeeping is involved.
 				var resetFailoverErr *UpstreamFailoverError
-				if !connectionResetRetryUsed && errors.As(err, &resetFailoverErr) && openAIUpstreamResetRetryAllowed(
+				if a := tokenSend(ctx); a != nil && errors.As(err, &resetFailoverErr) && resetFailoverErr.ConnectionResetBeforeOutput {
+					a.uncertain = true
+				}
+				if tokenSend(ctx) == nil && !connectionResetRetryUsed && errors.As(err, &resetFailoverErr) && openAIUpstreamResetRetryAllowed(
 					c, upstreamReq, ctx, attemptOutputSizeBefore, resetFailoverErr.ConnectionResetBeforeOutput,
 				) {
 					connectionResetRetryUsed = true

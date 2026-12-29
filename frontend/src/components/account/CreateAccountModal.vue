@@ -3416,6 +3416,13 @@
         </p>
       </div>
 
+      <FirstTokenAccountPolicy
+        v-if="form.platform === 'openai'"
+        v-model="firstTokenDisconnect"
+        v-model:relay="firstTokenRelay"
+        :api-key="accountCategory === 'apikey'"
+      />
+
       <!-- OpenAI 自动透传开关（OAuth/API Key） -->
       <div
         v-if="form.platform === 'openai'"
@@ -4483,6 +4490,7 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
+import FirstTokenAccountPolicy from '@/components/account/FirstTokenAccountPolicy.vue'
 import {
   OPENAI_IMAGE_SIZE_TIERS,
   applyOpenAIImageSizeTiersToExtra,
@@ -5145,6 +5153,8 @@ const applyGrokOAuthUpstreamConfig = (credentials: Record<string, unknown>) => {
 const interceptWarmupRequests = ref(false)
 const autoPauseOnExpired = ref(false)
 const openaiPassthroughEnabled = ref(false)
+const firstTokenDisconnect = ref('')
+const firstTokenRelay = ref(false)
 const openaiPassthroughModelFilterEnabled = ref(false)
 // OpenAI Codex namespace 工具摊平兼容开关（仅 OAuth），缺省关闭即原样保留
 const openaiFlattenNamespacesEnabled = ref(false)
@@ -5698,6 +5708,8 @@ watch(
       interceptWarmupRequests.value = false
     }
     if (newPlatform !== 'openai') {
+      firstTokenDisconnect.value = ''
+      firstTokenRelay.value = false
       openaiPassthroughEnabled.value = false
       openaiPassthroughModelFilterEnabled.value = false
       openaiFlattenNamespacesEnabled.value = false
@@ -5737,6 +5749,7 @@ watch(
 watch(
   [accountCategory, () => form.platform],
   ([category, platform]) => {
+    if (category !== 'apikey') firstTokenRelay.value = false
     if (platform === 'openai' && category !== 'oauth-based') {
       codexCLIOnlyEnabled.value = false
       codexCLIOnlyAppServerEnabled.value = false
@@ -6183,6 +6196,8 @@ const resetForm = () => {
   autoPauseOnExpired.value = false
   openaiPassthroughEnabled.value = false
   openaiPassthroughModelFilterEnabled.value = false
+  firstTokenDisconnect.value = ''
+  firstTokenRelay.value = false
   openaiFlattenNamespacesEnabled.value = false
   openAILongContextBillingEnabled.value = true
   openAILongContextBillingTouched.value = false
@@ -6260,6 +6275,8 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
   }
 
   const extra: Record<string, unknown> = { ...(base || {}) }
+  if (firstTokenDisconnect.value) extra.first_token_disconnect_policy = firstTokenDisconnect.value
+  if (accountCategory.value === 'apikey' && firstTokenRelay.value) extra.first_token_relay_enabled = true
   if (isOpenAIOAuth.value) {
     delete extra.codex_image_generation_bridge_enabled
     delete extra.codex_image_generation_explicit_tool_policy

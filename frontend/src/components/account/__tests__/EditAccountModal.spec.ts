@@ -1235,6 +1235,27 @@ describe('EditAccountModal', () => {
     )
   })
 
+  it('loads a legacy disconnect override and returns to group inheritance without dropping unrelated settings', async () => {
+    const account = buildAccount()
+    account.type = 'apikey'
+    account.extra = { cancel_upstream_on_client_disconnect: true, openai_compact_mode: 'force_on' }
+    updateAccountMock.mockReset()
+    checkMixedChannelRiskMock.mockReset()
+    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
+    updateAccountMock.mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    const field = wrapper.get('[data-testid="account-first-token-disconnect"]')
+    expect((field.element as HTMLSelectElement).value).toBe('always')
+    await field.setValue('')
+    await wrapper.get('[data-testid="account-first-token-relay"]').setValue(true)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    const extra = updateAccountMock.mock.calls[0]?.[1]?.extra
+    expect(extra).not.toHaveProperty('cancel_upstream_on_client_disconnect')
+    expect(extra).not.toHaveProperty('first_token_disconnect_policy')
+    expect(extra?.first_token_relay_enabled).toBe(true)
+    expect(extra?.openai_compact_mode).toBe('force_on')
+  })
+
   it('loads the Codex request compression toggle and writes false when it is cleared', async () => {
     const account = buildAccount()
     account.type = 'oauth'

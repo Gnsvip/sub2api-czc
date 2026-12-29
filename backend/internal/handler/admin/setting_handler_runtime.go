@@ -278,15 +278,16 @@ func (h *SettingHandler) GetStreamTimeoutSettings(c *gin.Context) {
 func (h *SettingHandler) respondStreamTimeoutSettings(c *gin.Context, settings *service.StreamTimeoutSettings) {
 	normal, high, passthrough := h.settingService.FirstTokenDefaults()
 	response.Success(c, dto.StreamTimeoutSettings{
-		FirstToken:                settings.FirstToken,
-		DefaultSeconds:            normal,
-		HighEffortDefaultSeconds:  high,
-		PassthroughDefaultSeconds: passthrough,
-		Enabled:                   settings.Enabled,
-		Action:                    settings.Action,
-		TempUnschedMinutes:        settings.TempUnschedMinutes,
-		ThresholdCount:            settings.ThresholdCount,
-		ThresholdWindowMinutes:    settings.ThresholdWindowMinutes,
+		FirstToken:                          settings.FirstToken,
+		DefaultSeconds:                      normal,
+		HighEffortDefaultSeconds:            high,
+		PassthroughHighEffortDefaultSeconds: h.settingService.FirstTokenPassthroughHighDefault(),
+		PassthroughDefaultSeconds:           passthrough,
+		Enabled:                             settings.Enabled,
+		Action:                              settings.Action,
+		TempUnschedMinutes:                  settings.TempUnschedMinutes,
+		ThresholdCount:                      settings.ThresholdCount,
+		ThresholdWindowMinutes:              settings.ThresholdWindowMinutes,
 	})
 }
 

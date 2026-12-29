@@ -516,6 +516,17 @@ type FirstTokenSettings struct {
 	TimeoutSeconds      *int           `json:"timeout_seconds"`
 	GroupTimeoutSeconds map[int64]*int `json:"group_timeout_seconds"`
 	RetryEnabled        bool           `json:"retry_enabled"`
+	// Existing single-timeout settings continue to cover both tiers until edited.
+	SplitByEffort                 bool             `json:"split_by_effort,omitempty"`
+	HighEffortTimeoutSeconds      *int             `json:"high_effort_timeout_seconds"`
+	GroupHighEffortTimeoutSeconds map[int64]*int   `json:"group_high_effort_timeout_seconds"`
+	BudgetSeconds                 *int             `json:"budget_seconds"`
+	GroupBudgetSeconds            map[int64]*int   `json:"group_budget_seconds"`
+	HighEffortBudgetSeconds       *int             `json:"high_effort_budget_seconds"`
+	GroupHighEffortBudgetSeconds  map[int64]*int   `json:"group_high_effort_budget_seconds"`
+	DisconnectPolicy              string           `json:"disconnect_policy"`
+	GroupDisconnectPolicy         map[int64]string `json:"group_disconnect_policy"`
+	RelayEnabled                  bool             `json:"relay_enabled"`
 }
 
 // StreamTimeoutSettings keeps account penalties independent of request timeouts.

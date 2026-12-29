@@ -1149,12 +1149,15 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
   it('shows the Codex request compression toggle only for OpenAI OAuth accounts', async () => {
     const wrapper = mountModal()
     await selectButtonByText(wrapper, 'OpenAI')
+    expect(wrapper.find('[data-testid="account-first-token-relay"]').exists()).toBe(false)
+    expect((wrapper.get('[data-testid="account-first-token-disconnect"]').element as HTMLSelectElement).value).toBe('')
 
     expect(wrapper.find('[data-testid="create-codex-request-compression-toggle"]').exists()).toBe(
       true
     )
 
     await selectButtonByText(wrapper, 'API Key')
+    expect((wrapper.get('[data-testid="account-first-token-relay"]').element as HTMLInputElement).checked).toBe(false)
     expect(wrapper.find('[data-testid="create-codex-request-compression-toggle"]').exists()).toBe(
       false
     )

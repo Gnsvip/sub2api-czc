@@ -16,7 +16,7 @@ const (
 	defaultOpenAINearLimit429ProbeBackoffSec = 2
 	defaultOpenAINearLimitTTFTThresholdMS    = 15000
 	defaultOpenAINearLimitTTFTBackoffSec     = 30
-	defaultOpenAIStreamFirstTokenTimeoutSec  = 120
+	defaultOpenAIStreamFirstTokenTimeoutSec  = 60
 	openAINearLimitProbeLeaseGrace           = 30 * time.Second
 )
 

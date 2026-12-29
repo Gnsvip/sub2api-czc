@@ -373,7 +373,11 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	upstreamPassthroughModel := ""
 	imageCount := 0
 	var imageOutputSizes []string
-	policy := s.httpFirstTokenPolicy(ctx, c, account, reqStream, true, "")
+	effort := firstTokenEffort(body, reqModel)
+	if reasoningEffort != nil {
+		effort = *reasoningEffort
+	}
+	policy := s.httpFirstTokenPolicy(ctx, c, account, reqStream, true, effort).limit(ctx, startTime)
 	diagnosticUpstreamAttempt := 0
 	for {
 		if normalized, changed, normalizeErr := normalizeOpenAIOAuthHTTPReasoningReplay(body, account); normalizeErr != nil {
@@ -399,7 +403,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		diagnosticUpstreamAttempt++
 		traceOpenAIUpstream(ctx, c, account, diagnosticUpstreamAttempt, upstreamReq)
 		upstreamStart := time.Now()
-		resp, err = s.sendResponsesWithDeadline(ctx, c, upstreamReq, proxyURL, account, reqStream, startTime, policy, reqModel, "")
+		resp, err = s.sendResponsesWithDeadline(ctx, c, upstreamReq, proxyURL, account, reqStream, startTime, policy, reqModel, effort)
 		traceOpenAIUpstreamResult(c, account, diagnosticUpstreamAttempt, resp, err)
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		if err != nil {
@@ -2538,7 +2542,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithPolicy(
 	defer stopDeadline()
 	timeoutError := func() error {
 		stopKeepalive()
-		return s.httpFirstTokenTimeoutError(ctx, c, account, startTime, originalModel, "", policy, "semantic_output", resp, responseID)
+		return s.httpFirstTokenTimeoutError(ctx, c, account, startTime, originalModel, policy.effort, policy, "semantic_output", resp, responseID)
 	}
 	for documentScanner.Scan() {
 		line := documentScanner.Text()
@@ -2730,6 +2734,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithPolicy(
 			}
 			if lineStartsClientOutput && trimmedData != "[DONE]" && !openAIStreamEventTypeIsTerminal(eventType) {
 				semanticOutputSeen = true
+				observeFirstToken(ctx)
 			}
 			// OpenAI Responses streams that terminate with an empty
 			// response.completed (no output, no usage, no error, nothing sent

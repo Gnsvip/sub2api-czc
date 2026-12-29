@@ -1,0 +1,296 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"go.uber.org/zap"
+)
+
+type firstTokenTurnKey struct{}
+type firstTokenAttemptKey struct{}
+
+// A turn is private to a single inbound streaming Responses request. Neither
+// compatibility retries nor a provider switch can obtain a fresh total budget.
+type firstTokenTurn struct {
+	settings                            *FirstTokenSettings
+	start                               time.Time
+	group, keyID                        int64
+	model, effort, billingID, logicalID string
+	peer                                *firstTokenPeer
+	budgetEnd                           time.Time
+	fixed                               bool
+	movable                             bool
+	sends                               int
+}
+
+type firstTokenSend struct {
+	turn                             *firstTokenTurn
+	event                            FirstTokenAttempt
+	relay                            *firstTokenRelayTarget
+	progress                         atomic.Bool
+	sent, expired, unsent, uncertain bool
+	canceled                         atomic.Bool
+	policy                           string
+}
+
+func tokenTurn(ctx context.Context) *firstTokenTurn {
+	if ctx == nil {
+		return nil
+	}
+	t, _ := ctx.Value(firstTokenTurnKey{}).(*firstTokenTurn)
+	return t
+}
+func tokenSend(ctx context.Context) *firstTokenSend {
+	if ctx == nil {
+		return nil
+	}
+	a, _ := ctx.Value(firstTokenAttemptKey{}).(*firstTokenSend)
+	return a
+}
+
+func firstTokenEffort(body []byte, model string) string {
+	if e := extractOpenAIReasoningEffortFromBody(body, model); e != nil {
+		return *e
+	}
+	return ""
+}
+
+func (t *firstTokenTurn) setBudget(budget time.Duration) {
+	t.budgetEnd = time.Time{}
+	if budget > 0 {
+		t.budgetEnd = t.start.Add(budget)
+	}
+	if t.peer != nil && (t.budgetEnd.IsZero() || t.peer.end.Before(t.budgetEnd)) {
+		t.budgetEnd = t.peer.end
+	}
+}
+
+func (t *firstTokenTurn) expired() bool {
+	return t != nil && !t.budgetEnd.IsZero() && !time.Now().Before(t.budgetEnd)
+}
+
+// The queue timer is disarmed before dispatch. Upstream waits use the same
+// absolute deadline and disarm at first progress, never cutting a valid stream.
+func (s *OpenAIGatewayService) PrepareFirstTokenTurn(c *gin.Context, key *APIKey, model string, body []byte) (stopQueue func(), finish func(), err error) {
+	ctx := c.Request.Context()
+	t := &firstTokenTurn{start: time.Now(), settings: s.settingService.firstTokenSettings(ctx), keyID: key.ID,
+		model: model, effort: firstTokenEffort(body, model), billingID: resolveUsageBillingRequestID(ctx, "")}
+	if key.GroupID != nil {
+		t.group = *key.GroupID
+	}
+	if t.settings != nil && t.settings.RelayEnabled {
+		if err := s.acceptFirstTokenPeer(c, key, t); err != nil {
+			return nil, nil, err
+		}
+	}
+	t.setBudget(t.settings.Resolve(s.cfg, t.group, nil, t.effort, false).Budget)
+	ctx = context.WithValue(ctx, firstTokenTurnKey{}, t)
+	waitCtx, cancel := context.WithCancel(ctx)
+	var timer *time.Timer
+	if !t.budgetEnd.IsZero() {
+		timer = time.AfterFunc(time.Until(t.budgetEnd), cancel)
+	}
+	stopQueue = sync.OnceFunc(func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	})
+	c.Request = c.Request.WithContext(waitCtx)
+	return stopQueue, func() { stopQueue(); cancel(); t.peer.release() }, nil
+}
+
+func (s *OpenAIGatewayService) FirstTokenSession(ctx context.Context, c *gin.Context, key *APIKey, session string, body []byte) context.Context {
+	t := tokenTurn(ctx)
+	if t == nil {
+		return ctx
+	}
+	t.movable = FirstTokenTurnMovable(body)
+	if explicitOpenAISessionID(c, body) == "" {
+		return ctx
+	}
+	return WithFirstTokenAffinity(ctx, key, session, t.model, t.effort, t.movable)
+}
+
+func FirstTokenBudgetExpired(ctx context.Context) bool {
+	t := tokenTurn(ctx)
+	return t.expired() || (t != nil && t.peer.timedOut())
+}
+
+// Only an explicit key is deduplicated. Session IDs and identical prompts
+// alone never suppress an intentional new turn.
+func (s *OpenAIGatewayService) ClaimFirstTokenTurn(c *gin.Context, body []byte) (bool, error) {
+	ctx := c.Request.Context()
+	t := tokenTurn(ctx)
+	if t == nil {
+		return true, nil
+	}
+	id := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
+	if id == "" {
+		return true, nil
+	}
+	if len(id) > 256 {
+		return false, ErrFirstTokenInvalidEvidence
+	}
+	k := sha256.Sum256([]byte("responses\x00" + id))
+	b := sha256.Sum256(body)
+	return s.settingService.ClaimFirstTokenRequest(ctx, t.keyID, hex.EncodeToString(k[:]), hex.EncodeToString(b[:]))
+}
+
+func (s *OpenAIGatewayService) ForwardFirstTokenTurn(ctx context.Context, c *gin.Context, account *Account, body []byte) (*OpenAIForwardResult, error) {
+	t := tokenTurn(ctx)
+	if t == nil || account.Platform != PlatformOpenAI {
+		return s.Forward(ctx, c, account, body)
+	}
+	a := &firstTokenSend{turn: t, event: FirstTokenAttempt{AccountID: account.ID, APIKeyID: t.keyID, RequestID: t.billingID,
+		Model: truncateUTF8(t.model, 256), Effort: truncateUTF8(t.effort, 64)}}
+	ctx = context.WithValue(ctx, firstTokenAttemptKey{}, a)
+	result, err := s.Forward(ctx, c, account, body)
+	var fail *UpstreamFailoverError
+	if errors.As(err, &fail) {
+		if a.uncertain || a.progress.Load() || a.canceled.Load() || FirstTokenBudgetExpired(ctx) ||
+			(a.expired && !a.unsent) || (a.sent && a.relay != nil && fail.StatusCode >= 500) {
+			fail.NextAccountAction = NextAccountStop
+			fail.RetryableOnSameAccount = false
+		}
+		if a.event.UpstreamRequestID == "" {
+			a.event.UpstreamRequestID = FirstTokenRequestID(account, fail.ResponseHeaders)
+		}
+	}
+	if result != nil {
+		if a.event.UpstreamRequestID == "" {
+			a.event.UpstreamRequestID = FirstTokenRequestID(account, result.UpstreamHeaders)
+		}
+		if a.event.UpstreamRequestID == "" {
+			a.event.UpstreamRequestID = truncateUTF8(result.RequestID, 256)
+		}
+		if result.FirstTokenMs != nil {
+			v := int64(*result.FirstTokenMs)
+			a.event.FirstTokenMS = &v
+		}
+		a.event.Billable = fail == nil && !a.unsent
+		a.event.Completed = err == nil && !result.ClientDisconnect
+	}
+	if a.sent || a.expired {
+		s.finishFirstTokenSend(ctx, a)
+	}
+	return result, err
+}
+
+func beginFirstTokenSend(ctx context.Context) {
+	a := tokenSend(ctx)
+	if a == nil {
+		return
+	}
+	t := a.turn
+	if a.sent {
+		// Only explicit compatibility rejections can reach another send here.
+		a.event.UpstreamRequestID = ""
+		a.relay = nil
+	}
+	a.sent = true
+	a.event.AttemptID = uuid.NewString()
+	a.event.Retry = t.sends > 0
+	t.sends++
+	logger.FromContext(ctx).Debug("openai.first_token_dispatch", zap.String("attempt_id", a.event.AttemptID),
+		zap.String("request_id", t.billingID), zap.Int64("account_id", a.event.AccountID), zap.Bool("retry", a.event.Retry))
+}
+
+func observeFirstToken(ctx context.Context) {
+	if a := tokenSend(ctx); a != nil {
+		a.progress.Store(true)
+	}
+}
+
+func markFirstTokenTimeout(ctx context.Context, notSent bool) {
+	if a := tokenSend(ctx); a != nil {
+		a.expired = true
+		a.unsent = notSent
+		if a.event.AttemptID == "" {
+			a.event.AttemptID = uuid.NewString()
+		}
+	}
+}
+
+func firstTokenUnsafeReplay(ctx context.Context) bool {
+	a := tokenSend(ctx)
+	return FirstTokenBudgetExpired(ctx) || (a != nil && (a.expired || a.progress.Load() || a.canceled.Load() || a.uncertain))
+}
+
+func firstTokenDialFailure(err error) bool {
+	if openAIUpstreamRequestMayHaveReachedUpstreamViaPlugin(err) {
+		return false
+	}
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial"
+}
+
+func (s *OpenAIGatewayService) finishFirstTokenSend(ctx context.Context, a *firstTokenSend) {
+	t := a.turn
+	e := a.event
+	e.NotSent = a.unsent
+	e.TimedOut = a.expired || t.peer.timedOut()
+	e.CancelRequested = !e.NotSent && (e.TimedOut || a.canceled.Load())
+	switch {
+	case e.NotSent:
+		e.CanceledReason = "before_dispatch"
+	case e.TimedOut:
+		e.CanceledReason = "first_token_timeout"
+		e.Consecutive = RecordFirstTokenAffinity(ctx, e.AccountID, true)
+	case ctx.Err() != nil || a.canceled.Load():
+		e.CanceledReason = "downstream_disconnected"
+	case a.uncertain:
+		e.CanceledReason = "delivery_unknown"
+	case e.Completed && (a.progress.Load() || e.FirstTokenMS != nil):
+		RecordFirstTokenAffinity(ctx, e.AccountID, false)
+	}
+	if e.TimedOut || e.Retry || e.CanceledReason != "" {
+		logger.FromContext(ctx).Info("openai.first_token_attempt", zap.String("attempt_id", e.AttemptID), zap.String("request_id", e.RequestID),
+			zap.String("upstream_request_id", e.UpstreamRequestID), zap.Int64("account_id", e.AccountID), zap.Bool("retry", e.Retry),
+			zap.Bool("cancel_requested", e.CancelRequested), zap.String("reason", e.CanceledReason), zap.Int("consecutive", e.Consecutive))
+	}
+	if err := s.settingService.RecordFirstTokenAttempt(ctx, e); err != nil {
+		logger.FromContext(ctx).Warn("openai.first_token_ledger_write_failed", zap.String("attempt_id", e.AttemptID), zap.Error(err))
+	}
+	if a.relay != nil && !e.NotSent && (e.TimedOut || e.Retry || e.CanceledReason != "") {
+		s.reconcileFirstTokenRelay(a.relay, e)
+	}
+}
+
+// The transport keeps its bounded billing drain. Only the opted-in early
+// cancellation watcher is detached at the first semantic event.
+func (p openAIHTTPFirstTokenPolicy) watchDisconnect(ctx context.Context, req *http.Request) (*http.Request, func()) {
+	a := tokenSend(ctx)
+	var peer *firstTokenPeer
+	if a != nil {
+		peer = a.turn.peer
+	}
+	if p.disconnect != "before_first" && p.disconnect != "always" && peer == nil {
+		return req, func() {}
+	}
+	child, cancel := context.WithCancel(req.Context())
+	stop := func() bool { return true }
+	if p.disconnect == "always" || p.disconnect == "before_first" {
+		stop = context.AfterFunc(ctx, func() {
+			if p.disconnect == "always" || a == nil || !a.progress.Load() {
+				if a != nil {
+					a.canceled.Store(true)
+				}
+				cancel()
+			}
+		})
+	}
+	detach := peer.watch(cancel, a)
+	return req.WithContext(child), func() { stop(); detach(); cancel() }
+}

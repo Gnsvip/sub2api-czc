@@ -822,9 +822,10 @@ func TestPassthroughLifecycle_FirstOutputTimeoutRemainsBounded(t *testing.T) {
 	select {
 	case err := <-serverErr:
 		var failoverErr *UpstreamFailoverError
-		require.ErrorAs(t, err, &failoverErr)
-		require.Equal(t, http.StatusGatewayTimeout, failoverErr.StatusCode)
-		require.Contains(t, string(failoverErr.ResponseBody), "first_output_timeout")
+		require.NotErrorAs(t, err, &failoverErr)
+		var closeErr *OpenAIWSClientCloseError
+		require.ErrorAs(t, err, &closeErr)
+		require.Equal(t, coderws.StatusGoingAway, closeErr.StatusCode())
 	case <-time.After(2500 * time.Millisecond):
 		t.Fatal("passthrough first output was left unbounded")
 	}

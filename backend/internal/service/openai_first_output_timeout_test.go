@@ -931,7 +931,7 @@ func TestOpenAIFirstOutputPassthroughKeepsFailedHeadersPrivate(t *testing.T) {
 	_, err := svc.handleStreamingResponsePassthroughWithPolicy(c.Request.Context(), stalledKeepaliveResponse(), c, &Account{ID: 1, Platform: PlatformOpenAI}, time.Now(), "test", "test", p)
 	var timeout *UpstreamFailoverError
 	require.ErrorAs(t, err, &timeout)
-	require.True(t, timeout.ShouldRetryNextAccount())
+	require.False(t, timeout.ShouldRetryNextAccount(), "local Close does not prove the attempt was free")
 	require.Empty(t, rec.Header().Get("X-Request-Id"))
 	require.Empty(t, rec.Body.String())
 	winning := &http.Response{

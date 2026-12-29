@@ -289,7 +289,11 @@ gateway:
   # 0 disables the first-token timer. Idle and transport timeouts still apply.
   # 超时后默认取消上游且不换号。可在后台网关设置中开启一次换号，可能重复计费。
   # GATEWAY_STREAM_FIRST_TOKEN_TIMEOUT (0-600 seconds)
-  stream_first_token_timeout: 120
+  stream_first_token_timeout: 60
+  # High/xhigh/max HTTP requests default to 120 seconds on fresh deployments.
+  # An existing explicit single timeout applies to both tiers when this key is absent.
+  # GATEWAY_STREAM_HIGH_EFFORT_FIRST_TOKEN_TIMEOUT (0-600 seconds)
+  stream_high_effort_first_token_timeout: 120
   # Effective concurrency/load-factor cap for OpenAI accounts at >=95% Codex window usage. Default 20.
   # Override with GATEWAY_OPENAI_NEAR_LIMIT_MAX_CONCURRENCY (this install uses 50).
   openai_near_limit_max_concurrency: 20

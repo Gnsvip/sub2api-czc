@@ -325,6 +325,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		if completedProgressEvent && !firstOutputProgressObserved {
 			firstOutputScanGuard.Store(false)
 			firstOutputProgressObserved = true
+			observeFirstToken(ctx)
 			stopFirstOutputTimer()
 		}
 		if completedTTFTEvent && firstTokenMs == nil {
@@ -1013,6 +1014,15 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		case ev, ok := <-events:
 			if ok {
 				queueBudget.release(len(ev.line))
+			}
+			if ok && ev.err == nil && firstOutputCh != nil && !time.Now().Before(startTime.Add(firstOutputTimeout)) && !sawBareError && !clientDisconnected {
+				markEventProcessed(ev)
+				err := s.httpFirstTokenTimeoutError(ctx, c, account, startTime, originalModel, reasoningEffort, policy, "semantic_output", resp, responseID)
+				for pending := range events {
+					queueBudget.release(len(pending.line))
+					markEventProcessed(pending)
+				}
+				return resultWithUsage(), err
 			}
 			if !ok {
 				if stageFirstOutput && eventInProgress {

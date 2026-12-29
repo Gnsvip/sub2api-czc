@@ -221,6 +221,7 @@ func RegisterGatewayRoutes(
 	// cyber 处置终止在途对话的登记点：鉴权后按用户登记请求取消函数。
 	gateway.Use(middleware.GatewayConversationTracker())
 	gateway.GET("/sub2api/billing", h.Gateway.KeyBillingInfo)
+	gateway.POST("/sub2api/first-token", h.OpenAIGateway.FirstTokenRelayControl)
 	gateway.Use(groupModelAllowlist)
 	gateway.Use(rejectConflictingFields)
 	gateway.Use(compositeTarget)

@@ -296,4 +296,15 @@ func TestStreamTimeoutSettingsAdminRoundTrip(t *testing.T) {
 	require.Contains(t, raw, `"timeout_seconds":150`)
 	require.Contains(t, raw, `"retry_enabled":true`)
 	require.Contains(t, raw, `"group_timeout_seconds":{"9":0}`)
+	for _, invalid := range []string{`"group_high_effort_timeout_seconds":{"0":45}`, `"budget_seconds":601`, `"group_high_effort_budget_seconds":{"9":-1}`, `"disconnect_policy":"bad"`, `"group_disconnect_policy":{"9":"invalid"}`, `"relay_enabled":"yes"`} {
+		require.Equal(t, 400, call("PUT", base+`,"first_token":{`+invalid+`}}`).Code)
+	}
+	require.Contains(t, call("GET", "").Body.String(), `"timeout_seconds":150`)
+	const tiers = `,"first_token":{"split_by_effort":true,"timeout_seconds":0,"high_effort_timeout_seconds":115,"budget_seconds":0,"group_high_effort_budget_seconds":{"9":185},"disconnect_policy":"before_first","group_disconnect_policy":{"9":"never"},"relay_enabled":true}}`
+	require.Equal(t, 200, call("PUT", base+tiers).Code)
+	require.Equal(t, 200, call("PUT", base+"}").Code)
+	raw = call("GET", "").Body.String()
+	for _, field := range []string{`"timeout_seconds":0`, `"high_effort_timeout_seconds":115`, `"group_high_effort_budget_seconds":{"9":185}`, `"group_disconnect_policy":{"9":"never"}`, `"relay_enabled":true`} {
+		require.Contains(t, raw, field)
+	}
 }

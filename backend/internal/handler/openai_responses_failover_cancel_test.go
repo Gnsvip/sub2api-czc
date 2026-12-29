@@ -248,7 +248,7 @@ func TestOpenAIResponsesFirstTokenTimeoutIntegration(t *testing.T) {
 	}{
 		{"default_no_replay", false, false},
 		{"cancel_header_wait", false, true},
-		{"retry_once_after_heartbeat", true, false},
+		{"no_replay_when_execution_unknown", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			canceled := make(chan struct{})
@@ -296,7 +296,7 @@ func TestOpenAIResponsesFirstTokenTimeoutIntegration(t *testing.T) {
 			events := c.MustGet(service.OpsUpstreamErrorsKey).([]*service.OpsUpstreamErrorEvent)
 			require.NotEmpty(t, events)
 			require.Equal(t, "first_output_timeout", events[0].Kind)
-			require.Contains(t, events[0].Detail, "timeout_ms=2000")
+			require.Regexp(t, "timeout_ms=(1[0-9]{3}|2000) ", events[0].Detail)
 			require.Contains(t, events[0].Detail, "cancel_requested=true")
 			if !tc.waitHeaders {
 				require.Equal(t, "timeout-attempt-A", events[0].UpstreamRequestID)
@@ -304,15 +304,9 @@ func TestOpenAIResponsesFirstTokenTimeoutIntegration(t *testing.T) {
 			body := rec.Body.String()
 			require.True(t, bytes.HasPrefix(rec.Body.Bytes(), []byte(":")), body)
 			require.NotContains(t, body, "resp_private")
-			if tc.retry {
-				require.Equal(t, []int64{1, 2}, upstream.calls)
-				require.Contains(t, body, "response.completed")
-				require.NotContains(t, body, "response.failed")
-			} else {
-				require.Equal(t, []int64{1}, upstream.calls)
-				require.Contains(t, body, "response.failed")
-				require.NotContains(t, body, "response.completed")
-			}
+			require.Equal(t, []int64{1}, upstream.calls, "a closed local connection does not prove non-execution")
+			require.Contains(t, body, "response.failed")
+			require.NotContains(t, body, "response.completed")
 		})
 	}
 }

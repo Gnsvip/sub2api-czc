@@ -431,6 +431,9 @@ func (c *openAIWSPassthroughFirstOutputFrameConn) ReadFrame(ctx context.Context)
 		select {
 		case result := <-readResultCh:
 			if result.err == nil {
+				if result.msgType == coderws.MessageText && openAIWSPassthroughStartsSemanticOutput(result.payload) && !openAIWSPassthroughIsTerminalOutput(result.payload) {
+					observeFirstToken(ctx)
+				}
 				c.observeUpstreamActivity(result.msgType, result.payload)
 			}
 			return result.msgType, result.payload, result.err
@@ -468,6 +471,7 @@ func (c *openAIWSPassthroughFirstOutputFrameConn) WriteFrame(ctx context.Context
 	generation := uint64(0)
 	if msgType == coderws.MessageText && strings.TrimSpace(gjson.GetBytes(payload, "type").String()) == "response.create" {
 		generation = c.armDeadline(payload)
+		beginFirstTokenSend(ctx)
 	}
 	if err := c.inner.WriteFrame(ctx, msgType, payload); err != nil {
 		c.disarmDeadline(generation)
@@ -1002,10 +1006,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			if current := usageMeta.reasoningEffort.Load(); current != nil {
 				reasoningEffort = *current
 			}
-			timeout := s.openAIFirstOutputTimeout(reasoningEffort)
-			if timeout <= 0 {
-				timeout = s.openAIWSPassthroughIdleTimeout()
-			}
+			start := time.Now()
+			p := s.httpFirstTokenPolicy(ctx, c, account, true, false, reasoningEffort).limit(ctx, start)
 			model := openAIWSPassthroughRequestModelForFrame(payload)
 			if model == "" {
 				model = usageMeta.requestModelForFrame(payload)
@@ -1014,8 +1016,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				model = requestModel
 			}
 			return openAIWSPassthroughFirstOutputDeadline{
-				timeout:         timeout,
-				startedAt:       time.Now(),
+				timeout:         p.timeout,
+				startedAt:       start,
 				requestModel:    model,
 				reasoningEffort: reasoningEffort,
 			}
@@ -1523,7 +1525,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		// The relay ran over the WebSocket transport, so a missing managed
 		// proxy is an unknown route (http.DefaultClient), not a direct one.
 		wsProxyID, wsProxyName := opsUpstreamWSProxyAttribution(account)
-		failoverErr := s.newOpenAIFirstOutputTimeoutError(
+		markFirstTokenTimeout(ctx, false)
+		s.newOpenAIFirstOutputTimeoutError(
 			ctx,
 			c,
 			account,
@@ -1536,18 +1539,13 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			"websocket_first_semantic_output",
 			handshakeHeaders,
 		)
-		if turnCount == 0 && !relayExit.WroteDownstream {
-			relayErr = failoverErr
-		} else {
-			// The handler only retains the initial response.create across
-			// account attempts. Replaying it after a later-turn timeout would
-			// duplicate the first turn, so later turns end the client session.
-			relayErr = NewOpenAIWSClientCloseError(
-				coderws.StatusGoingAway,
-				"upstream produced no semantic output; please reconnect",
-				firstOutputTimeoutErr,
-			)
-		}
+		// Even with no downstream bytes the upstream may have accepted
+		// response.create. End this turn without replaying it on another account.
+		relayErr = NewOpenAIWSClientCloseError(
+			coderws.StatusGoingAway,
+			"upstream produced no semantic output; please reconnect",
+			firstOutputTimeoutErr,
+		)
 	}
 	var activeTurnTimeoutErr *openAIWSPassthroughActiveTurnTimeoutError
 	if errors.As(relayErr, &activeTurnTimeoutErr) {
@@ -1589,10 +1587,7 @@ func openAIWSPassthroughRelayClientClose(exit openaiwsv2.RelayExit, completedTur
 	}
 	var firstOutputTimeoutErr *openAIWSPassthroughFirstOutputTimeoutError
 	if errors.As(exit.Err, &firstOutputTimeoutErr) {
-		if completedTurns > 0 || exit.WroteDownstream {
-			return coderws.StatusGoingAway, "upstream produced no semantic output; please reconnect", true
-		}
-		return 0, "", false
+		return coderws.StatusGoingAway, "upstream produced no semantic output; please reconnect", true
 	}
 	if !exit.Graceful && exit.Stage == "read_upstream" {
 		return coderws.StatusInternalError, "upstream websocket proxy failed", true

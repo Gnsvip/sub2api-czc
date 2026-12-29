@@ -64,6 +64,15 @@ func (s *OpenAIGatewayService) PrepareOpenAIRequestFilteredRetry(ctx context.Con
 	found := false
 	for i := range accounts {
 		a := &accounts[i]
+		// Direct repository reads include credentials. Drop non-pool accounts
+		// here so they cannot consume a selection and slot check one by one.
+		// A scheduler projection may omit pool_mode. In that case the full
+		// account is still checked after hydration and before forwarding.
+		_, hasPoolMode := a.Credentials["pool_mode"]
+		if (s.schedulerSnapshot == nil || hasPoolMode) && !a.IsPoolMode() {
+			excluded[a.ID] = struct{}{}
+			continue
+		}
 		if host := s.requestFilteredCandidateHost(a); host == "" || host == source {
 			excluded[a.ID] = struct{}{}
 		} else if _, failed := excluded[a.ID]; !failed {

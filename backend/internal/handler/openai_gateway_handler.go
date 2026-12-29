@@ -1085,6 +1085,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 		}
 
+		// Slot acquisition can replace selection.Account during the profit check.
+		admittedAccount := account
 		slowTiming.MarkAccountWait()
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog)
 		if slotResult == openAISlotAcquireProfitVetoed {
@@ -1146,10 +1148,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			// rechecking group, privacy or model authorization. Fail closed.
 			if filteredSource != "" {
 				if streamStarted || c.Writer.Written() || service.IsResponseCommitted(c) || forwardCtx.Err() != nil ||
-					!h.gatewayService.CanForwardOpenAIRequestFilteredRetry(forwardCtx, apiKey.Group, account, selection.Account, forwardModel, requiredCapability) {
+					!h.gatewayService.CanForwardOpenAIRequestFilteredRetry(forwardCtx, apiKey.Group, admittedAccount, account, forwardModel, requiredCapability) {
 					return nil, lastFailoverErr
 				}
-				account = selection.Account
 			}
 			if filteredEnabled && !streamStarted {
 				forwardCtx = service.WithOpenAIRequestFilteredFailover(forwardCtx, filteredSource != "")

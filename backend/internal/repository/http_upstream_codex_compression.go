@@ -20,6 +20,8 @@ import (
 const (
 	codexMaxCompressionBytes = 128 << 20
 	codexCompressionCooldown = 10 * time.Minute
+	// The receiving gateway's zstd request decoder caps the window at 8 MiB.
+	codexImageZstdWindow = 8 << 20
 )
 
 // A busy encoder or exhausted budget falls back to the original request.
@@ -100,7 +102,7 @@ func (s *httpUpstreamService) sendCodexHTTP(req *http.Request, transfer *service
 				encoding:  transfer.Encoding,
 			}
 			if !s.codexCompressionCooldowns.blocked(target, started) {
-				if compressed, release := compressCodexUpload(req, target.encoding); compressed != nil {
+				if compressed, release := compressCodexUpload(req, transfer); compressed != nil {
 					releaseUpload = release
 					wire = compressed
 					_ = req.Body.Close()
@@ -233,7 +235,7 @@ func (b *codexEncodedBody) Write(p []byte) (int, error) {
 
 // Read only a fresh replay cursor. Never consume or replace the original
 // request on a short read, cancellation, or savings of less than ten percent.
-func compressCodexUpload(req *http.Request, encoding string) (*http.Request, func()) {
+func compressCodexUpload(req *http.Request, transfer *service.CodexHTTPTransfer) (*http.Request, func()) {
 	select {
 	case codexEncodingSlots <- struct{}{}:
 		defer func() { <-codexEncodingSlots }()
@@ -256,8 +258,23 @@ func compressCodexUpload(req *http.Request, encoding string) (*http.Request, fun
 		release()
 		return nil, nil
 	}
+	// Longer references let zstd reuse screenshot bytes across message and
+	// tool boundaries within this one body. Reserve two windows for the encoder
+	// history, on top of the existing tables and scratch allowance. If either
+	// budget is tight, retain the normal encoder without an extra send.
+	const extra = 2 * codexImageZstdWindow
+	wide := false
+	encoding := transfer.Encoding
+	if encoding == "zstd" && transfer.LargeImageHistory && codexEncodingMemory.TryAcquire(extra) {
+		if httputil.ReserveRequestBodyMemory(ctx, extra) == nil {
+			reserved += extra
+			wide = true
+		} else {
+			codexEncodingMemory.Release(extra)
+		}
+	}
 	out := &codexEncodedBody{ctx: ctx, maxLen: int(limit)}
-	if !out.encode(req, encoding) {
+	if !out.encode(req, encoding, wide) {
 		release()
 		return nil, nil
 	}
@@ -279,7 +296,7 @@ func compressCodexUpload(req *http.Request, encoding string) (*http.Request, fun
 	return wire, release
 }
 
-func (b *codexEncodedBody) encode(req *http.Request, encoding string) bool {
+func (b *codexEncodedBody) encode(req *http.Request, encoding string, wide bool) bool {
 	reader, err := req.GetBody()
 	if err != nil || reader == nil {
 		return false
@@ -290,8 +307,13 @@ func (b *codexEncodedBody) encode(req *http.Request, encoding string) bool {
 	case "gzip":
 		writer, err = gzip.NewWriterLevel(b, gzip.BestSpeed)
 	case "zstd":
-		writer, err = zstd.NewWriter(b, zstd.WithEncoderLevel(zstd.SpeedFastest),
-			zstd.WithEncoderConcurrency(1), zstd.WithWindowSize(1<<20))
+		level, window := zstd.SpeedFastest, 1<<20
+		if wide {
+			level, window = zstd.SpeedDefault, codexImageZstdWindow
+		}
+		// Base64 has a restricted alphabet even in blocks with no matches.
+		writer, err = zstd.NewWriter(b, zstd.WithEncoderLevel(level), zstd.WithAllLitEntropyCompression(wide),
+			zstd.WithEncoderConcurrency(1), zstd.WithWindowSize(window))
 	default:
 		return false
 	}

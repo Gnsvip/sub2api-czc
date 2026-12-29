@@ -1,7 +1,7 @@
 name: Codex long session
 on:
   push:
-    branches: ['feature/codex-long-session', 'feature/codex-stream-integration']
+    branches: ['feature/codex-long-session', 'feature/codex-stream-integration', 'feature/codex-recovery-e2e']
   workflow_dispatch:
 permissions:
   contents: read
@@ -9,6 +9,39 @@ concurrency:
   group: codex-long-session-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  recovery-client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      GOFLAGS: '-p=3'
+      GOMAXPROCS: '3'
+      GOMEMLIMIT: 3GiB
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Install isolated client and proxies
+        run: |
+          if ! command -v nginx; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends nginx
+          fi
+          npm install --prefix "$RUNNER_TEMP/client" --ignore-scripts @openai/codex@0.179.0
+          echo "$RUNNER_TEMP/client/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Reproduce 413, compact and continue in the same Codex thread
+        working-directory: backend
+        env:
+          CODEX_REAL_CLIENT: '1'
+        run: |
+          codex --version
+          go test -tags=unit ./internal/server/middleware -run '^TestCodexLongSessionRealClient$' -count=1 -v
   client:
     runs-on: ubuntu-latest
     timeout-minutes: 6
@@ -120,7 +153,7 @@ jobs:
           CODEX_TEST_NGINX: '1'
         run: |
           go test -tags=unit ./internal/pkg/httputil ./internal/pkg/requestmodel ./internal/pkg/codexwire ./internal/service ./internal/handler ./internal/handler/admin ./internal/repository ./internal/server/middleware ./internal/server/routes -run 'Test(CodexLongSession|BodyReadTimeout|H2|CodexOwnedH2|ConflictingField|ApplyUsageBillingSimpleMode|BuildUsageBillingCommand|ResolveUsageBillingRequestID|OpenAIGatewayServiceRecordUsage|OpenAIImagesPreSendFailure|OpenAIImagesReplayGuard|HTTPToWSAutoContinuation|OpenAIWS.*(Delta|Checkpoint|Incremental)|OpenAI.*(Compaction|Compact|ContextLength|RequestBody|ResetRetry|FirstOutput)|HTTPUpstream.*(Compression|Gzip)|RequestBody|ReadRequestBody|GroupModelAllowlist|ConflictingRequest|GatewayRoutes|NormalizeLenient)' -count=1 -v > "$RUNNER_TEMP/long-session.log" || { grep -C 8 -E 'FAIL|panic:|Error Trace:' "$RUNNER_TEMP/long-session.log" | tail -200; exit 1; }
-          grep -E 'synthetic repetitive|MiB matrix|two proxies edge=|small requests bytes=|^ok' "$RUNNER_TEMP/long-session.log"
+          grep -E 'synthetic repetitive|repeated screenshot|MiB matrix|two proxies edge=|small requests bytes=|^ok' "$RUNNER_TEMP/long-session.log"
       - name: Billing deduplication with database fixtures
         env:
           CI: 'true'

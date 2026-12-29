@@ -385,6 +385,7 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 	if n >= p.StatsMiB<<20 {
 		stats := &requestmodel.ResponseInputStats{}
 		c.Set(codexInputStatsKey, stats)
+		r = r.WithContext(service.WithCodexInputStats(r.Context(), stats))
 		defer func() { sample.HistoryImages = stats.HistoryImageBytes }()
 	}
 	sample.Soft = n >= p.SoftMiB<<20 && !sample.Compact && n <= p.HardMiB<<20 && !service.CodexCompactionHint(doc)

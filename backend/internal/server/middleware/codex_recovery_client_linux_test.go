@@ -1,0 +1,118 @@
+//go:build unit && linux
+
+package middleware
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+// A real app-server talks through two Nginx hops and the production ingress
+// middleware. Authentication, model selection, billing and SSE are fixtures.
+// A response counts only if the client can use the opaque item on a new turn.
+func TestCodexLongSessionRealClient(t *testing.T) {
+	if os.Getenv("CODEX_REAL_CLIENT") != "1" {
+		t.Skip("requires Linux, Nginx and the pinned Codex CLI")
+	}
+	dir := t.TempDir()
+	port := func() int {
+		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		require.NoError(t, err)
+		defer l.Close()
+		return l.Addr().(*net.TCPAddr).Port
+	}
+	legacy, guarded, inner, model := port(), port(), port(), port()
+	addr := func(port int) string { return fmt.Sprintf("http://127.0.0.1:%d", port) }
+	policy := service.CodexLongSessionPolicy{Mode: "smart", StatsMiB: 10, SoftMiB: 20, HardMiB: 50, RecoveryMiB: 96}
+	var edgeCalls, innerCalls atomic.Int32
+	gateway := func(to int, counter *atomic.Int32) *httptest.Server {
+		target, err := url.Parse(addr(to))
+		require.NoError(t, err)
+		proxy := httputil.NewSingleHostReverseProxy(target)
+		r, _ := sessionRouter(t, policy, 512<<20, func(c *gin.Context) {
+			if c.GetHeader("Authorization") != "Bearer sk-loopback-only" || c.Request.ContentLength <= 0 {
+				c.AbortWithStatus(403)
+				return
+			}
+			counter.Add(1)
+			proxy.ServeHTTP(c.Writer, c.Request)
+		})
+		s := httptest.NewServer(r)
+		t.Cleanup(s.Close)
+		return s
+	}
+	edge, upstream := gateway(inner, &edgeCalls), gateway(model, &innerCalls)
+	snippet, err := filepath.Abs("../../../../deploy/nginx/codex-long-session-recovery.conf")
+	require.NoError(t, err)
+	config := fmt.Sprintf(`pid %s/pid;
+error_log stderr error;
+events {}
+http {
+log_format size '$uri $status bytes=$http_content_length forwarded=$upstream_status';
+access_log %s/requests.log size;
+underscores_in_headers on;
+client_body_temp_path %s/body;
+client_max_body_size 50m;
+proxy_next_upstream off;
+proxy_buffering off;
+proxy_http_version 1.1;
+server { listen 127.0.0.1:%d; location / { proxy_pass %s; } }
+`, dir, dir, dir, legacy, edge.URL)
+	for _, s := range []struct {
+		port   int
+		target string
+	}{{guarded, edge.URL}, {inner, upstream.URL}} {
+		config += fmt.Sprintf("server { listen 127.0.0.1:%d;\n", s.port)
+		for _, path := range []string{"/responses", "/v1/responses", "/responses/compact", "/v1/responses/compact"} {
+			config += fmt.Sprintf("location = %s { include %s; proxy_pass %s; }\n", path, snippet, s.target)
+		}
+		config += "}\n"
+	}
+	path := filepath.Join(dir, "nginx.conf")
+	require.NoError(t, os.WriteFile(path, []byte(config+"}\n"), 0600))
+	nginx := exec.Command("nginx", "-p", dir, "-c", path, "-g", "daemon off; master_process off;")
+	nginx.Stderr = os.Stderr
+	require.NoError(t, nginx.Start())
+	defer func() { _ = nginx.Process.Signal(syscall.SIGTERM); _ = nginx.Wait() }()
+	require.Eventually(t, func() bool {
+		conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", guarded), time.Second)
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+		return true
+	}, 5*time.Second, 50*time.Millisecond)
+	args := []string{"../../../../tools/codex_recovery_client.py", "--legacy", addr(legacy), "--guarded", addr(guarded), "--upstream-port", fmt.Sprint(model)}
+	if template := os.Getenv("CODEX_CC_TEST_CONFIG"); template != "" {
+		args = append(args, "--config", template)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "python3", args...)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	cmd.WaitDelay = 3 * time.Second
+	err = cmd.Run()
+	raw, readErr := os.ReadFile(filepath.Join(dir, "requests.log"))
+	t.Logf("edge=%d inner=%d nginx:\n%s", edgeCalls.Load(), innerCalls.Load(), raw)
+	require.NoError(t, err)
+	require.NoError(t, readErr)
+	require.GreaterOrEqual(t, strings.Count(string(raw), " 413 "), 2)
+	require.EqualValues(t, 4, edgeCalls.Load())
+	require.EqualValues(t, 4, innerCalls.Load())
+}

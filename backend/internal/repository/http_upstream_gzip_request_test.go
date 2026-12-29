@@ -6,7 +6,11 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/base64"
+	"image"
+	"image/png"
 	"io"
+	randv2 "math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -325,6 +329,60 @@ func TestCodexLongSessionCompressionNative(t *testing.T) {
 	}
 }
 
+func TestCodexLongSessionRepeatedScreenshots(t *testing.T) {
+	// Repeated valid, high-entropy screenshots more than 1 MiB apart. Each
+	// node, including the current turn and tool pair, must reach the decoder.
+	img := image.NewGray(image.Rect(0, 0, 1280, 1280))
+	_, err := randv2.NewChaCha8([32]byte{41}).Read(img.Pix)
+	require.NoError(t, err)
+	var encoded bytes.Buffer
+	require.NoError(t, png.Encode(&encoded, img))
+	part := `{"type":"input_image","image_url":"data:image/png;base64,` +
+		base64.StdEncoding.EncodeToString(encoded.Bytes()) + `","detail":"high"}`
+	message := `{"role":"user","content":[` + part + `]}`
+	body := []byte(`{"model":"gpt-5.4","input":[` + strings.Repeat(message+",", 3) +
+		`{"type":"function_call","call_id":"x","name":"view","arguments":"{}"},` +
+		`{"type":"function_call_output","call_id":"x","output":[` + part + `]},` + message + `]}`)
+	require.Greater(t, len(body), 10<<20)
+	received := make(chan int64, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		limits := &httputil.BodyReadLimits{MaxDecoded: 50 << 20}
+		data, err := httputil.ReadBodyLimited(r, limits)
+		if err != nil || !bytes.Equal(body, data) {
+			t.Errorf("gateway decode changed screenshot history: got=%d err=%v", len(data), err)
+		}
+		received <- limits.RawBytes
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+	svc := newGzipTestService()
+	send := func(wide bool, budget int64) int64 {
+		t.Helper()
+		ctx, release := httputil.WithRequestBodyMemoryBudget(context.Background(), httputil.NewBodyMemoryBudget(budget))
+		defer release()
+		ctx = service.WithCodexHTTPTransfer(ctx, service.CodexHTTPTransfer{
+			Encoding: "zstd", LargeImageHistory: wide, OriginalBytes: int64(len(body)), AccountID: 41,
+		})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/v1/responses", bytes.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := svc.httpClientWithRequestCompression(server.Client(), req).Do(req)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, http.StatusNoContent, resp.StatusCode)
+		require.Len(t, received, 1, "no extra upstream submission")
+		require.NoError(t, httputil.ReserveRequestBodyMemory(ctx, budget), "upload budget leaked")
+		return <-received
+	}
+	baseline := send(false, 64<<20)
+	optimized := send(true, 64<<20)
+	tight := send(true, 2*(int64(len(body))*9/10)+8<<20)
+	t.Logf("repeated screenshot bytes raw=%d baseline=%d optimized=%d tight_budget=%d", len(body), baseline, optimized, tight)
+	require.Less(t, optimized, baseline*8/10)
+	require.Less(t, optimized, int64(len(body))*6/10, "must also exploit repeats beyond base64 entropy coding")
+	require.Equal(t, baseline, tight, "low memory must retain the original encoder")
+}
+
 func TestCodexLongSessionCompressionBoundaries(t *testing.T) {
 	for _, mib := range []int{5, 10, 20, 30, 50, 60, 90} {
 		t.Run(strconv.Itoa(mib)+"MiB", func(t *testing.T) {
@@ -338,7 +396,7 @@ func TestCodexLongSessionCompressionBoundaries(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 			require.True(t, codexBodyCompressible(req))
 			start := time.Now()
-			wire, release := compressCodexUpload(req, "zstd")
+			wire, release := compressCodexUpload(req, &service.CodexHTTPTransfer{Encoding: "zstd"})
 			require.NotNil(t, wire)
 			defer release()
 			t.Logf("synthetic repetitive tool output: plain=%d zstd=%d elapsed=%s", req.ContentLength, wire.ContentLength, time.Since(start))
@@ -395,14 +453,14 @@ func TestCodexLongSessionCompressionSafeSkips(t *testing.T) {
 	ctx, closeScope := httputil.WithRequestBodyMemoryBudget(context.Background(), httputil.NewBodyMemoryBudget(1024))
 	defer closeScope()
 	req := newGzipJSONRequest(t, "relay.invalid", body).WithContext(ctx)
-	out, _ := compressCodexUpload(req, "gzip")
+	out, _ := compressCodexUpload(req, &service.CodexHTTPTransfer{Encoding: "gzip"})
 	require.Nil(t, out)
 	require.NoError(t, httputil.ReserveRequestBodyMemory(ctx, 1024))
 	random := make([]byte, 64<<10)
 	_, err := rand.Read(random)
 	require.NoError(t, err)
 	req = newGzipJSONRequest(t, "relay.invalid", string(random))
-	out, _ = compressCodexUpload(req, "zstd")
+	out, _ = compressCodexUpload(req, &service.CodexHTTPTransfer{Encoding: "zstd"})
 	require.Nil(t, out)
 	data, err := io.ReadAll(req.Body)
 	require.NoError(t, err)

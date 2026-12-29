@@ -9,9 +9,11 @@ import (
 // duplicate-key pass. It cannot change validation, select a route or grant
 // admission. No user string or reference to the body survives the scan.
 type ResponseInputStats struct {
-	HistoryImageBytes    int64
-	total, current, part int64
-	user, image          bool
+	HistoryImageBytes          int64
+	HistoryImageCount          int
+	total, current, part       int64
+	totalImages, currentImages int
+	user, image                bool
 }
 
 func matchesScalar(raw []byte, expected string) bool {
@@ -60,17 +62,21 @@ func (v *ResponseInputStats) observe(s *duplicateScanner, value []byte) {
 func (v *ResponseInputStats) closeObject(depth int) {
 	switch depth {
 	case 5:
-		if v.image {
+		if v.image && v.part > 0 {
 			v.current += v.part
+			v.currentImages++
 		}
 		v.image = false
 		v.part = 0
 	case 3:
 		if v.user {
 			v.HistoryImageBytes = v.total
+			v.HistoryImageCount = v.totalImages
 		}
 		v.total += v.current
+		v.totalImages += v.currentImages
 		v.user = false
 		v.current = 0
+		v.currentImages = 0
 	}
 }

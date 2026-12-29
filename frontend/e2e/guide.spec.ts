@@ -495,8 +495,18 @@ test('console switches between single pages and retains appearance and read stat
     Object.defineProperty(window, '__APP_CONFIG__', { value: settings, writable: true, configurable: true })
   }, { settings, user })
   let reads = 0
+  const installer = 'https://dl.ccswitch.io/v4.0.65/CC-Switch-v4.0.65-Windows.msi'
+  const downloads: string[] = []
   await page.route('**/*', route => {
     const { hostname, pathname } = new URL(route.request().url())
+    if (route.request().url() === installer) {
+      downloads.push(route.request().url())
+      const headers = route.request().headers()
+      expect(headers.authorization).toBeUndefined()
+      expect(headers.referer).toBeUndefined()
+      // Mirror the official MSI response without downloading or executing a binary.
+      return route.fulfill({ status: 200, contentType: 'application/x-msi', body: 'synthetic installer' })
+    }
     if (hostname !== '127.0.0.1' && hostname !== 'localhost') return route.abort()
     if (pathname.endsWith('/setup/status')) return json(route, { code: 0, data: { needs_setup: false } })
     if (!pathname.startsWith('/api/v1/')) return route.continue()
@@ -507,6 +517,13 @@ test('console switches between single pages and retains appearance and read stat
       'user/security-records': { items: [{ model: 'demo', excerpt: '脱敏摘要', created_at: '2026-12-18T12:01:00Z' }], has_more: false },
       'pelican-tests/visibility': { visible: true }, 'subscriptions/active': [],
       'usage/stats': { total_actual_cost: 5.49 }, 'keys': { items: [], total: 0 }, 'groups/available': []
+    }
+    if (pathname.endsWith('/user/cc-switch/installers')) {
+      return json(route, { code: 0, data: { version: '4.0.65', downloads: {
+        'windows-x64': installer,
+        macos: 'https://dl.ccswitch.io/v4.0.65/CC-Switch-v4.0.65-macOS.dmg',
+        'linux-x64': 'https://dl.ccswitch.io/v4.0.65/CC-Switch-v4.0.65-Linux-x86_64.AppImage'
+      } } })
     }
     return json(route, { code: 0, data: data[pathname.slice('/api/v1/'.length)] ?? {} })
   })
@@ -528,8 +545,29 @@ test('console switches between single pages and retains appearance and read stat
   await expect(page.locator('main')).toContainText('脱敏摘要')
   await go('/connect')
   await expect(page.locator('main details')).toHaveCount(1)
+  const system = page.getByRole('combobox', { name: '选择电脑系统' })
+  const link = page.getByTestId('cc-switch-download')
+  if (page.viewportSize()!.width < 1024) {
+    await expect(system).toHaveValue('')
+    await expect(page.getByRole('button', { name: '下载安装包' })).toBeDisabled()
+  } else {
+    await expect(system).not.toHaveValue('')
+    await expect(link).toBeVisible()
+  }
+  await system.selectOption('macos')
+  await expect(link).toHaveAttribute('href', 'https://dl.ccswitch.io/v4.0.65/CC-Switch-v4.0.65-macOS.dmg')
+  await system.selectOption('windows-x64')
+  await expect(link).toHaveAttribute('href', installer)
+  await expect(link).not.toHaveAttribute('target', '_blank')
+  expect(downloads).toHaveLength(0)
   await expect(page.locator('main')).not.toContainText('脱敏摘要')
   await page.screenshot({ path: info.outputPath('console-guide.png'), animations: 'disabled' })
+  const [file] = await Promise.all([page.waitForEvent('download', { timeout: 5000 }), link.click()])
+  expect(file.suggestedFilename()).toBe('CC-Switch-v4.0.65-Windows.msi')
+  expect(await file.failure()).toBeNull()
+  expect(downloads).toEqual([installer])
+  await expect(page).toHaveURL(/\/connect$/)
+  expect(context.pages()).toHaveLength(1)
   await page.locator('main').getByRole('button', { name: '返回' }).click()
   await expect(page).toHaveURL(/\/security-records$/)
   await go('/connect')

@@ -63,6 +63,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -350,10 +351,9 @@ func (s *OpenAIGatewayService) bindOpenAIStickySessionDuringSelection(ctx contex
 
 // BindStickySessionAfterProfitAdmission records the terminally admitted
 // account. Without a profit gate it preserves the pre-existing eager binding
-// behavior at the handler bind points. With a gate it never overwrites a
-// different binding that already exists, so a temporarily ineligible account
-// remains sticky and becomes eligible again automatically after its rate
-// recovers.
+// behavior at the handler bind points. A profit fallback must not replace
+// a temporarily ineligible owner. A leased latency handoff can only stage
+// its replacement while the original owner still passes admission.
 func (s *OpenAIGatewayService) BindStickySessionAfterProfitAdmission(ctx context.Context, groupID *int64, sessionHash string, accountID int64) error {
 	if sessionHash == "" || accountID <= 0 {
 		return nil
@@ -369,10 +369,53 @@ func (s *OpenAIGatewayService) BindStickySessionAfterProfitAdmission(ctx context
 		slog.Warn("profit_control_sticky_binding_read_failed", "group_id", derefGroupID(groupID), "account_id", accountID, "error", err)
 		return nil
 	}
-	if existingAccountID > 0 && existingAccountID != accountID {
+	if existingAccountID > 0 && existingAccountID != accountID &&
+		!s.canStageProfitControlledHandoff(ctx, groupID, sessionHash, existingAccountID) {
 		return nil
 	}
 	return s.BindStickySession(ctx, groupID, sessionHash, accountID)
+}
+
+// Only reached after the selected account passed the handler's post-slot check.
+// BindStickySession will stage the candidate on this exact affinity. The
+// success path still has to CAS the live lease and owner before writing Redis.
+func (s *OpenAIGatewayService) canStageProfitControlledHandoff(ctx context.Context, groupID *int64, session string, ownerID int64) bool {
+	a, turn := firstTokenAffinityFrom(ctx), tokenTurn(ctx)
+	if a == nil || a.handoff == nil || turn == nil || turn.handoff != a.handoff || turn.sends != 0 ||
+		a.group != derefGroupID(groupID) || a.session != session || a.original.Load() != ownerID ||
+		!slices.Contains(a.avoid, ownerID) || turn.group != a.group || turn.model != a.model {
+		return false
+	}
+	h := a.handoff
+	gate, _ := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+	if h.owner != ownerID || h.group != a.group || h.key != s.openAISessionCacheKey(session) ||
+		h.lease == "" || h.cache == nil || h.committed || gate == nil || gate.groupID != a.group ||
+		gate.platform != PlatformOpenAI || s.accountRepo == nil || ctx.Err() != nil {
+		return false
+	}
+
+	// Do not turn a stale, blocked or newly over-threshold owner into a
+	// latency migration. Bound the extra lookup to this rare path.
+	ctx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer cancel()
+	ctx = s.withOpenAIQuotaAutoPauseContext(ctx)
+	ctx = s.withOpenAIGroupPrivacyRequirement(ctx, groupID)
+	owner, err := s.getSchedulableAccount(ctx, ownerID)
+	if err != nil || owner == nil || owner.ID != ownerID {
+		return false
+	}
+	if vetoed, _ := openAIProfitControlVetoReason(ctx, owner); vetoed {
+		return false
+	}
+	owner = s.recheckSelectedOpenAIAccountFromDB(ctx, owner, groupID, PlatformOpenAI, a.model, false, OpenAIEndpointCapabilityResponses)
+	if owner == nil || owner.ID != ownerID || !s.openAIAccountMatchesSchedulingGroup(owner, groupID) {
+		return false
+	}
+	scheduler := defaultOpenAIAccountScheduler{service: s}
+	return scheduler.isAccountRequestCompatible(ctx, owner, OpenAIAccountScheduleRequest{
+		GroupID: groupID, Platform: PlatformOpenAI, RequestedModel: a.model,
+		RequiredCapability: OpenAIEndpointCapabilityResponses, RequirePrivacySet: s.openAIGroupRequiresPrivacySet(ctx, groupID),
+	}) && ctx.Err() == nil
 }
 
 // ---- 可观测性：按分组累计计数 + 采样日志（无逐请求输出） ----

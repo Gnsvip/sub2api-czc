@@ -40,10 +40,18 @@ func TestFirstTokenEffortDeadlineMatrix(t *testing.T) {
 					require.Equal(t, time.Duration(limit)*time.Millisecond, p.timeout)
 					reader, writer := io.Pipe()
 					defer reader.Close()
+					stopped := make(chan struct{})
+					done := make(chan struct{})
+					defer func() { close(stopped); _ = reader.Close(); <-done }()
 					go func() {
+						defer close(done)
 						defer writer.Close()
 						_, _ = io.WriteString(writer, upstreamKeepaliveEvent)
-						time.Sleep(time.Duration(ms) * time.Millisecond)
+						select {
+						case <-stopped:
+							return
+						case <-time.After(time.Duration(ms) * time.Millisecond):
+						}
 						_, _ = io.WriteString(writer, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"visible\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":2,\"output_tokens\":1}}}\n\n")
 					}()
 					res, err := s.handleStreamingResponseWithReasoning(ctx, &http.Response{Body: reader, Header: http.Header{}, StatusCode: 200}, c, account, start, "test", "test", effort, p)
@@ -57,7 +65,9 @@ func TestFirstTokenEffortDeadlineMatrix(t *testing.T) {
 						require.NoError(t, err)
 						require.NotNil(t, res.firstTokenMs)
 						require.Equal(t, ms, *res.firstTokenMs)
-						require.Equal(t, 1, strings.Count(w.Body.String(), "visible"))
+						require.Equal(t, 1, strings.Count(w.Body.String(), `"type":"response.output_text.delta"`), w.Body.String())
+						require.Equal(t, 1, strings.Count(w.Body.String(), `"delta":"visible"`), w.Body.String())
+						require.Equal(t, 1, strings.Count(w.Body.String(), `"type":"response.completed"`), w.Body.String())
 					}
 				})
 			})

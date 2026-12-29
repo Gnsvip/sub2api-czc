@@ -445,8 +445,14 @@ func (s *OpenAIGatewayService) sendResponsesWithDeadline(
 	if a := tokenSend(ctx); a != nil {
 		if resp != nil {
 			a.event.UpstreamRequestID = FirstTokenRequestID(account, resp.Header)
+			// 5xx or a gateway timeout can follow an accepted generation. Do not
+			// restart it on another route without positive non-execution evidence.
+			if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout {
+				a.uncertain = true
+			}
+
 		}
-		if err != nil && !firstTokenDialFailure(err) {
+		if (err != nil && !firstTokenDialFailure(err)) || (resp == nil && err == nil) {
 			a.uncertain = true
 		}
 	}
@@ -455,7 +461,7 @@ func (s *OpenAIGatewayService) sendResponsesWithDeadline(
 	} else {
 		resp.Body = &openAIRequestContextReadCloser{ReadCloser: resp.Body, cleanup: cleanup}
 	}
-	expired := guard != nil && guard.stopHeaderWait()
+	expired := guard != nil && (guard.stopHeaderWait() || !time.Now().Before(start.Add(policy.timeout)))
 	// A shorter transport header deadline can also expire after submission.
 	headerTimeout := stream && account.Platform == PlatformOpenAI && err != nil && strings.Contains(err.Error(), "timeout awaiting response headers")
 	if (expired || headerTimeout) && (ctx.Err() == nil || policy.disconnect == "never" || policy.disconnect == "legacy") {

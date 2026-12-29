@@ -417,7 +417,11 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		if resp.StatusCode >= 400 {
 			// Peek only to identify an invalid task. Restore the body so the existing
 			// passthrough error handling sees the same response after recovery fails.
+			endErrorRead := watchFirstTokenBody(resp.Body, startTime, policy.timeout)
 			probeBody := s.readUpstreamErrorBody(resp)
+			if endErrorRead() && ctx.Err() == nil {
+				return nil, s.httpFirstTokenTimeoutError(ctx, c, account, startTime, reqModel, effort, policy, "error_body", resp, "")
+			}
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(probeBody))
 			if retryBody, reason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBody(resp.StatusCode, body, probeBody); retryErr != nil {
@@ -2638,6 +2642,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithPolicy(
 				// 再打 cyber 标记，否则 mark 记到的是解析前的 0，导致流式 cyber 按 0 token 计费
 				// 而漏记真实用量。对齐 WS V2 / Chat 流式路径（均先解析 usage 再 Mark）。
 				s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
+				observeFirstTokenFailure(ctx, usage, dataBytes)
 				if hit, code, msg := detectOpenAICyberPolicy(dataBytes); hit {
 					cyberHit = true
 					MarkOpsCyberPolicy(c, CyberPolicyMark{
@@ -2833,6 +2838,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithPolicy(
 			return resultWithUsage(), err
 		}
 		if !openAIStreamClientOutputStarted(c, clientOutputStarted) {
+			if a := tokenSend(ctx); a != nil {
+				a.uncertain = true
+			}
 			msg := "OpenAI stream disconnected before completion"
 			if errText := strings.TrimSpace(err.Error()); errText != "" {
 				msg += ": " + errText
@@ -2859,6 +2867,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithPolicy(
 		return resultWithUsage(), fmt.Errorf("upstream response failed: %s", failedMessage)
 	}
 	if !clientDisconnected && !sawDone && !sawTerminalEvent && ctx.Err() == nil {
+		if a := tokenSend(ctx); a != nil {
+			a.uncertain = true
+		}
 		logger.FromContext(ctx).With(
 			zap.String("component", "service.openai_gateway"),
 			zap.Int64("account_id", account.ID),

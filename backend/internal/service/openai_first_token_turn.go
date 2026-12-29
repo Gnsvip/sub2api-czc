@@ -109,7 +109,16 @@ func (s *OpenAIGatewayService) PrepareFirstTokenTurn(c *gin.Context, key *APIKey
 		}
 	})
 	c.Request = c.Request.WithContext(waitCtx)
-	return stopQueue, func() { stopQueue(); cancel(); t.peer.release() }, nil
+	return stopQueue, func() {
+		stopQueue()
+		// Do not make a successful response look like a client disconnect to
+		// outer middleware merely because the queue timer is being released.
+		if waitCtx.Err() == nil {
+			c.Request = c.Request.WithContext(ctx)
+		}
+		cancel()
+		t.peer.release()
+	}, nil
 }
 
 func (s *OpenAIGatewayService) FirstTokenSession(ctx context.Context, c *gin.Context, key *APIKey, session string, body []byte) context.Context {
@@ -242,6 +251,26 @@ func observeFirstTokenTerminal(ctx context.Context, event string, data []byte) {
 	status := gjson.GetBytes(data, "response.status").String()
 	if status == "completed" || (event == "response.completed" && status == "") {
 		a.completedLate = true
+	}
+}
+
+func observeFirstTokenFailure(ctx context.Context, usage *OpenAIUsage, data []byte) {
+	a := tokenSend(ctx)
+	if a == nil {
+		return
+	}
+	// A relay can surface its own gateway timeout as an ordinary SSE error.
+	// A failed turn can also carry metered input, even without a text delta.
+	if openAIUsageHasTokens(usage) || a.relay != nil {
+		a.uncertain = true
+		return
+	}
+	for _, field := range []string{"code", "error.code", "response.error.code", "error.type", "response.error.type"} {
+		switch gjson.GetBytes(data, field).String() {
+		case "first_output_timeout", "upstream_timeout", "gateway_timeout", "request_timeout":
+			a.uncertain = true
+			return
+		}
 	}
 }
 

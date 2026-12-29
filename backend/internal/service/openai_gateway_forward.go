@@ -1654,7 +1654,11 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 
 		// Handle error response
 		if resp.StatusCode >= 400 {
+			endErrorRead := watchFirstTokenBody(resp.Body, startTime, policy.timeout)
 			respBody := s.readUpstreamErrorBody(resp)
+			if endErrorRead() && ctx.Err() == nil {
+				return nil, s.httpFirstTokenTimeoutError(ctx, c, account, startTime, originalModel, reasoningEffortValue, policy, "error_body", resp, "")
+			}
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
 

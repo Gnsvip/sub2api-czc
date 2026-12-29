@@ -950,6 +950,140 @@ func TestOpenAIWSPassthroughFirstMessageBridgeDecision(t *testing.T) {
 	}
 }
 
+func TestOpenAIFirstTokenWSHTTPBridgeTurnBudget(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Gateway.StreamFirstTokenTimeout = 10
+	ledger := &firstTokenWSTestLedger{}
+	ledger.data = map[string]string{
+		SettingKeyStreamTimeoutSettings: `{"first_token":{"group_high_effort_budget_seconds":{"21":1},"retry_enabled":true}}`,
+	}
+	svc := &OpenAIGatewayService{cfg: cfg, settingService: &SettingService{settingRepo: ledger, cfg: cfg}}
+	account := &Account{ID: 8, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Concurrency: 1}
+	groupID := int64(21)
+	payload := []byte(`{"type":"response.create","model":"gpt-5","reasoning":{"effort":"high"},"input":"test"}`)
+	run := func(t *testing.T, turn int) [][]byte {
+		t.Helper()
+		ledger.events = nil
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+		c.Set("api_key", &APIKey{ID: 99, GroupID: &groupID})
+		var frames [][]byte
+		result, err := svc.proxyOpenAIWSHTTPBridgeTurn(context.Background(), c, account, "sk-test",
+			payload, len(payload), "gpt-5", "", "", "", "", turn, nil,
+			func(frame []byte) error {
+				frames = append(frames, append([]byte(nil), frame...))
+				return nil
+			})
+		require.Nil(t, result)
+		var failover *UpstreamFailoverError
+		require.NotErrorAs(t, err, &failover)
+		var closeErr *OpenAIWSClientCloseError
+		require.ErrorAs(t, err, &closeErr)
+		require.Equal(t, coderws.StatusGoingAway, closeErr.StatusCode())
+		require.Len(t, ledger.events, 1)
+		return frames
+	}
+	t.Run("no_headers", func(t *testing.T) {
+		blocker := &blockingOpenAIResponseHeaderUpstream{canceled: make(chan struct{})}
+		svc.httpUpstream = blocker
+		require.Empty(t, run(t, 1))
+		select {
+		case <-blocker.canceled:
+		default:
+			t.Fatal("header wait was not canceled")
+		}
+		require.Len(t, ledger.events, 1)
+		require.True(t, ledger.events[0].TimedOut)
+		require.False(t, ledger.events[0].CancelConfirmed)
+	})
+	t.Run("metadata_keepalive_and_empty_delta", func(t *testing.T) {
+		reader, writer := io.Pipe()
+		defer writer.Close()
+		defer reader.Close()
+		tracked := &firstOutputCloseTrackingBody{ReadCloser: reader, closed: make(chan struct{})}
+		upstream := &httpUpstreamRecorder{resp: &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: tracked}}
+		svc.httpUpstream = upstream
+		go func() {
+			_, _ = io.WriteString(writer, "data: "+`{"type":"response.created","response":{"id":"resp_later"}}`+"\n\n"+
+				"data: "+`{"type":"keepalive"}`+"\n\n"+
+				"data: "+`{"type":"response.output_text.delta","delta":""}`+"\n\n")
+			select {
+			case <-tracked.closed:
+			case <-time.After(3 * time.Second):
+				_ = writer.Close()
+			}
+		}()
+		frames := run(t, 2)
+		require.Len(t, frames, 3)
+		require.Equal(t, "keepalive", gjson.GetBytes(frames[1], "type").String())
+		require.Len(t, upstream.requests, 1)
+		require.ErrorIs(t, upstream.lastReq.Context().Err(), context.Canceled)
+		event := ledger.events[0]
+		require.Equal(t, "resp_later", event.RequestID)
+		require.True(t, event.TimedOut)
+		require.True(t, event.CancelRequested)
+		require.False(t, event.CancelConfirmed)
+		require.False(t, event.Billable)
+	})
+	t.Run("upstream_timeout", func(t *testing.T) {
+		upstream := &httpUpstreamRecorder{resp: &http.Response{StatusCode: http.StatusGatewayTimeout, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("upstream timeout"))}}
+		svc.httpUpstream = upstream
+		require.Empty(t, run(t, 1))
+		require.Len(t, upstream.requests, 1)
+		require.True(t, ledger.events[0].TimedOut)
+	})
+	t.Run("unknown_delivery", func(t *testing.T) {
+		upstream := &httpUpstreamRecorder{err: io.ErrUnexpectedEOF}
+		svc.httpUpstream = upstream
+		require.Empty(t, run(t, 1))
+		require.Len(t, upstream.requests, 1)
+		require.Equal(t, "delivery_unknown", ledger.events[0].CanceledReason)
+	})
+	t.Run("output_disarms_deadline", func(t *testing.T) {
+		ledger.events = nil
+		c, _ := httpBridgeContext("ws-bridge-output")
+		c.Set("api_key", &APIKey{ID: 99, GroupID: &groupID})
+		upstream := &httpUpstreamRecorder{resp: &http.Response{
+			StatusCode: http.StatusOK, Header: http.Header{},
+			Body: io.NopCloser(strings.NewReader("data: " + `{"type":"response.output_text.delta","delta":"ok"}` + "\n\n" +
+				"data: " + `{"type":"response.completed","response":{"id":"resp_finished","status":"completed","usage":{"input_tokens":2,"output_tokens":1}}}` + "\n\n")),
+		}}
+		svc.httpUpstream = upstream
+		result, err := svc.proxyOpenAIWSHTTPBridgeTurn(context.Background(), c, account, "sk-test",
+			payload, len(payload), "gpt-5", "", "", "", "", 1, nil,
+			func(frame []byte) error {
+				if gjson.GetBytes(frame, "type").String() == "response.output_text.delta" {
+					time.Sleep(1100 * time.Millisecond)
+					require.NoError(t, upstream.lastReq.Context().Err())
+				}
+				return nil
+			})
+		require.NoError(t, err)
+		require.Equal(t, "resp_finished", result.RequestID)
+		require.Empty(t, ledger.events)
+	})
+}
+
+func TestOpenAIFirstTokenWSHTTPBridgeScope(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Gateway.StreamFirstTokenTimeout = 30
+	svc := &OpenAIGatewayService{cfg: cfg}
+	account := &Account{ID: 8, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	c, _ := httpBridgeContext("ws-bridge-scope")
+	start := time.Now()
+	guard := func(body, image string) openAIWSFirstTokenGuard {
+		return svc.wsHTTPBridgeFirstTokenGuard(context.Background(), c, account, start, []byte(body), "gpt-5", "gpt-5", image)
+	}
+	require.Equal(t, start.Add(30*time.Second), guard(`{"input":"hello"}`, "").deadline)
+	require.True(t, guard(`{"input":[{"type":"compaction_trigger"}]}`, "").deadline.IsZero())
+	require.True(t, guard(`{}`, "gpt-image-2").deadline.IsZero())
+	account.Platform = PlatformGrok
+	require.True(t, guard(`{}`, "").deadline.IsZero())
+	account.Platform = PlatformOpenAI
+	cfg.Gateway.StreamFirstTokenTimeout = 0
+	require.True(t, guard(`{}`, "").deadline.IsZero())
+}
+
 func TestProxyOpenAIWSHTTPBridgeTurnTransportErrorFailoverSafety(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

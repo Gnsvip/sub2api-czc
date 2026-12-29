@@ -369,3 +369,32 @@ func firstTokenProxyChain(t *testing.T, upstream string) string {
 	}, 3*time.Second, 20*time.Millisecond)
 	return "http://" + outer + "/v1/responses"
 }
+
+func TestOpenAIResponsesFirstTokenUnknownExecutionStopsReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code int
+		body string
+	}{
+		{"relay_timeout", 504, `{"error":{"message":"deadline exceeded"}}`},
+		{"unknown_server_failure", 502, `{"error":{"message":"upstream failed"}}`},
+		{"missing_terminal", 200, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_accepted\"}}\n\n"},
+		{"metered_rejection", 200, "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"server_error\",\"message\":\"Overloaded\"},\"usage\":{\"input_tokens\":2,\"output_tokens\":0}}}\n\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := &imageDialUpstream{}
+			upstream.attempt = func(req *http.Request, id int64) (*http.Response, error) {
+				header := http.Header{}
+				if tc.code == 200 {
+					header.Set("Content-Type", "text/event-stream")
+				}
+				return &http.Response{StatusCode: tc.code, Header: header, Body: io.NopCloser(bytes.NewBufferString(tc.body))}, nil
+			}
+			settings := service.NewSettingService(&staticHandlerSettingRepo{values: map[string]string{service.SettingKeyStreamTimeoutSettings: `{"first_token":{"timeout_seconds":3,"budget_seconds":8,"retry_enabled":true}}`}}, &config.Config{})
+			h := newResponsesHandlerWithTimeoutSettings(t, upstream, settings)
+			c, _, _ := newOpenAIPassthroughKeepaliveContext(t)
+			h.Responses(c)
+			require.Equal(t, []int64{1}, upstream.calls)
+		})
+	}
+}

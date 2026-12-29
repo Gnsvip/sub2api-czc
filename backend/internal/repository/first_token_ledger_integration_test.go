@@ -102,6 +102,14 @@ func TestFirstTokenLedgerReceiptsAndCommittedCharges(t *testing.T) {
 		       ($1,$2,$3,$6,$5,'high',TRUE,'/v1/responses',50,0.20)`,
 		user.ID, key.ID, account.ID, request, model, "client:"+uuid.NewString())
 	require.NoError(t, err)
+	// Media rows must not affect the HTTP counts, latency percentiles or
+	// confirmed costs asserted below, even on the same model and endpoint.
+	_, err = integrationDB.ExecContext(ctx, `
+		INSERT INTO usage_logs(user_id,api_key_id,account_id,request_id,model,reasoning_effort,stream,inbound_endpoint,first_token_ms,image_count,video_count)
+		VALUES ($1,$2,$3,$4,$5,'high',TRUE,'/v1/responses',60000,1,0),
+		       ($1,$2,$3,$6,$5,'high',TRUE,'/v1/responses',60000,0,1)`,
+		user.ID, key.ID, account.ID, uuid.NewString(), model, uuid.NewString())
+	require.NoError(t, err)
 	ws := service.FirstTokenAttempt{AttemptID: uuid.NewString(), AccountID: account.ID, APIKeyID: key.ID,
 		RequestID: uuid.NewString(), Model: model, RequestedModel: "public-model", UpstreamModel: "provider-model", Transport: "ws", Effort: "high",
 		TimedOut: true, CancelRequested: true, CanceledReason: "first_token_timeout"}

@@ -2,6 +2,8 @@ package service
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
@@ -73,7 +75,67 @@ func IsCodexRecoveryEnvelope(body []byte, explicit bool) bool {
 		}
 		return true
 	})
-	return count > triggers && (explicit || triggers == 1)
+	return count > triggers && (explicit || (triggers == 1 && root.Get("stream").Type == gjson.True))
+}
+
+// CodexRetainedImagesKey identifies an already-compacted history whose user
+// images alone exceed the configured ordinary limit. Do not include current
+// text, or send this digest to a peer. Only the latest checkpoint and exact,
+// ordered image bytes matter for a futile repeat of the same V2 operation.
+func CodexRetainedImagesKey(body []byte, limit int64) ([32]byte, bool) {
+	if int64(len(body)) <= limit || !bytes.Contains(body, []byte(`"encrypted_content"`)) ||
+		!bytes.Contains(body, []byte("data:image/")) || !gjson.ValidBytes(body) {
+		return [32]byte{}, false
+	}
+	root := parseRawJSONView(body)
+	input := root.Get("input")
+	if !input.IsArray() {
+		return [32]byte{}, false
+	}
+	var checkpoint string
+	var total int64
+	var chunk [32 << 10]byte
+	h := sha256.New()
+	write := func(s string) {
+		var size [8]byte
+		binary.BigEndian.PutUint64(size[:], uint64(len(s)))
+		h.Write(size[:])
+		for len(s) > 0 {
+			n := copy(chunk[:], s)
+			h.Write(chunk[:n])
+			s = s[n:]
+		}
+	}
+	write(root.Get("model").Str)
+	input.ForEach(func(_, item gjson.Result) bool {
+		if item.Get("type").Str == "compaction" {
+			checkpoint = item.Get("encrypted_content").Str
+		}
+		if item.Get("role").Str != "user" {
+			return true
+		}
+		content := item.Get("content")
+		if content.IsArray() {
+			content.ForEach(func(_, part gjson.Result) bool {
+				if part.Get("type").Str == "input_image" {
+					url := part.Get("image_url").Str
+					if strings.HasPrefix(url, "data:image/") {
+						total += int64(len(url))
+						write(url)
+					}
+				}
+				return true
+			})
+		}
+		return true
+	})
+	if total <= limit || checkpoint == "" {
+		return [32]byte{}, false
+	}
+	write(checkpoint)
+	var digest [32]byte
+	h.Sum(digest[:0])
+	return digest, true
 }
 
 // WS messages are counted after WebSocket decompression. Never add them to

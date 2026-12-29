@@ -35,6 +35,7 @@ type firstTokenTurn struct {
 	movable                                             bool
 	sends                                               int
 	timeoutRetried                                      bool
+	handoff                                             *firstTokenHandoff
 }
 
 type firstTokenSend struct {
@@ -45,6 +46,7 @@ type firstTokenSend struct {
 	sent, expired, unsent, uncertain bool
 	canceled                         atomic.Bool
 	completedLate                    bool
+	confirmed                        bool
 }
 
 func tokenTurn(ctx context.Context) *firstTokenTurn {
@@ -118,6 +120,7 @@ func (s *OpenAIGatewayService) PrepareFirstTokenTurn(c *gin.Context, key *APIKey
 			c.Request = c.Request.WithContext(ctx)
 		}
 		cancel()
+		t.handoff.release(ctx)
 		t.peer.release()
 	}, nil
 }
@@ -128,13 +131,23 @@ func (s *OpenAIGatewayService) FirstTokenSession(ctx context.Context, c *gin.Con
 		return ctx
 	}
 	stable := explicitOpenAISessionID(c, body) != ""
-	if t.settings != nil && t.settings.RetryEnabled || stable {
+	if t.settings != nil && t.settings.RetryEnabled {
+		// Existing, narrower proof for a dial failure in the SAME turn.
 		t.movable = FirstTokenTurnMovable(body)
 	}
 	if !stable {
 		return ctx
 	}
-	return WithFirstTokenAffinity(ctx, key, session, t.model, t.effort, t.movable)
+	ctx = WithFirstTokenAffinity(ctx, key, session, t.model, t.effort, true)
+	if a := firstTokenAffinityFrom(ctx); a != nil && len(a.avoid) > 0 {
+		a.handoff = s.reserveFirstTokenHandoff(ctx, c, a, body)
+		if a.handoff == nil {
+			a.avoid = nil
+		} else {
+			t.handoff = a.handoff
+		}
+	}
+	return ctx
 }
 
 func FirstTokenBudgetExpired(ctx context.Context) bool {
@@ -249,12 +262,21 @@ func observeFirstTokenTerminal(ctx context.Context, event string, data []byte) {
 		return
 	}
 	a := tokenSend(ctx)
-	if a == nil || !a.turn.peer.timedOut() || !gjson.ValidBytes(data) {
+	if a == nil || (a.turn.peer == nil && a.turn.handoff == nil) {
 		return
 	}
-	status := gjson.GetBytes(data, "response.status").String()
-	if status == "completed" || (event == "response.completed" && status == "") {
-		a.completedLate = true
+	a.confirmed = false
+	if !gjson.ValidBytes(data) {
+		return
+	}
+	root := parseRawJSONView(data)
+	status := root.Get("response.status").String()
+	if (status == "completed" || (event == "response.completed" && status == "")) &&
+		root.Get("response").IsObject() && root.Get("response.error").Type == gjson.Null && root.Get("error").Type == gjson.Null {
+		a.confirmed = true
+		if a.turn.peer.timedOut() {
+			a.completedLate = true
+		}
 	}
 }
 
@@ -318,12 +340,17 @@ func (s *OpenAIGatewayService) finishFirstTokenSend(ctx context.Context, a *firs
 		e.CanceledReason = "before_dispatch"
 	case e.TimedOut:
 		e.CanceledReason = "first_token_timeout"
-		e.Consecutive = RecordFirstTokenAffinity(ctx, e.AccountID, true)
+		if a.expired || (!a.progress.Load() && e.FirstTokenMS == nil && !e.Completed && !a.confirmed) {
+			e.Consecutive = RecordFirstTokenAffinity(ctx, e.AccountID, true)
+		}
 	case ctx.Err() != nil || a.canceled.Load():
 		e.CanceledReason = "downstream_disconnected"
+		if !a.progress.Load() && e.FirstTokenMS == nil && !e.Completed && !a.uncertain && !a.confirmed {
+			t.peer.rememberDisconnect(ctx, e.AccountID, t.start)
+		}
 	case a.uncertain:
 		e.CanceledReason = "delivery_unknown"
-	case e.Completed && (a.progress.Load() || e.FirstTokenMS != nil):
+	case e.Completed && (a.progress.Load() || e.FirstTokenMS != nil) && (t.handoff == nil || a.confirmed):
 		RecordFirstTokenAffinity(ctx, e.AccountID, false)
 	}
 	if e.TimedOut || e.Retry || e.CanceledReason != "" {

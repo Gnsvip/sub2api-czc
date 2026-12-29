@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -10,6 +11,109 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
+
+func TestFirstTokenHandoffLeaseAndCooldown(t *testing.T) {
+	const (
+		session = "openai:1234567890abcdef"
+		scope   = "api-key-one"
+		group   = int64(42)
+		a       = int64(9007199254740992)
+		b       = a + 1 // Redis account comparisons must preserve all 64 bits.
+	)
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	cache := NewGatewayCache(client).(*gatewayCache)
+	ctx := context.Background()
+	acquire := func(owner string, expected int64, want bool) {
+		t.Helper()
+		ok, err := cache.AcquireFirstTokenHandoff(ctx, group, session, scope, owner, expected, time.Minute)
+		require.NoError(t, err)
+		require.Equal(t, want, ok)
+	}
+	commit := func(owner string, want bool) {
+		t.Helper()
+		ok, err := cache.CommitFirstTokenHandoff(ctx, group, session, scope, owner, a, b, time.Hour, 5*time.Minute)
+		require.NoError(t, err)
+		require.Equal(t, want, ok)
+	}
+	check := func(expected int64) {
+		t.Helper()
+		got, err := cache.GetSessionAccountID(ctx, group, session)
+		require.NoError(t, err)
+		require.Equal(t, expected, got)
+	}
+
+	acquire("missing", a, false)
+	require.NoError(t, cache.SetSessionAccountID(ctx, group, session, a, time.Hour))
+	acquire("stale", b, false)
+	acquire("failed", a, true)
+	acquire("parallel", a, false)
+	check(a)
+	require.NoError(t, cache.ReleaseFirstTokenHandoff(ctx, group, session, scope, "failed"))
+	acquire("expired", a, true)
+	mr.FastForward(time.Minute)
+	acquire("winner", a, true)
+	commit("expired", false)
+	require.NoError(t, cache.ReleaseFirstTokenHandoff(ctx, group, session, scope, "expired"))
+	check(a)
+	commit("winner", true)
+	check(b)
+	require.NoError(t, cache.ReleaseFirstTokenHandoff(ctx, group, session, scope, "winner"))
+	mr.FastForward(5*time.Minute - time.Millisecond)
+	acquire("early", b, false)
+	ok, err := cache.AcquireFirstTokenHandoff(ctx, group, session, "api-key-two", "independent", b, time.Minute)
+	require.NoError(t, err)
+	require.True(t, ok)
+	mr.FastForward(time.Millisecond)
+	acquire("after", b, true)
+	check(b)
+}
+
+func TestFirstTokenHandoffConcurrent(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	cache := NewGatewayCache(client).(*gatewayCache)
+	ctx := context.Background()
+	const session = "openai:12ab"
+	require.NoError(t, cache.SetSessionAccountID(ctx, 8, session, 1, time.Hour))
+
+	type result struct {
+		lease string
+		ok    bool
+		err   error
+	}
+	const attempts = 8
+	results := make(chan result, attempts)
+	for i := 0; i < attempts; i++ {
+		go func(lease string) {
+			ok, err := cache.AcquireFirstTokenHandoff(ctx, 8, session, "scope", lease, 1, time.Minute)
+			results <- result{lease, ok, err}
+		}(strconv.Itoa(i))
+	}
+	var winners []string
+	for i := 0; i < attempts; i++ {
+		got := <-results
+		require.NoError(t, got.err)
+		if got.ok {
+			winners = append(winners, got.lease)
+		}
+	}
+	require.Len(t, winners, 1)
+	// An intervening non-latency failover always takes precedence.
+	require.NoError(t, cache.SetSessionAccountID(ctx, 8, session, 3, time.Hour))
+	ok, err := cache.CommitFirstTokenHandoff(ctx, 8, session, "scope", winners[0], 1, 2, time.Hour, 5*time.Minute)
+	require.NoError(t, err)
+	require.False(t, ok)
+	got, err := cache.GetSessionAccountID(ctx, 8, session)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), got)
+	require.NoError(t, cache.ReleaseFirstTokenHandoff(ctx, 8, session, "scope", winners[0]))
+	ok, err = cache.AcquireFirstTokenHandoff(ctx, 8, session, "scope", "other", 3, time.Minute)
+	require.NoError(t, err)
+	require.True(t, ok, "a rejected handoff must not start cooldown")
+}
 
 func TestGatewayCacheCompareAndBindSessionAccountID(t *testing.T) {
 	const (

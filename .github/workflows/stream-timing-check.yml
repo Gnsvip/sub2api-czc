@@ -84,7 +84,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends nginx
-          go test -tags=unit ./internal/service ./internal/handler -count=1 -run 'FirstToken|FirstOutput|TestOpenAIResponsesPreoutputWire' -v
+          go test -tags=unit ./internal/service ./internal/handler ./internal/repository -count=1 -run 'FirstToken|FirstOutput|TestOpenAIResponsesPreoutputWire' -v
       - name: Check diagnostic formatting
         working-directory: backend
         run: |
@@ -98,7 +98,7 @@ jobs:
       - name: Streaming, diagnostics and transport race regressions
         working-directory: backend
         run: |
-          go test -race -tags=unit ./internal/service ./internal/repository -run '^(TestOpenAISlowTiming|Test.*OpenAI.*Keepalive|TestOpenAIFirstOutput|TestOpenAINativeFirstOutput|TestOpenAIPassthrough|TestOpenAIGatewayService_.*Streaming|TestHandleChatStreamingResponse|TestHTTPUpstream|TestDecompressResponseBody|TestCodexOwnedH2)' -count=1 -json > "$RUNNER_TEMP/stream-timing-tests.jsonl"
+          go test -race -tags=unit ./internal/service ./internal/repository -run '^(TestFirstTokenHandoff|TestFirstTokenRelayLate|TestOpenAIFirstTokenHandoff|TestOpenAIFirstTokenAffinity|TestOpenAISlowTiming|Test.*OpenAI.*Keepalive|TestOpenAIFirstOutput|TestOpenAINativeFirstOutput|TestOpenAIPassthrough|TestOpenAIGatewayService_.*Streaming|TestHandleChatStreamingResponse|TestHTTPUpstream|TestDecompressResponseBody|TestCodexOwnedH2)' -count=1 -json > "$RUNNER_TEMP/stream-timing-tests.jsonl"
       - name: Request-body zero-copy and compatibility race regressions
         working-directory: backend
         run: |

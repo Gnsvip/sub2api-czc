@@ -17,12 +17,23 @@ import (
 )
 
 // Virtual time drives the real SSE scanner, not a comparison of constants.
-// The last six samples are TTFT values only. No production data is replayed.
+// Only timings are used. No production requests or credentials are replayed.
 func TestFirstTokenEffortDeadlineMatrix(t *testing.T) {
-	for _, effort := range []string{"medium", "high"} {
-		for _, ms := range []int{30000, 59000, 59999, 60000, 60001, 61000, 75000, 90000, 119999, 120000, 120001, 150000,
-			72024, 61421, 68754, 60301, 69779, 67824} {
-			t.Run(fmt.Sprintf("%s_%dms", effort, ms), func(t *testing.T) {
+	normal := []int{30000, 59000, 59999, 60000, 60001, 61000, 75000, 90000, 119999, 120000, 120001, 150000,
+		72024, 61421, 68754, 60301, 69779, 67824}
+	for _, tc := range []struct {
+		name, effort string
+		limit        int
+		samples      []int
+	}{
+		{"medium", "medium", 60000, normal},
+		{"high", "high", 120000, normal},
+		// The inner relay reserves 250ms of a two-second outer deadline.
+		{"peer_2s", "high", 1750, []int{1749, 1751, 6049, 7659}},
+	} {
+		effort, limit := tc.effort, tc.limit
+		for _, ms := range tc.samples {
+			t.Run(fmt.Sprintf("%s_%dms", tc.name, ms), func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					s := newKeepaliveForwardService(0)
 					s.cfg.Gateway.StreamFirstTokenTimeout = 60
@@ -32,11 +43,11 @@ func TestFirstTokenEffortDeadlineMatrix(t *testing.T) {
 					account := &Account{ID: 18, Platform: PlatformOpenAI}
 					ctx := c.Request.Context()
 					start := time.Now()
-					p := s.httpFirstTokenPolicy(ctx, c, account, true, false, effort)
-					limit := 60000
-					if effort == "high" {
-						limit = 120000
+					if tc.name == "peer_2s" {
+						turn := &firstTokenTurn{start: start, peer: &firstTokenPeer{end: start.Add(1750 * time.Millisecond)}}
+						ctx = context.WithValue(ctx, firstTokenTurnKey{}, turn)
 					}
+					p := s.httpFirstTokenPolicy(ctx, c, account, true, false, effort).limit(ctx, start)
 					require.Equal(t, time.Duration(limit)*time.Millisecond, p.timeout)
 					reader, writer := io.Pipe()
 					defer reader.Close()

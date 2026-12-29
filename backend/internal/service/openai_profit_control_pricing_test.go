@@ -197,6 +197,72 @@ func TestOpenAIProfitControlStickyBindingOccursOnlyAfterTerminalAdmission(t *tes
 	require.Equal(t, cheapID, cache.sessionBindings[cacheKey], "无既有绑定时应在终检通过后建立粘性")
 }
 
+func TestOpenAIFirstTokenHandoffProfitAdmission(t *testing.T) {
+	const session, cacheKey = "profit-handoff", "openai:profit-handoff"
+	const original, next = int64(901), int64(902)
+	groupID := int64(81)
+	for _, scenario := range []string{
+		"admitted", "over threshold", "missing rate", "disabled", "removed from group", "lookup failed",
+		"another owner", "another gate", "no lease", "wrong turn", "already sent", "guardian",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			cache := &schedulerTestGatewayCache{sessionBindings: map[string]int64{cacheKey: original}}
+			rate := 0.5
+			owner := Account{
+				ID: original, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive,
+				Schedulable: true, Concurrency: 1, GroupIDs: []int64{groupID}, RateMultiplier: &rate,
+				Extra: astraHealthyTestExtra(nil),
+			}
+			gate := &openAIProfitControlGate{groupID: groupID, platform: PlatformOpenAI, threshold: 0.5}
+			ctx := context.WithValue(context.Background(), openAIProfitControlGateCtxKey{}, gate)
+			// The admission step must never call lease commit/release or mutate the cache.
+			h := &firstTokenHandoff{owner: original, group: groupID, key: cacheKey, scope: "session", lease: "lease",
+				cache: struct{ firstTokenHandoffCache }{}}
+			a := &firstTokenAffinity{group: groupID, session: session, model: "gpt-5.1", avoid: []int64{original}, handoff: h}
+			a.original.Store(original)
+			turn := &firstTokenTurn{model: a.model, group: groupID, handoff: h}
+			ctx = context.WithValue(ctx, firstTokenAffinityKey{}, a)
+			ctx = context.WithValue(ctx, firstTokenTurnKey{}, turn)
+			switch scenario {
+			case "over threshold":
+				rate = 0.6
+			case "missing rate":
+				owner.RateMultiplier = nil
+			case "disabled":
+				owner.Schedulable = false
+			case "removed from group":
+				owner.GroupIDs = nil
+			case "lookup failed":
+				owner.ID++
+			case "another owner":
+				h.owner++
+			case "another gate":
+				gate.groupID++
+			case "no lease":
+				h.lease = ""
+			case "wrong turn":
+				turn.handoff = nil
+			case "already sent":
+				turn.sends++
+			case "guardian":
+				ctx = context.WithValue(ctx, openAIGuardianParentAffinityContextKey{}, openAIGuardianParentAffinity{currentSessionHash: session})
+			}
+			svc := &OpenAIGatewayService{cache: cache, cfg: &config.Config{RunMode: config.RunModeStandard},
+				accountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{owner}}}
+			require.NoError(t, svc.bindOpenAIStickySessionDuringSelection(ctx, &groupID, session, next))
+			require.Nil(t, a.pending)
+			require.NoError(t, svc.BindStickySessionAfterProfitAdmission(ctx, &groupID, session, next))
+			require.Equal(t, original, cache.sessionBindings[cacheKey])
+			if scenario == "admitted" {
+				require.NotNil(t, a.pending)
+				require.Equal(t, next, a.pending.account)
+			} else {
+				require.Nil(t, a.pending)
+			}
+		})
+	}
+}
+
 // WithOpenAITurnPricingContext：长连接 turn 边界重新冻结 pricingAt 并按当前
 // 配置重装门（区别于请求级同门复用）；已装门时以门所属调度分组为准。
 func TestProfitControl_TurnPricingContext(t *testing.T) {

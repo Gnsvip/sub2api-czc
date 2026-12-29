@@ -240,9 +240,11 @@ func TestOpenAIFirstTokenWSHTTPBridgeNoReplay(t *testing.T) {
 }
 
 func TestFirstTokenWSInterruptEvidence(t *testing.T) {
-	g := &openAIWSFirstTokenGuard{disconnect: "before_first"}
+	g := (&OpenAIGatewayService{}).wsFirstTokenGuard(context.Background(), nil, &Account{Platform: PlatformOpenAI}, time.Now(), "gpt-5.5", "")
+	require.Equal(t, "before_first", g.disconnect)
+	g.observe(context.Background(), "response.created", []byte(`{"type":"response.created","response":{"id":"resp_1"}}`))
 	require.True(t, g.interruptOnDisconnect())
-	g.progress = true
+	g.observe(context.Background(), "response.output_text.delta", []byte(`{"type":"response.output_text.delta","delta":"text"}`))
 	require.False(t, g.interruptOnDisconnect())
 	g.disconnect = "always"
 	require.True(t, g.interruptOnDisconnect())

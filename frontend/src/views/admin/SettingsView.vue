@@ -417,6 +417,7 @@
                       {{ t("admin.settings.streamTimeout.firstTokenHint", {
                         seconds: firstToken.defaultSeconds,
                         high: firstToken.highSeconds,
+                        passthrough: firstToken.passthroughSeconds,
                       }) }}
                     </p>
                   </div>
@@ -9383,6 +9384,7 @@ const firstToken = reactive({
   retry: false,
   defaultSeconds: 120,
   highSeconds: 120,
+  passthroughSeconds: 120,
 });
 const timeoutGroupNames = computed(() =>
   new Map(timeoutGroups.value.map((group) => [group.id, group.name])),
@@ -9401,6 +9403,7 @@ function applyStreamTimeoutSettings(settings: StreamTimeoutSettings) {
   Object.assign(streamTimeoutForm, settings);
   firstToken.defaultSeconds = settings.default_seconds ?? 120;
   firstToken.highSeconds = settings.high_effort_default_seconds ?? firstToken.defaultSeconds;
+  firstToken.passthroughSeconds = settings.passthrough_default_seconds ?? firstToken.defaultSeconds;
   firstToken.retry = settings.first_token?.retry_enabled ?? false;
   firstToken.seconds = settings.first_token?.timeout_seconds ?? "";
   firstToken.groups = {};

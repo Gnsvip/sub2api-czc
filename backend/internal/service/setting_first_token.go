@@ -63,8 +63,9 @@ func (s *SettingService) firstTokenSettings(ctx context.Context) *FirstTokenSett
 }
 
 // FirstTokenDefaults reports the deployment values without persisting them.
-func (s *SettingService) FirstTokenDefaults() (normal, high int) {
-	normal = int(streamFirstTokenTimeout(s.cfg) / time.Second)
+func (s *SettingService) FirstTokenDefaults() (normal, high, passthrough int) {
+	passthrough = int(streamFirstTokenTimeout(s.cfg) / time.Second)
+	normal = passthrough
 	if s.cfg != nil && s.cfg.Gateway.OpenAIFirstOutputTimeoutSeconds > 0 {
 		normal = s.cfg.Gateway.OpenAIFirstOutputTimeoutSeconds
 		high = s.cfg.Gateway.OpenAIHighEffortFirstOutputTimeoutSeconds
@@ -72,5 +73,5 @@ func (s *SettingService) FirstTokenDefaults() (normal, high int) {
 	if high <= 0 {
 		high = normal
 	}
-	return normal, high
+	return normal, high, passthrough
 }

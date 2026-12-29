@@ -1244,7 +1244,7 @@ export default {
       streamTimeout: {
         firstToken: 'OpenAI HTTP streaming first token',
         globalSeconds: 'Global timeout (seconds)',
-        firstTokenHint: 'Applies to Responses, including the wait for headers. Leave blank for server settings ({seconds}s standard, {high}s high effort). Enter 0–600 whole seconds. 0 disables this timer.',
+        firstTokenHint: 'Applies to Responses, including the wait for headers. Leave blank for server settings ({seconds}s standard, {high}s high effort, {passthrough}s passthrough). Enter 0–600 whole seconds. 0 disables this timer.',
         groupSeconds: 'Group timeout (seconds)',
         chooseGroup: 'Add a group override',
         inherit: 'Inherit',

@@ -1561,6 +1561,7 @@ export interface StreamTimeoutSettings {
   } | null;
   default_seconds?: number;
   high_effort_default_seconds?: number;
+  passthrough_default_seconds?: number;
   enabled: boolean;
   action: "temp_unsched" | "error" | "none";
   temp_unsched_minutes: number;

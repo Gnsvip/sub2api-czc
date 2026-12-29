@@ -1238,7 +1238,7 @@ export default {
       streamTimeout: {
         firstToken: 'OpenAI HTTP 流式首字超时',
         globalSeconds: '全局等待时间（秒）',
-        firstTokenHint: '适用于 Responses，含等待响应头。留空沿用部署配置（普通 {seconds} 秒，高推理 {high} 秒）。可填 0–600 的整数，0 关闭首字计时。',
+        firstTokenHint: '适用于 Responses，含等待响应头。留空沿用部署配置（普通 {seconds} 秒，高推理 {high} 秒，透传 {passthrough} 秒）。可填 0–600 的整数，0 关闭首字计时。',
         groupSeconds: '分组等待时间（秒）',
         chooseGroup: '选择分组添加例外',
         inherit: '继承全局',

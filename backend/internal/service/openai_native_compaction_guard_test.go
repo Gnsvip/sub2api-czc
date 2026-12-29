@@ -230,6 +230,7 @@ func TestOrdinaryTurnStillTimesOutAfterStreamInterval(t *testing.T) {
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
 	require.True(t, failoverErr.SafeToFailoverAfterWrite)
+	require.False(t, failoverErr.ShouldRetryNextAccount(), "idle timeout must respect the default no-replay policy")
 	require.Contains(t, gjson.GetBytes(failoverErr.ResponseBody, "error.message").String(), "stream idle timeout before model output")
-	require.Empty(t, rec.Body.String(), "the timeout must remain retryable before any model output")
+	require.Empty(t, rec.Body.String(), "no model output should escape on timeout")
 }

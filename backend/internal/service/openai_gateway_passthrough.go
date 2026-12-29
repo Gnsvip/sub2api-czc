@@ -2354,15 +2354,26 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithPolicy(
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
 	}
-	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-
-	// SSE headers
-	c.Header("Content-Type", "text/event-stream")
-	c.Header("Cache-Control", "no-cache")
-	c.Header("Connection", "keep-alive")
-	c.Header("X-Accel-Buffering", "no")
-	if v := resp.Header.Get("x-request-id"); v != "" {
-		c.Header("x-request-id", v)
+	// Until the winning account produces output a heartbeat may commit
+	// the response. Do not publish a failed attempt's request ID or turn state.
+	headersPending := policy.retry && policy.timeout > 0
+	setStreamHeaders := func() {
+		c.Header("Content-Type", "text/event-stream")
+		c.Header("Cache-Control", "no-cache")
+		c.Header("Connection", "keep-alive")
+		c.Header("X-Accel-Buffering", "no")
+	}
+	applyAttemptHeaders := func() {
+		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+		if v := resp.Header.Get("x-request-id"); v != "" {
+			c.Header("x-request-id", v)
+		}
+		setStreamHeaders()
+	}
+	if headersPending {
+		setStreamHeaders()
+	} else {
+		applyAttemptHeaders()
 	}
 
 	usage := &OpenAIUsage{}
@@ -2759,6 +2770,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithPolicy(
 			// 建立 happens-before —— 之后 ResponseWriter 由本循环独占。
 			if !clientOutputStarted {
 				stopKeepalive()
+				if headersPending && !c.Writer.Written() {
+					applyAttemptHeaders()
+				}
 			}
 			if !clientOutputStarted && len(pendingLines) > 0 {
 				if !writePendingLines() {

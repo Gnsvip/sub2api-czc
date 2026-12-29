@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -869,4 +870,76 @@ func TestOpenAIFirstOutputPassthroughCancelsBeforeOutput(t *testing.T) {
 	require.Equal(t, "relay-123", events[0].UpstreamRequestID)
 	require.Contains(t, events[0].Detail, "cancel_requested=true")
 	require.True(t, events[0].Passthrough)
+}
+
+// Use the Go test clock to cover the production time scale without sleeping
+// for minutes. The stream lasts past the original 120-second deadline.
+func TestOpenAIFirstOutputSlowSuccess(t *testing.T) {
+	for _, seconds := range []int{65, 90} {
+		t.Run(fmt.Sprintf("first_delta_after_%ds", seconds), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				svc := newKeepaliveForwardService(0)
+				svc.cfg.Gateway.StreamFirstTokenTimeout = 120
+				svc.cfg.Gateway.StreamDataIntervalTimeout = 60
+				svc.cfg.Gateway.StreamKeepaliveInterval = 10
+				c, rec := newKeepaliveForwardContext()
+				reader, writer := io.Pipe()
+				defer reader.Close()
+				start := time.Now()
+				go func() {
+					defer writer.Close()
+					_, _ = io.WriteString(writer, "data: {\"type\":\"response.in_progress\"}\n\n")
+					time.Sleep(time.Duration(seconds) * time.Second)
+					_, _ = io.WriteString(writer, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n")
+					time.Sleep(time.Duration(122-seconds) * time.Second)
+					_, _ = io.WriteString(writer, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_late\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n\n")
+				}()
+				resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: reader}
+				result, err := svc.handleStreamingResponse(c.Request.Context(), resp, c, &Account{ID: 22, Platform: PlatformOpenAI}, start, "test", "test")
+				require.NoError(t, err)
+				require.NotNil(t, result.firstTokenMs)
+				require.Equal(t, seconds*1000, *result.firstTokenMs)
+				require.EqualValues(t, 3, result.usage.InputTokens)
+				require.EqualValues(t, 1, result.usage.OutputTokens)
+				require.GreaterOrEqual(t, strings.Count(rec.Body.String(), ":\n\n"), 6)
+				require.Equal(t, 1, strings.Count(rec.Body.String(), "response.completed"))
+				require.NotContains(t, rec.Body.String(), "response.failed")
+			})
+		})
+	}
+}
+
+func TestOpenAIFirstOutputExpiredBeforeDispatch(t *testing.T) {
+	svc := newKeepaliveForwardService(0)
+	upstream := &httpUpstreamRecorder{}
+	svc.httpUpstream = upstream
+	c, _ := newKeepaliveForwardContext()
+	p := openAIHTTPFirstTokenPolicy{timeout: time.Second, retry: true}
+	_, err := svc.sendResponsesWithDeadline(c.Request.Context(), c, c.Request, "", &Account{ID: 31, Platform: PlatformOpenAI}, true, time.Now().Add(-2*time.Second), p, "model", "")
+	var timeout *UpstreamFailoverError
+	require.ErrorAs(t, err, &timeout)
+	require.False(t, timeout.ShouldRetryNextAccount())
+	require.Empty(t, upstream.requests)
+	events := c.MustGet(OpsUpstreamErrorsKey).([]*OpsUpstreamErrorEvent)
+	require.Contains(t, events[0].Detail, "sent=false")
+}
+
+func TestOpenAIFirstOutputPassthroughKeepsFailedHeadersPrivate(t *testing.T) {
+	svc := newKeepaliveForwardService(0)
+	c, rec := newKeepaliveForwardContext()
+	p := openAIHTTPFirstTokenPolicy{timeout: time.Second, retry: true, passthrough: true}
+	_, err := svc.handleStreamingResponsePassthroughWithPolicy(c.Request.Context(), stalledKeepaliveResponse(), c, &Account{ID: 1, Platform: PlatformOpenAI}, time.Now(), "test", "test", p)
+	var timeout *UpstreamFailoverError
+	require.ErrorAs(t, err, &timeout)
+	require.True(t, timeout.ShouldRetryNextAccount())
+	require.Empty(t, rec.Header().Get("X-Request-Id"))
+	require.Empty(t, rec.Body.String())
+	winning := &http.Response{
+		StatusCode: 200, Header: http.Header{"X-Request-Id": {"success-B"}},
+		Body: io.NopCloser(strings.NewReader("data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n")),
+	}
+	_, err = svc.handleStreamingResponsePassthroughWithPolicy(c.Request.Context(), winning, c, &Account{ID: 2, Platform: PlatformOpenAI}, time.Now(), "test", "test", p)
+	require.NoError(t, err)
+	require.Equal(t, "success-B", rec.Result().Header.Get("X-Request-Id"))
+	require.Equal(t, 1, strings.Count(rec.Body.String(), "hello"))
 }

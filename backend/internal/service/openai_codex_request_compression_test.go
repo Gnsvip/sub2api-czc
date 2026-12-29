@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
@@ -185,6 +186,48 @@ func TestCodexLongSessionHTTPPolicy(t *testing.T) {
 				account.Platform = platform
 				require.Nil(t, newCodexHTTPTransfer(req, account))
 			}
+		})
+	}
+}
+
+func TestCodexLongSessionImageWindowPolicy(t *testing.T) {
+	const relay = "https://relay.invalid"
+	image := `{"image_url":"data:image/png;base64,` + strings.Repeat("ABCD", 1<<18) + `","type":"input_image"}`
+	previous := `{"type":"message","role":"user","content":[` + image + `]},`
+	tool := `{"type":"function_call","call_id":"x","name":"view","arguments":"{}"},` +
+		`{"type":"function_call_output","call_id":"x","output":[` + image + `]},`
+	current := `{"type":"message","content":[` + image + "," + image + `],"role":"user"}`
+	body := []byte(`{"model":"gpt-5.4","input":[` + previous + tool + current + `]}`)
+	stats := new(requestmodel.ResponseInputStats)
+	ctx := WithCodexInputStats(context.Background(), stats)
+	_, conflict := requestmodel.ConflictingFieldWithStats("application/json", body, stats)
+	require.False(t, conflict)
+	require.Equal(t, 2, stats.HistoryImageCount)
+	require.Equal(t, int64(2<<20), stats.HistoryImageBytes)
+	for _, tc := range []struct {
+		name, policy, mode, kind, base string
+		large, want                    bool
+	}{
+		{"manual relay", "smart", "zstd", AccountTypeAPIKey, relay, true, true},
+		{"below threshold", "smart", "zstd", AccountTypeAPIKey, relay, false, false},
+		{"observe", "observe", "zstd", AccountTypeAPIKey, relay, true, false},
+		{"auto", "smart", "auto", AccountTypeAPIKey, relay, true, false},
+		{"gzip", "smart", "gzip", AccountTypeAPIKey, relay, true, false},
+		{"native", "smart", "zstd", AccountTypeOAuth, relay, true, false},
+		{"no origin", "smart", "zstd", AccountTypeAPIKey, "", true, false},
+		{"other origin", "smart", "zstd", AccountTypeAPIKey, "https://other.invalid", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			active := WithCodexLongSession(ctx, CodexLongSessionPolicy{Mode: tc.policy})
+			active = WithCodexHTTPState(active, false, tc.large)
+			upstream, release := detachUpstreamContext(active)
+			defer release()
+			req := newCodexUpstreamTestRequest(t, relay+"/v1/responses", body).WithContext(upstream)
+			account := newCodexCompressionAccount(tc.kind, map[string]any{"codex_long_session_compression": tc.mode})
+			account.Credentials = map[string]any{"base_url": tc.base}
+			transfer := newCodexHTTPTransfer(req, account)
+			require.NotNil(t, transfer)
+			require.Equal(t, tc.want, transfer.LargeImageHistory)
 		})
 	}
 }

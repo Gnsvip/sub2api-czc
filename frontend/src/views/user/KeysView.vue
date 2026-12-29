@@ -1140,6 +1140,30 @@
             }}</span>
           </button>
         </div>
+        <div v-if="selectingCodexTransport" class="space-y-2">
+          <label for="codex-long-session" class="block text-sm font-medium text-gray-900 dark:text-white">
+            {{ t('keys.ccsClientSelect.longSession') }}
+          </label>
+          <select
+            id="codex-long-session"
+            v-model="codexLongSession"
+            data-test="codex-long-session"
+            class="input w-full text-sm"
+            :aria-describedby="codexLongSession === 'default' ? undefined : 'codex-long-session-hint'"
+          >
+            <option value="default">{{ t('keys.ccsClientSelect.longSessionDefault') }}</option>
+            <option value="tools">{{ t('keys.ccsClientSelect.longSessionTools') }}</option>
+            <option value="pasted">{{ t('keys.ccsClientSelect.longSessionPasted') }}</option>
+          </select>
+          <p
+            v-if="codexLongSession !== 'default'"
+            id="codex-long-session-hint"
+            class="text-xs leading-5 text-gray-600 dark:text-gray-400"
+          >
+            {{ t(codexLongSession === 'tools' ? 'keys.ccsClientSelect.toolsHint' : 'keys.ccsClientSelect.pastedHint') }}
+            {{ t('keys.ccsClientSelect.longSessionHint') }}
+          </p>
+        </div>
       </div>
       <template #footer>
         <div class="flex justify-end">
@@ -1260,7 +1284,8 @@ import { KEY_GROUP_PROVIDERS, KEY_GROUP_PROVIDER_ICONS, getKeyGroupProvider, typ
 import {
   CC_SWITCH_USAGE_SCRIPT,
   buildCcSwitchImportDeeplink,
-  type CcSwitchClientType
+  type CcSwitchClientType,
+  type CodexLongSessionMode
 } from '@/utils/ccswitchImport'
 
 // Helper to format date for datetime-local input
@@ -1431,6 +1456,7 @@ const showResetRateLimitDialog = ref(false)
 const showUseKeyModal = ref(false)
 const showColumnDropdown = ref(false)
 const pendingCcsRow = ref<ApiKey | null>(null)
+const codexLongSession = ref<CodexLongSessionMode>('default')
 const selectingCodexTransport = computed(() => pendingCcsRow.value?.group?.platform === 'openai')
 const ccsClientOptions = computed(() => {
   if (selectingCodexTransport.value) {
@@ -2094,7 +2120,7 @@ const importToCcswitch = (row: ApiKey) => {
   executeCcsImport(row, platform === 'gemini' ? 'gemini' : 'claude')
 }
 
-const executeCcsImport = (row: ApiKey, clientType: CcSwitchClientType) => {
+const executeCcsImport = (row: ApiKey, clientType: CcSwitchClientType, longSession: CodexLongSessionMode = 'default') => {
   const baseUrl = displayApiEndpoint.value || window.location.origin
   const platform = row.group?.platform || 'anthropic'
 
@@ -2106,6 +2132,7 @@ const executeCcsImport = (row: ApiKey, clientType: CcSwitchClientType) => {
     clientType,
     providerName,
     apiKey: row.key,
+    codexLongSession: longSession,
     usageScript
   })
 
@@ -2126,12 +2153,14 @@ const executeCcsImport = (row: ApiKey, clientType: CcSwitchClientType) => {
 
 const handleCcsClientSelect = (clientType: CcSwitchClientType) => {
   const row = pendingCcsRow.value
+  const longSession = clientType === 'codex-http' ? codexLongSession.value : 'default'
   closeCcsClientSelect()
-  if (row) executeCcsImport(row, clientType)
+  if (row) executeCcsImport(row, clientType, longSession)
 }
 
 const closeCcsClientSelect = () => {
   pendingCcsRow.value = null
+  codexLongSession.value = 'default'
 }
 
 function formatResetTime(resetAt: string | null): string {

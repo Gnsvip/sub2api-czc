@@ -34,6 +34,7 @@ jobs:
           cache-dependency-path: backend/go.sum
       - name: Install isolated client and proxies
         run: |
+          python3 tools/test_codex_screenshot_copy.py -v
           if ! command -v nginx; then
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends nginx
@@ -47,6 +48,7 @@ jobs:
           export CODEX_CC_TEST_CONFIG="$RUNNER_TEMP/codex-http.toml"
           pnpm exec vitest run --maxWorkers=2 --minWorkers=1 ccswitchImport.spec.ts KeysView.spec.ts
           test -s "$CODEX_CC_TEST_CONFIG"
+          test -s "$CODEX_CC_TEST_CONFIG.pasted"
           echo "CODEX_CC_TEST_CONFIG=$CODEX_CC_TEST_CONFIG" >> "$GITHUB_ENV"
       - name: Reproduce 413, compact and continue in the same Codex thread
         working-directory: backend

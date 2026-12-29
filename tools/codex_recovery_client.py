@@ -14,6 +14,7 @@ import random
 import re
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import tomllib
@@ -31,7 +32,8 @@ ANSWER = "RECOVERY_COMPLETE_79"
 AGAIN = "SECOND_PROMPT_79"
 SECOND_ANSWER = "SECOND_RESPONSE_79"
 PASTED = "pasted-before-limit"
-SCENARIOS = ("legacy", "no-retry", "manual", "automatic", "user-images", PASTED)
+COPY = "recover-copy"
+SCENARIOS = ("legacy", "no-retry", "manual", "automatic", "user-images", PASTED, COPY)
 TEMPLATE = """
 model = "gpt-5.4"
 model_provider = "sub2api"
@@ -106,7 +108,17 @@ class Model(BaseHTTPRequestHandler):
             self.server.calls[-1] = kind
             images = image_digests(items)
             print(f"model={kind} bytes={len(body)} items={len(items)} images={len(images)}", flush=True)
-            if summary:
+            if self.server.case == COPY:
+                check(self.server.calls == ["ordinary"], "offline copy attempted extra inference")
+                check(images == self.server.hashes[-1:], "wrong latest screenshot in copy")
+                check(len(body) < 5*MIB and TASK.encode() in body and FOLLOWUP.encode() in body,
+                      "missing original task or follow-up")
+                check(all(f"Screenshot {n}".encode() in body for n in range(PICTURES)),
+                      "user message lost")
+                check(body.count(b"Local screenshot #") == PICTURES-1, "unmarked archived screenshot")
+                result = dict(type="message", id="msg_copy", role="assistant", status="completed",
+                              content=[dict(type="output_text", text=ANSWER, annotations=[])])
+            elif summary:
                 check(self.server.calls == ["summary"], "duplicate or late local summary")
                 check(44 * MIB < len(body) < 50 * MIB, "local summary exceeds original ceiling")
                 check(images == self.server.hashes, "user screenshots missing before summarization")
@@ -218,11 +230,11 @@ class Client:
                 print(f"{method} status={status} error_codes={codes}", flush=True)
                 return status, json.dumps(seen)
 
-    def seed(self, images, user_images):
+    def seed(self, images, user_images, persistent=False):
         self.rpc("initialize", clientInfo=dict(name="codex_cli_rs", version="0.179.0"),
                  capabilities=dict(experimentalApi=True))
         self.send(method="initialized")
-        result = self.rpc("thread/start", ephemeral=True, sandbox="read-only", approvalPolicy="never")
+        result = self.rpc("thread/start", ephemeral=not persistent, sandbox="read-only", approvalPolicy="never")
         self.thread = result["thread"]["id"]
         self.rpc("thread/inject_items", threadId=self.thread,
                  items=[dict(type="message", role="user", content=[dict(type="input_text", text=TASK)])])
@@ -269,7 +281,9 @@ def app_server(template, ingress, case):
                               cwd=home, env=env, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=errors) as process:
             try:
-                yield Client(process)
+                client = Client(process)
+                client.home = Path(home)
+                yield client
             except Exception:
                 errors.seek(0)
                 diagnostic = errors.read().decode(errors="replace")[-700:]
@@ -287,8 +301,54 @@ def app_server(template, ingress, case):
                         process.kill()
 
 
+def recover_copy(client, upstream, images):
+    client.seed(images, True, persistent=True)
+    status, events = client.turn("turn/start", input=[dict(type="text", text="COPY_ATTEMPT")])
+    check(status == "failed" and "413" in events and not upstream.calls, "original was not blocked")
+    client.rpc("thread/unsubscribe", threadId=client.thread)
+    candidates = list(client.home.rglob(f"rollout-*-{client.thread}.jsonl"))
+    check(len(candidates) == 1, "no unique persisted rollout")
+    source = candidates[0]
+    def original_digest():
+        with source.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").digest()
+
+    before = original_digest()
+    schema = set()
+    with source.open("rb") as stream:
+        for line in stream:
+            event = json.loads(line)
+            obj = event["payload"]
+            schema.add((event["type"], obj.get("type", "")))
+    print(f"persisted bytes={source.stat().st_size} schema={sorted(schema)}", flush=True)
+    command = [sys.executable, str(Path(__file__).with_name("codex_screenshot_copy.py")), str(source)]
+    def run_tool(*args):
+        p = subprocess.run(command + list(args), timeout=45, capture_output=True)
+        check(p.returncode == 0, "copy: " + p.stderr.decode(errors="replace")[-240:])
+        return json.loads(p.stdout)
+    run_tool()
+    check(before == original_digest(), "analysis edited source")
+    report = run_tool("--create-copy")
+    check(report["thread_id"] != client.thread and report["image_count"] == PICTURES-1,
+          "wrong copied identity or image count")
+    for index, image in enumerate(images[:-1], 1):
+        saved = Path(report["directory"], "images", f"{index:04}.png")
+        check(saved.read_bytes() == base64.b64decode(image.split(",")[1]), "archive bytes changed")
+    print(f"archived={report['image_count']} source={report['source_bytes']} copy={report['copy_bytes']}", flush=True)
+    result = client.rpc("thread/resume", threadId=report["thread_id"], sandbox="read-only",
+                        approvalPolicy="never")
+    client.thread = result["thread"]["id"]
+    check(client.thread == report["thread_id"], "did not reopen the copy")
+    status, events = client.turn("turn/start", input=[dict(type="text", text=FOLLOWUP)])
+    check(status == "completed" and ANSWER in events and upstream.calls == ["ordinary"],
+          "copy could not continue")
+    check(before == original_digest(), "original changed during copy/resume")
+
+
 def exercise(client, upstream, images, current):
     case = upstream.case
+    if case == COPY:
+        return recover_copy(client, upstream, images)
     client.seed(images, case in ("user-images", PASTED))
     prompt = [dict(type="text", text=FOLLOWUP)]
     if case in ("legacy", "no-retry"):
@@ -335,7 +395,7 @@ def run(args):
         for case in ([args.scenario] if args.scenario else SCENARIOS):
             upstream.case, upstream.calls, upstream.failures = case, [], []
             upstream.checkpoint = None
-            url = args.legacy if case in ("legacy", "no-retry", PASTED) else args.guarded
+            url = args.legacy if case in ("legacy", "no-retry", PASTED, COPY) else args.guarded
             history = images[:11] if case == PASTED else images
             upstream.hashes = hashes[:len(history)]
             print(f"scenario={case} pictures={len(history)}", flush=True)
@@ -351,7 +411,7 @@ def run(args):
                 if case == "legacy":
                     check(statuses >= 2, "missing baseline failures")
                 else:
-                    expected = {"no-retry": 2, "manual": 1, "user-images": 1}.get(case, 0)
+                    expected = {"no-retry": 2, "manual": 1, "user-images": 1, COPY: 1}.get(case, 0)
                     check(statuses == expected, "unexpected client replay or missing 413")
             except Exception as exc:
                 print(f"{case} failure: {type(exc).__name__} {str(exc)[:240]}", flush=True)

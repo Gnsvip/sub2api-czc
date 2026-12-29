@@ -64,7 +64,7 @@ func TestOpenAIResponsesPreoutputWire(t *testing.T) {
 		if passthrough {
 			lane = "passthrough"
 		}
-		for _, scenario := range []string{"headers", "partial_event", "early_error", "late_error", "failover", "cancel"} {
+		for _, scenario := range []string{"headers", "partial_event", "early_error", "late_error", "failover", "cancel", "cancel_drain", "cancel_legacy"} {
 			t.Run(lane+"/"+scenario, func(t *testing.T) {
 				release := make(chan struct{})
 				releaseRetry := make(chan struct{})
@@ -132,6 +132,16 @@ func TestOpenAIResponsesPreoutputWire(t *testing.T) {
 					Credentials: map[string]any{"api_key": "test-key", "base_url": "https://example.com"},
 					Extra:       map[string]any{"openai_passthrough": passthrough, "cancel_upstream_on_client_disconnect": true},
 				}
+				// Exercise the legacy fallback independently of the explicit account
+				// flag. A conflicting new account policy has priority over the old flag.
+				switch scenario {
+				case "cancel_legacy":
+					delete(account.Extra, "cancel_upstream_on_client_disconnect")
+				case "cancel_drain":
+					account.Extra["first_token_disconnect_policy"] = "never"
+				}
+				cancelTest := strings.HasPrefix(scenario, "cancel")
+				drain := scenario == "cancel_legacy" || scenario == "cancel_drain"
 				outcomes := make(chan responsesWireOutcome, 1)
 				retryReady := make(chan int, 1)
 				router := gin.New()
@@ -171,14 +181,12 @@ func TestOpenAIResponsesPreoutputWire(t *testing.T) {
 					require.Equal(t, "text/event-stream", resp.Header.Get("Content-Type"))
 					readResponsesWireComment(t, reader)
 					readResponsesWireComment(t, reader)
-					if scenario == "cancel" {
+					if cancelTest {
 						cancel()
-						if passthrough {
-							// Preserve the existing detached-upstream policy: stop
-							// downstream heartbeats but drain the finite response.
-							close(release)
-						}
-					} else {
+					}
+					// Leave the model blocked for explicit cancellation, so that a
+					// raced success cannot mask an ignored disconnect.
+					if !cancelTest || drain {
 						close(release)
 					}
 				}
@@ -199,14 +207,16 @@ func TestOpenAIResponsesPreoutputWire(t *testing.T) {
 				case <-time.After(3 * time.Second):
 					t.Fatal("forward did not terminate after completion, failure, or cancellation")
 				}
-				if scenario == "cancel" {
-					if passthrough {
+				if cancelTest {
+					require.Equal(t, int32(1), attempts.Load())
+					if drain {
 						require.NoError(t, outcome.err)
 						require.NotNil(t, outcome.result)
 						require.Equal(t, 3, outcome.result.Usage.InputTokens)
 						require.Equal(t, 1, outcome.result.Usage.OutputTokens)
 					} else {
 						require.ErrorIs(t, outcome.err, context.Canceled)
+						require.Nil(t, outcome.result)
 					}
 					return
 				}

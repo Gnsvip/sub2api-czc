@@ -569,6 +569,42 @@ func TestRecordCyberPolicyEvent_PolicyMatrix(t *testing.T) {
 	}
 }
 
+func TestRecordCyberPolicyEvent_UpstreamRefusalsRespectProtection(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		config    string
+		allowlist string
+	}{
+		{"legacy_default", `{"auto_ban_enabled":true,"ban_threshold":1}`, ""},
+		{"log_only", `{"auto_ban_enabled":true,"cyber_policy_ban_mode":"log_only","ban_threshold":1}`, ""},
+		{"disabled", `{"auto_ban_enabled":false,"cyber_policy_ban_mode":"immediate","ban_threshold":1}`, ""},
+		{"trusted", `{"auto_ban_enabled":true,"cyber_policy_ban_mode":"immediate","ban_threshold":1}`, "42"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &cyberDispositionTestRepo{userActive: true, keyActive: true}
+			svc := NewContentModerationService(&contentModerationTestSettingRepo{values: map[string]string{
+				SettingKeyContentModerationConfig:  tc.config,
+				SettingKeyRiskControlEnabled:       "true",
+				SettingKeyCyberPolicyUserAllowlist: tc.allowlist,
+			}}, repo, nil, nil, nil, nil, nil, nil)
+			t.Cleanup(svc.Stop)
+			ctx := context.Background()
+			svc.RecordCyberPolicyEvent(ctx, CyberPolicyRecordInput{UserID: 42, APIKeyID: 1, Action: ContentModerationActionClaudeSafeguard})
+			svc.RecordOpenAISafetyEvent(ctx, OpenAISafetyRecordInput{UserID: 42, APIKeyID: 1, Model: "gpt-5", UpstreamCode: "refusal"})
+			logs := repo.snapshotLogs()
+			require.Len(t, logs, 2)
+			for _, log := range logs {
+				require.Equal(t, "not_counted", log.DispositionStatus)
+				require.Zero(t, log.ViolationCount)
+				require.False(t, log.AutoBanned)
+				require.False(t, log.EmailSent)
+			}
+			require.Zero(t, repo.disableUserCalls)
+			require.Zero(t, repo.disableKeyCalls)
+		})
+	}
+}
+
 func TestRetryCyberPolicyRespectsCurrentMaster(t *testing.T) {
 	for _, kind := range []string{contentModerationDispositionCyber, contentModerationDispositionLocal} {
 		repo := &cyberDispositionTestRepo{userActive: true, keyActive: true}

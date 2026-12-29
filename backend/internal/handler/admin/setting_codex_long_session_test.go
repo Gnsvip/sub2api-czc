@@ -60,12 +60,15 @@ func TestCodexLongSessionSettingsRoundTrip(t *testing.T) {
 	repo := &codexSettingsRepo{}
 	repo.values = map[string]string{service.SettingKeyRegistrationEnabled: "false"}
 	r := codexSettingsRouter(repo)
-	const initial = `{"global":{"mode":"off","stats_mib":10,"soft_mib":20,"hard_mib":50,"recovery_mib":96},"groups":{}}`
+	const initial = `{"global":{"mode":"smart","stats_mib":10,"soft_mib":20,"hard_mib":50,"recovery_mib":96},"groups":{}}`
 	const saved = `{"global":{"mode":"observe","stats_mib":8,"soft_mib":15,"hard_mib":40,"recovery_mib":80},"groups":{"17":{"mode":"smart","stats_mib":2,"soft_mib":5,"hard_mib":30,"recovery_mib":96}}}`
 	get := func(router http.Handler) string {
 		return string(codexSettingsHTTP(t, router, http.MethodGet, codexLongSessionPath, "", http.StatusOK))
 	}
 	require.JSONEq(t, initial, get(r))
+	disabled := strings.Replace(initial, `"smart"`, `"off"`, 1)
+	require.JSONEq(t, disabled, string(codexSettingsHTTP(t, r, http.MethodPut, codexLongSessionPath, disabled, http.StatusOK)))
+	require.JSONEq(t, disabled, get(codexSettingsRouter(repo)))
 	require.JSONEq(t, saved, string(codexSettingsHTTP(t, r, http.MethodPut, codexLongSessionPath, saved, http.StatusOK)))
 	require.JSONEq(t, saved, get(r))
 	require.JSONEq(t, saved, get(codexSettingsRouter(repo)))

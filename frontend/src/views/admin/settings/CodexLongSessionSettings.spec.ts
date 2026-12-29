@@ -13,7 +13,7 @@ vi.mock('vue-i18n', async () => ({
 }))
 
 const url = '/admin/settings/codex-long-session'
-const defaults = { mode: 'off', stats_mib: 10, soft_mib: 20, hard_mib: 50, recovery_mib: 96 }
+const defaults = { mode: 'smart', stats_mib: 10, soft_mib: 20, hard_mib: 50, recovery_mib: 96 }
 let wrapper: VueWrapper
 const el = (id: string) => wrapper.get('[data-testid="' + id + '"]')
 const globalField = (key: string) => el('policy-global').get('[data-testid="' + key + '"]')
@@ -48,6 +48,7 @@ describe('Codex long session settings', () => {
     wrapper = mount(CodexLongSessionSettings)
     await flushPromises()
     expect(get).toHaveBeenCalledWith(url)
+    expect((globalField('mode').element as HTMLSelectElement).value).toBe('smart')
     expect(getAll).toHaveBeenCalledWith('openai')
     expect(el('group-select').text()).not.toContain('Other')
     expect(el('save-policy').attributes('type')).toBe('button')
@@ -94,10 +95,11 @@ describe('Codex long session settings', () => {
     wrapper = mount(CodexLongSessionSettings)
     await flushPromises()
     expect(wrapper.find('[data-testid="save-policy"]').exists()).toBe(false)
-    get.mockResolvedValueOnce({ data: { global: { ...defaults }, groups: { '99': { ...defaults } } } })
+    get.mockResolvedValueOnce({ data: { global: { ...defaults, mode: 'off' }, groups: { '99': { ...defaults } } } })
     await wrapper.get('button').trigger('click')
     await flushPromises()
     expect(el('policy-99').text()).toContain('#99')
+    expect((globalField('mode').element as HTMLSelectElement).value).toBe('off')
     await globalField('mode').setValue('smart')
     put.mockRejectedValueOnce(new Error('save failed'))
     await el('save-policy').trigger('click')

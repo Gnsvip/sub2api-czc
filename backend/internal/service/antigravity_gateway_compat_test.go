@@ -176,10 +176,10 @@ func TestAntigravityCompatToolSchemaItemsMatchSelectedType(t *testing.T) {
 			body, err := json.Marshal(request)
 			require.NoError(t, err)
 			var forwarded []byte
-			upstream := &queuedHTTPUpstreamStub{
+			upstream := &googleQueuedHTTPUpstreamStub{
 				responses: []*http.Response{antigravityCompatSuccessResponse()},
-				onCall: func(req *http.Request, _ *queuedHTTPUpstreamStub) {
-					forwarded, err = io.ReadAll(req.Body)
+				onCall: func(req *http.Request, _ *googleQueuedHTTPUpstreamStub) {
+					forwarded, err = readUpstreamRequestBody(req)
 					require.NoError(t, err)
 				},
 			}
@@ -290,7 +290,7 @@ func TestAntigravitySystemIdentityAcrossProtocols(t *testing.T) {
 						upstream := &googleQueuedHTTPUpstreamStub{
 							responses: []*http.Response{antigravityCompatSuccessResponse()},
 							onCall: func(req *http.Request, _ *googleQueuedHTTPUpstreamStub) {
-								forwarded, err = io.ReadAll(req.Body)
+								forwarded, err = readUpstreamRequestBody(req)
 								require.NoError(t, err)
 							},
 						}
@@ -393,7 +393,7 @@ func TestAntigravitySystemIdentityMultipleBlocksForward(test *testing.T) {
 					upstream := &googleQueuedHTTPUpstreamStub{
 						responses: []*http.Response{antigravityCompatSuccessResponse()},
 						onCall: func(req *http.Request, _ *googleQueuedHTTPUpstreamStub) {
-							forwarded, err = io.ReadAll(req.Body)
+							forwarded, err = readUpstreamRequestBody(req)
 							require.NoError(test, err)
 						},
 					}
@@ -1406,7 +1406,7 @@ func TestAntigravityCompatGeminiThinkingConfig(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	t.Run("streaming responses tier suffix enables includeThoughts without thinkingLevel", func(t *testing.T) {
-		upstream := &queuedHTTPUpstreamStub{responses: []*http.Response{antigravityCompatSuccessResponse()}}
+		upstream := &googleQueuedHTTPUpstreamStub{responses: []*http.Response{antigravityCompatSuccessResponse()}}
 		svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, upstream)
 		account := newAntigravityCompatAccount(AccountTypeOAuth)
 		mapping, ok := account.Credentials["model_mapping"].(map[string]any)
@@ -1428,7 +1428,7 @@ func TestAntigravityCompatGeminiThinkingConfig(t *testing.T) {
 	})
 
 	t.Run("streaming chat completions tier suffix enables includeThoughts without thinkingLevel", func(t *testing.T) {
-		upstream := &queuedHTTPUpstreamStub{responses: []*http.Response{antigravityCompatSuccessResponse()}}
+		upstream := &googleQueuedHTTPUpstreamStub{responses: []*http.Response{antigravityCompatSuccessResponse()}}
 		svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, upstream)
 		account := newAntigravityCompatAccount(AccountTypeOAuth)
 		mapping, ok := account.Credentials["model_mapping"].(map[string]any)
@@ -1449,7 +1449,7 @@ func TestAntigravityCompatGeminiThinkingConfig(t *testing.T) {
 	})
 
 	t.Run("streaming responses bare model with low effort selects low variant and enables includeThoughts", func(t *testing.T) {
-		upstream := &queuedHTTPUpstreamStub{responses: []*http.Response{antigravityCompatSuccessResponse()}}
+		upstream := &googleQueuedHTTPUpstreamStub{responses: []*http.Response{antigravityCompatSuccessResponse()}}
 		svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, upstream)
 		account := newAntigravityCompatAccount(AccountTypeOAuth)
 		mapping, ok := account.Credentials["model_mapping"].(map[string]any)
@@ -1473,7 +1473,7 @@ func TestAntigravityCompatGeminiThinkingConfig(t *testing.T) {
 	})
 
 	t.Run("streaming responses explicit bare model sets thinkingLevel and includeThoughts", func(t *testing.T) {
-		upstream := &queuedHTTPUpstreamStub{responses: []*http.Response{antigravityCompatSuccessResponse()}}
+		upstream := &googleQueuedHTTPUpstreamStub{responses: []*http.Response{antigravityCompatSuccessResponse()}}
 		svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, upstream)
 		account := newAntigravityCompatAccount(AccountTypeOAuth)
 		mapping, ok := account.Credentials["model_mapping"].(map[string]any)
@@ -1496,7 +1496,7 @@ func TestAntigravityCompatGeminiThinkingConfig(t *testing.T) {
 	t.Run("streaming chat can omit includeThoughts and keep the requested effort", func(t *testing.T) {
 		reply := antigravityCompatSuccessResponse()
 		reply.Body = io.NopCloser(strings.NewReader(`data: {"response":{"candidates":[{"content":{"parts":[{"thought":true,"text":"summary"},{"text":"answer"}]},"finishReason":"STOP"}]}}` + "\n\n"))
-		upstream := &queuedHTTPUpstreamStub{responses: []*http.Response{reply}}
+		upstream := &googleQueuedHTTPUpstreamStub{responses: []*http.Response{reply}}
 		svc := newAntigravityCompatService(config.GatewayConfig{AntigravityGeminiOmitIncludeThoughts: true}, upstream)
 		account := newAntigravityCompatAccount(AccountTypeOAuth)
 		account.Credentials["model_mapping"] = map[string]any{"gemini-3.5-flash": "gemini-3.5-flash"}
@@ -1513,7 +1513,7 @@ func TestAntigravityCompatGeminiThinkingConfig(t *testing.T) {
 	})
 
 	t.Run("non-streaming responses do not force includeThoughts", func(t *testing.T) {
-		upstream := &queuedHTTPUpstreamStub{responses: []*http.Response{antigravityCompatSuccessResponse()}}
+		upstream := &googleQueuedHTTPUpstreamStub{responses: []*http.Response{antigravityCompatSuccessResponse()}}
 		svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, upstream)
 		account := newAntigravityCompatAccount(AccountTypeOAuth)
 		mapping, ok := account.Credentials["model_mapping"].(map[string]any)

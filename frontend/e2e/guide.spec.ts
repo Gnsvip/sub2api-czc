@@ -483,10 +483,76 @@ test('login and signup place their only switch directly under the primary action
   await expect(page).toHaveURL(/\/login$/)
 })
 
+test('admin dashboard cards follow the selected model usage interval', async ({ page }, info) => {
+  const settings = { ...publicSettings, site_name: 'Example', site_logo: '/logo.svg', backend_mode_enabled: false }
+  const user = { id: 1, username: 'admin', email: 'admin@example.test', role: 'admin', status: 'active', balance: 0, concurrency: 10 }
+  await page.addInitScript(({ settings, user }) => {
+    localStorage.setItem('auth_token', 'browser-test-token')
+    localStorage.setItem('auth_user', JSON.stringify(user))
+    localStorage.setItem('admin_guide_1_admin_v4_interactive', 'true')
+    localStorage.setItem('sub2api_locale', 'zh')
+    Object.defineProperty(window, '__APP_CONFIG__', { value: settings, writable: true, configurable: true })
+  }, { settings, user })
+  await page.route('**/*', route => {
+    const { hostname, pathname, searchParams } = new URL(route.request().url())
+    if (hostname !== '127.0.0.1' && hostname !== 'localhost') return route.abort()
+    const ok = (data: unknown) => json(route, { code: 0, data })
+    if (pathname.endsWith('/setup/status')) return ok({ needs_setup: false })
+    if (!pathname.startsWith('/api/v1/')) return route.continue()
+    if (pathname.endsWith('/auth/me')) return ok({ ...user, run_mode: 'standard' })
+    if (pathname.endsWith('/settings/public') || pathname.endsWith('/admin/settings')) return ok(settings)
+    if (pathname.endsWith('/dashboard/snapshot-v2')) {
+      // The calendar-day and all-time numbers must never supply an interval card.
+      const stats = { total_api_keys: 56, active_api_keys: 52, total_accounts: 20, normal_accounts: 18,
+        total_requests: 3750, today_requests: 11, total_users: 150, today_new_users: 3, active_users: 27,
+        today_tokens: 321, today_actual_cost: 1, today_account_cost: 2, today_cost: 3,
+        total_tokens: 120_000_000, total_actual_cost: 81, total_account_cost: 137, total_cost: 280,
+        rpm: 5, tpm: 10000, average_duration_ms: 1400 }
+      const interval = (unit: 'time' | 'date') =>
+        Date.parse(searchParams.get('end_' + unit) || '') - Date.parse(searchParams.get('start_' + unit) || '')
+      const days = interval('time') === 86_400_000 ? 1 : interval('date') === 6 * 86_400_000 ? 7 : 0
+      const models = [
+        { model: 'alpha', requests: 17 * days, total_tokens: 2_000_000 * days, actual_cost: 2 * days, account_cost: 4 * days, cost: 6 * days },
+        { model: 'beta', requests: 25 * days, total_tokens: 1_500_000 * days, actual_cost: 3 * days, account_cost: 5 * days, cost: 7 * days }
+      ]
+      return ok({ stats: searchParams.get('include_stats') === 'true' ? stats : undefined, models, trend: [] })
+    }
+    if (pathname.endsWith('/users-ranking')) return ok({ ranking: [], total_requests: 12, total_tokens: 444 })
+    if (pathname.endsWith('/users-trend')) return ok({ trend: [] })
+    return ok([])
+  })
+  await page.goto('/admin/dashboard')
+  const picker = page.locator('main .date-picker-trigger')
+  const tokens = page.getByTestId('range-tokens')
+  const requests = page.getByTestId('range-requests')
+  await expect(picker).toHaveText('近24小时')
+  await expect(tokens.locator('p')).toHaveText(['近24小时 Token', '3.50M', '$5.00 / $9.00 / $13.00'])
+  await expect(requests.locator('p').first()).toHaveText('近24小时请求')
+  await expect(requests.locator('p').nth(1)).toHaveText('42')
+  await page.screenshot({ path: info.outputPath('dashboard-24h.png'), fullPage: true, animations: 'disabled' })
+  await picker.click()
+  const panel = page.locator('.date-picker-dropdown')
+  await panel.getByRole('button', { name: '近 7 天' }).click()
+  const apply = panel.getByRole('button', { name: '应用' })
+  if (page.viewportSize()!.width < 640) {
+    await expect(panel).toBeInViewport({ ratio: 1 })
+    await expect(apply).toBeInViewport({ ratio: 1 })
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await page.screenshot({ path: info.outputPath('dashboard-date-picker.png'), animations: 'disabled' })
+  }
+  await apply.click()
+  await expect(panel).toBeHidden()
+  await expect(picker).toHaveText('近 7 天')
+  await expect(tokens.locator('p')).toHaveText(['近 7 天 Token', '24.50M', '$35.00 / $63.00 / $91.00'])
+  await expect(requests.locator('p').first()).toHaveText('近 7 天请求')
+  await expect(requests.locator('p').nth(1)).toHaveText('294')
+  await page.screenshot({ path: info.outputPath('dashboard-7d.png'), fullPage: true, animations: 'disabled' })
+})
+
 test('console switches between single pages and retains appearance and read states', async ({ page, context }, info) => {
   const settings = { ...publicSettings, site_name: 'Example', site_logo: '/logo.svg', backend_mode_enabled: false, payment_enabled: true,
     channel_monitor_enabled: true, model_plaza_enabled: true, affiliate_enabled: true, subscription_enabled: false }
-  const user = { id: 71, username: 'preview', email: 'preview@example.test', role: 'user', balance: 120, concurrency: 20, status: 'active' }
+  const user = { id: 71, username: 'preview', email: 'preview@example.test', role: 'user', balance: 120, concurrency: 20, status: 'active', avatar_url: '/logo.svg' }
   await page.addInitScript(({ settings, user }) => {
     localStorage.setItem('auth_token', 'browser-test-token')
     localStorage.setItem('auth_user', JSON.stringify(user))
@@ -495,8 +561,18 @@ test('console switches between single pages and retains appearance and read stat
     Object.defineProperty(window, '__APP_CONFIG__', { value: settings, writable: true, configurable: true })
   }, { settings, user })
   let reads = 0
+  const installer = 'https://dl.ccswitch.io/v4.0.65/CC-Switch-v4.0.65-Windows.msi'
+  const downloads: string[] = []
   await page.route('**/*', route => {
     const { hostname, pathname } = new URL(route.request().url())
+    if (route.request().url() === installer) {
+      downloads.push(route.request().url())
+      const headers = route.request().headers()
+      expect(headers.authorization).toBeUndefined()
+      expect(headers.referer).toBeUndefined()
+      // Mirror the official MSI response without downloading or executing a binary.
+      return route.fulfill({ status: 200, contentType: 'application/x-msi', body: 'synthetic installer' })
+    }
     if (hostname !== '127.0.0.1' && hostname !== 'localhost') return route.abort()
     if (pathname.endsWith('/setup/status')) return json(route, { code: 0, data: { needs_setup: false } })
     if (!pathname.startsWith('/api/v1/')) return route.continue()
@@ -507,6 +583,13 @@ test('console switches between single pages and retains appearance and read stat
       'user/security-records': { items: [{ model: 'demo', excerpt: '脱敏摘要', created_at: '2026-12-18T12:01:00Z' }], has_more: false },
       'pelican-tests/visibility': { visible: true }, 'subscriptions/active': [],
       'usage/stats': { total_actual_cost: 5.49 }, 'keys': { items: [], total: 0 }, 'groups/available': []
+    }
+    if (pathname.endsWith('/user/cc-switch/installers')) {
+      return json(route, { code: 0, data: { version: '4.0.65', downloads: {
+        'windows-x64': installer,
+        macos: 'https://dl.ccswitch.io/v4.0.65/CC-Switch-v4.0.65-macOS.dmg',
+        'linux-x64': 'https://dl.ccswitch.io/v4.0.65/CC-Switch-v4.0.65-Linux-x86_64.AppImage'
+      } } })
     }
     return json(route, { code: 0, data: data[pathname.slice('/api/v1/'.length)] ?? {} })
   })
@@ -520,7 +603,14 @@ test('console switches between single pages and retains appearance and read stat
   }
   await page.goto('/security-records')
   await expect(page.locator('.sidebar-brand')).toHaveText('Example')
-  await expect(page.locator('.sidebar-brand img')).toHaveAttribute('src', '/logo.svg')
+  const logo = page.locator('.sidebar-brand img')
+  await expect(logo).toHaveAttribute('src', '/logo.svg')
+  await expect(logo).toHaveCSS('border-radius', '8px')
+  await expect(logo).toHaveCSS('object-fit', 'contain')
+  const avatar = page.getByRole('button', { name: '用户菜单' }).locator('div:has(img)')
+  await expect(avatar).toHaveCSS('overflow', 'hidden')
+  await expect(avatar).toHaveCSS('border-radius', /^(?:9999px|50%)$/)
+  await expect(avatar.locator('img')).toHaveCSS('object-fit', 'cover')
   await expect(nav.locator('section h2')).toHaveText(['API 服务', '充值与订单', '接入与检测', '个人中心'])
   await expect(nav.locator('[data-group=billing] a')).toHaveText(['在线充值', '兑换码', '我的订单'])
   await expect(nav.locator('[data-group=access] a')).toHaveText(['接入教程', '渠道状态', '鹈鹕测试'])
@@ -528,8 +618,29 @@ test('console switches between single pages and retains appearance and read stat
   await expect(page.locator('main')).toContainText('脱敏摘要')
   await go('/connect')
   await expect(page.locator('main details')).toHaveCount(1)
+  const system = page.getByRole('combobox', { name: '选择电脑系统' })
+  const link = page.getByTestId('cc-switch-download')
+  if (page.viewportSize()!.width < 1024) {
+    await expect(system).toHaveValue('')
+    await expect(page.getByRole('button', { name: '下载安装包' })).toBeDisabled()
+  } else {
+    await expect(system).not.toHaveValue('')
+    await expect(link).toBeVisible()
+  }
+  await system.selectOption('macos')
+  await expect(link).toHaveAttribute('href', 'https://dl.ccswitch.io/v4.0.65/CC-Switch-v4.0.65-macOS.dmg')
+  await system.selectOption('windows-x64')
+  await expect(link).toHaveAttribute('href', installer)
+  await expect(link).not.toHaveAttribute('target', '_blank')
+  expect(downloads).toHaveLength(0)
   await expect(page.locator('main')).not.toContainText('脱敏摘要')
   await page.screenshot({ path: info.outputPath('console-guide.png'), animations: 'disabled' })
+  const [file] = await Promise.all([page.waitForEvent('download', { timeout: 5000 }), link.click()])
+  expect(file.suggestedFilename()).toBe('CC-Switch-v4.0.65-Windows.msi')
+  expect(await file.failure()).toBeNull()
+  expect(downloads).toEqual([installer])
+  await expect(page).toHaveURL(/\/connect$/)
+  expect(context.pages()).toHaveLength(1)
   await page.locator('main').getByRole('button', { name: '返回' }).click()
   await expect(page).toHaveURL(/\/security-records$/)
   await go('/connect')
@@ -585,7 +696,8 @@ test('console switches between single pages and retains appearance and read stat
     await expect(sidebar).toHaveCSS('width', '72px')
     await expect(labels).toHaveCount(0)
     await expect(summary).toHaveCount(0)
-    await expect(sidebar.locator('.sidebar-brand img')).toBeVisible()
+    await expect(logo).toBeVisible()
+    await expect(logo).toHaveCSS('border-radius', '8px')
     await page.screenshot({ path: info.outputPath('sidebar-collapsed.png') })
 
     // Pause the real width transition at a reproducible intermediate frame.

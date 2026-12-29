@@ -23,7 +23,7 @@
             :key="siteLogo"
             :src="siteLogo"
             :alt="siteName"
-            class="h-9 w-9 shrink-0 object-contain"
+            class="h-9 w-9 shrink-0 rounded-lg object-contain"
             @error="logoFailed = true"
           />
           <span v-if="settingsLoaded && (!sidebarCollapsed || !showBrandLogo)"

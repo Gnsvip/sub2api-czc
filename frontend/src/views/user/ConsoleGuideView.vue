@@ -10,7 +10,34 @@
       <template v-if="canImport">
         <h3 class="font-semibold">{{ t('consoleGuide.quick') }}</h3>
         <ol class="my-4 list-decimal space-y-2 pl-5 leading-7 marker:text-primary-700 dark:marker:text-primary-300">
-          <li>{{ t('consoleGuide.install') }}</li>
+          <li>
+            {{ t('consoleGuide.install') }}
+            <div class="my-1 inline-flex max-w-full flex-wrap items-center gap-2 align-middle sm:ml-2">
+              <select
+                v-model="target"
+                class="h-9 rounded-lg border border-gray-200 bg-white px-2 text-sm focus:border-primary-500 dark:border-dark-600 dark:bg-dark-800"
+                :aria-label="t('consoleGuide.system')"
+              >
+                <option disabled value="">{{ t('consoleGuide.system') }}</option>
+                <option v-for="(item, key) in installerTargets" :key="key" :value="key">{{ item.label }}</option>
+              </select>
+              <a
+                v-if="target && manifest !== undefined"
+                class="btn h-9 rounded-lg bg-primary-50 px-3 py-1 text-primary-700 hover:bg-primary-100 dark:bg-primary-900/40 dark:text-primary-300"
+                :href="installerUrl(target, manifest)"
+                download
+                rel="noopener noreferrer"
+                data-testid="cc-switch-download"
+              >
+                <Icon name="download" size="sm" />
+                {{ t('consoleGuide.download') }}
+              </a>
+              <button v-else type="button" disabled class="btn btn-secondary h-9 rounded-lg px-3 py-1">
+                <Icon name="download" size="sm" />
+                {{ target ? t('common.loading') : t('consoleGuide.download') }}
+              </button>
+            </div>
+          </li>
           <li>{{ t('consoleGuide.select', { action: t('keys.importToCcSwitch') }) }}</li>
           <li>{{ t('consoleGuide.restart') }}</li>
         </ol>
@@ -29,7 +56,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -37,6 +64,8 @@ import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores'
 import { resolveApiEndpointFromSettings } from '@/utils/apiEndpoint'
 import { resolveDocumentationUrl } from '@/utils/docUrl'
+import { userAPI, type CcSwitchInstallers } from '@/api/user'
+import { detectInstallerTarget, installerTargets, installerUrl, type InstallerTarget } from '@/utils/ccswitchInstaller'
 
 const router = useRouter()
 const app = useAppStore()
@@ -46,6 +75,15 @@ const docUrl = computed(() => resolveDocumentationUrl(app.docUrl))
 const endpoint = computed(() => {
   const base = resolveApiEndpointFromSettings(app.cachedPublicSettings)
   return base === window.location.origin ? base + '/v1' : base
+})
+const manifest = ref<CcSwitchInstallers | null>()
+const target = ref<InstallerTarget | ''>('')
+onMounted(async () => {
+  if (!canImport.value) return
+  const latest = userAPI.getCcSwitchInstallers().catch(() => null)
+  const detected = await detectInstallerTarget(navigator)
+  if (!target.value) target.value = detected
+  manifest.value = await latest
 })
 function back() {
   if (router.options.history.state.back) router.back()

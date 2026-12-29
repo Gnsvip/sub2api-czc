@@ -856,7 +856,7 @@ func (s *OpenAIGatewayService) doOpenAIImagesUpstream(ctx context.Context, c *gi
 	// Use the existing reachability cooldown (including the pool-mode and
 	// configuration exemptions), but never replay a failed dial on this account.
 	if !account.IsPoolMode() {
-		s.tempUnscheduleOpenAITransportError(ctx, account, safeErr, openAITransportReachabilityCooldown)
+		s.tempUnscheduleOpenAITransportError(ctx, account, safeErr, upstreamTransportReachability.cooldown())
 	}
 	return nil, newOpenAIImagesDialFailover(reason)
 }

@@ -54,18 +54,18 @@
             </div>
           </div>
 
-          <!-- Today Requests -->
-          <div class="card p-4">
+          <!-- Requests in the selected interval -->
+          <div class="card p-4" data-testid="range-requests" :aria-busy="chartsLoading">
             <div class="flex items-center gap-3">
               <div class="rounded-lg bg-green-100 p-2 dark:bg-green-900/30">
                 <Icon name="chart" size="md" class="text-green-600 dark:text-green-400" :stroke-width="2" />
               </div>
               <div>
                 <p class="text-xs font-medium text-gray-500 dark:text-gray-400">
-                  {{ t('admin.dashboard.todayRequests') }}
+                  {{ t('admin.dashboard.rangeRequests', { range: rangeLabel }) }}
                 </p>
                 <p class="text-xl font-bold text-gray-900 dark:text-white">
-                  {{ stats.today_requests }}
+                  {{ rangeUsage?.requests ?? '—' }}
                 </p>
                 <p class="text-xs text-gray-500 dark:text-gray-400">
                   {{ t('common.total') }}: {{ formatNumber(stats.total_requests) }}
@@ -82,7 +82,7 @@
               </div>
               <div>
                 <p class="text-xs font-medium text-gray-500 dark:text-gray-400">
-                  {{ t('admin.dashboard.users') }}
+                  {{ t('admin.dashboard.newUsersToday') }}
                 </p>
                 <p class="text-xl font-bold text-emerald-600 dark:text-emerald-400">
                   +{{ stats.today_new_users }}
@@ -97,38 +97,39 @@
 
         <!-- Row 2: Token Stats -->
         <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
-          <!-- Today Tokens -->
-          <div class="card p-4">
+          <!-- Tokens and costs in the same interval as model distribution -->
+          <div class="card p-4" data-testid="range-tokens" :aria-busy="chartsLoading">
             <div class="flex items-center gap-3">
               <div class="rounded-lg bg-amber-100 p-2 dark:bg-amber-900/30">
                 <Icon name="cube" size="md" class="text-amber-600 dark:text-amber-400" :stroke-width="2" />
               </div>
-              <div>
+              <div class="min-w-0">
                 <p class="text-xs font-medium text-gray-500 dark:text-gray-400">
-                  {{ t('admin.dashboard.todayTokens') }}
+                  {{ t('admin.dashboard.rangeTokens', { range: rangeLabel }) }}
                 </p>
                 <p class="text-xl font-bold text-gray-900 dark:text-white">
-                  {{ formatTokens(stats.today_tokens) }}
+                  {{ rangeUsage ? formatTokens(rangeUsage.tokens) : '—' }}
                 </p>
-                <p class="text-xs">
+                <p v-if="rangeUsage" class="text-xs">
                   <span
                     class="text-green-600 dark:text-green-400"
                     :title="t('admin.dashboard.actual')"
-                    >${{ formatCost(stats.today_actual_cost) }}</span
+                    >${{ formatCost(rangeUsage.actual) }}</span
                   >
                   <span class="text-gray-400 dark:text-gray-500"> / </span>
                   <span
                     class="text-orange-500 dark:text-orange-400"
                     :title="t('admin.dashboard.accountCost')"
-                    >${{ formatCost(stats.today_account_cost) }}</span
+                    >${{ formatCost(rangeUsage.account) }}</span
                   >
                   <span class="text-gray-400 dark:text-gray-500"> / </span>
                   <span
                     class="text-gray-400 dark:text-gray-500"
                     :title="t('admin.dashboard.standard')"
-                    >${{ formatCost(stats.today_cost) }}</span
+                    >${{ formatCost(rangeUsage.standard) }}</span
                   >
                 </p>
+                <p v-else class="text-xs text-gray-400">—</p>
               </div>
             </div>
           </div>
@@ -209,7 +210,7 @@
                   {{ formatDuration(stats.average_duration_ms) }}
                 </p>
                 <p class="text-xs text-gray-500 dark:text-gray-400">
-                  {{ stats.active_users }} {{ t('admin.dashboard.activeUsers') }}
+                  {{ t('admin.dashboard.activeUsersToday', { count: stats.active_users }) }}
                 </p>
               </div>
             </div>
@@ -368,6 +369,7 @@ const router = useRouter()
 const stats = ref<DashboardStats | null>(null)
 const loading = ref(false)
 const chartsLoading = ref(false)
+const snapshotFailed = ref(false)
 const userTrendLoading = ref(false)
 const rankingLoading = ref(false)
 const rankingError = ref(false)
@@ -409,6 +411,30 @@ const refreshRollingRange = () => {
 const dashboardRangeQuery = computed(() =>
   buildUsageRangeQuery(startDate.value, endDate.value, exactTimeRange.value)
 )
+
+const rangeLabel = computed(() => {
+  const preset = activeDatePreset.value
+  if (!preset) {
+    return startDate.value === endDate.value ? startDate.value : `${startDate.value} – ${endDate.value}`
+  }
+  const days = /^(7|14|30)days$/.exec(preset)
+  return t(days ? `dates.last${days[1]}Days` : `dates.${preset}`)
+})
+
+// The snapshot's unpaginated model rows cover the exact interval. Its today_*
+// fields use calendar days, and the Top 12 ranking omits part of the traffic.
+const rangeUsage = computed(() => {
+  if (chartsLoading.value || snapshotFailed.value) return null
+  const totals = { requests: 0, tokens: 0, actual: 0, account: 0, standard: 0 }
+  for (const row of modelStats.value) {
+    totals.requests += toFiniteNumber(row.requests)
+    totals.tokens += toFiniteNumber(row.total_tokens)
+    totals.actual += toFiniteNumber(row.actual_cost)
+    totals.account += toFiniteNumber(row.account_cost)
+    totals.standard += toFiniteNumber(row.cost)
+  }
+  return totals
+})
 
 // Granularity options for Select component
 const granularityOptions = computed(() => [
@@ -660,8 +686,10 @@ const loadDashboardSnapshot = async (includeStats: boolean) => {
     }
     trendData.value = response.trend || []
     modelStats.value = response.models || []
+    snapshotFailed.value = false
   } catch (error) {
     if (currentSeq !== chartLoadSeq) return
+    snapshotFailed.value = true
     // Never pair a previous snapshot with a breakdown for the newly selected range.
     modelStats.value = []
     trendData.value = []

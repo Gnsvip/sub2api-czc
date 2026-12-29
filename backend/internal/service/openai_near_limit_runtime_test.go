@@ -189,11 +189,36 @@ func TestGatewayTrySelectOpenAINearLimitTargetUsesDBConcurrency(t *testing.T) {
 }
 
 func TestStreamFirstTokenTimeoutDefaultAndOff(t *testing.T) {
-	require.Equal(t, 60*time.Second, streamFirstTokenTimeout(nil))
+	require.Equal(t, 75*time.Second, streamFirstTokenTimeout(nil))
 	require.Equal(t, time.Duration(0), streamFirstTokenTimeout(&config.Config{}))
+	require.Equal(t, 90*time.Second, openAINearLimitProbeLease(&config.Config{}))
 	require.Equal(t, 60*time.Second, streamFirstTokenTimeout(&config.Config{Gateway: config.GatewayConfig{StreamFirstTokenTimeout: 60}}))
 	svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{StreamFirstTokenTimeout: 60}}}
 	require.Equal(t, 60*time.Second, svc.httpStreamFirstTokenTimeout())
+}
+
+func TestOpenAIHTTPStreamFirstTokenTimeoutDefaults(t *testing.T) {
+	var p *FirstTokenSettings
+	for _, passthrough := range []bool{false, true} {
+		for _, effort := range []string{"", "low", "medium", "high", "xhigh", "max"} {
+			r := p.Resolve(nil, 9, nil, effort, passthrough)
+			want := 75 * time.Second
+			if effort == "high" || effort == "xhigh" || effort == "max" {
+				want = 150 * time.Second
+			}
+			require.Equal(t, want, r.Timeout)
+			require.Equal(t, want, r.Budget)
+			require.Equal(t, "before_first", r.DisconnectPolicy)
+			require.False(t, r.RetryEnabled)
+			require.False(t, r.RelayEnabled)
+			require.Zero(t, p.Resolve(&config.Config{}, 9, nil, effort, passthrough).Timeout)
+		}
+	}
+	p = &FirstTokenSettings{DisconnectPolicy: "legacy"}
+	require.Equal(t, "legacy", p.Resolve(nil, 9, nil, "", false).DisconnectPolicy)
+	p.DisconnectPolicy = "always"
+	p.GroupDisconnectPolicy = map[int64]string{9: "legacy"}
+	require.Equal(t, "legacy", p.Resolve(nil, 9, nil, "", false).DisconnectPolicy)
 }
 
 func TestOpenAIHTTPStreamFirstTokenTimeoutTiers(t *testing.T) {
@@ -201,17 +226,17 @@ func TestOpenAIHTTPStreamFirstTokenTimeoutTiers(t *testing.T) {
 	high, groupHigh, normal, zero, budget := 120, 144, 70, 0, 180
 	cfg := &config.Config{Gateway: config.GatewayConfig{StreamFirstTokenTimeout: 60, StreamHighEffortFirstTokenTimeout: &high}}
 	for _, mode := range []bool{true, false} {
-		for _, effort := range []string{"", "low", "medium", "high", "xhigh", "max"} {
+		for _, effort := range []string{"", "low", "medium", "high", "xhigh", "max", ReasoningEffortPersistent} {
 			r := p.Resolve(cfg, 9, nil, effort, mode)
 			want := 60 * time.Second
-			if effort == "high" || effort == "xhigh" || effort == "max" {
+			if effort == "high" || effort == "xhigh" || effort == "max" || effort == ReasoningEffortPersistent {
 				want = 120 * time.Second
 			}
 			require.Equal(t, want, r.Timeout)
 			require.Equal(t, want, r.Budget)
 			require.False(t, r.RetryEnabled)
 			require.False(t, r.RelayEnabled)
-			require.Equal(t, "legacy", r.DisconnectPolicy)
+			require.Equal(t, "before_first", r.DisconnectPolicy)
 		}
 	}
 	cfg.Gateway.OpenAIHighEffortFirstOutputTimeoutSeconds = 190

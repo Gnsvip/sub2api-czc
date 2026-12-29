@@ -13,6 +13,16 @@ const (
 	CyberPolicyBanImmediate  = "immediate"
 )
 
+// IsUpstreamSafetyAction groups non-image provider refusals under the same
+// setting. Image safety events are always evidence only.
+func IsUpstreamSafetyAction(action string) bool {
+	switch action {
+	case ContentModerationActionCyberPolicy, ContentModerationActionClaudeSafeguard, ContentModerationActionOpenAISafety:
+		return true
+	}
+	return false
+}
+
 // A single database transaction claims the request, counts it and changes status.
 // Audit persistence and email delivery can be retried without repeating a penalty.
 type ContentModerationPenaltyRepository interface {
@@ -58,7 +68,7 @@ func (s *ContentModerationService) applyAtomicModerationPenalty(ctx context.Cont
 	log.DispositionTransitioned = result.Transitioned
 	log.AutoBanned = result.Transitioned && result.Target == "user"
 	if result.Transitioned {
-		if result.Target == "user" && log.Action == ContentModerationActionCyberPolicy {
+		if result.Target == "user" && IsUpstreamSafetyAction(log.Action) {
 			s.terminateCyberPolicyUserConversations(ctx, *log.UserID)
 		}
 		if s.authCacheInvalidator != nil {

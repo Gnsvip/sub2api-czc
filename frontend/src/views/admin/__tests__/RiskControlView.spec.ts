@@ -340,6 +340,33 @@ describe('admin RiskControlView', () => {
     expect(badge!.classes()).not.toContain('bg-amber-100')
   })
 
+  it('distinguishes recorded and actionable upstream rejections and keeps the separate refusal detail', async () => {
+    const items = [
+      { id: 11, created_at: '2026-08-17T01:00:00Z', action: 'claude_safeguard', mode: 'post_upstream', input_excerpt: 'Claude prompt', error: 'Safeguard rejection' },
+      { id: 12, created_at: '2026-08-17T01:00:00Z', action: 'openai_safety', mode: 'post_upstream', input_excerpt: 'OpenAI prompt', error: 'Safety rejection' },
+      { id: 13, created_at: '2026-08-17T01:00:00Z', action: 'openai_safety', mode: 'risk_control_log_only', input_excerpt: 'Recorded prompt', error: 'Recorded rejection' },
+      { id: 14, created_at: '2026-08-17T01:00:00Z', action: 'cyber_policy', mode: 'cyber_log_only', input_excerpt: 'Recorded policy', error: 'Recorded policy hit' },
+    ]
+    listLogs.mockResolvedValue({ items, total: items.length, page: 1, page_size: 20, pages: 1 })
+    const wrapper = mountView()
+    await flushPromises()
+
+    const badges = wrapper.findAll('[data-test="audit-decision-label"]')
+    expect(badges.map(b => b.text())).toEqual(
+      ['claudeSafeguard', 'openaiSafety', 'openaiSafety', 'cyberPolicy'].map(key => 'admin.riskControl.action.' + key)
+    )
+    for (const badge of badges.slice(0, 2)) expect(badge.classes()).toContain('bg-red-50')
+    for (const badge of badges.slice(2)) expect(badge.classes()).toContain('bg-pink-100')
+    expect(wrapper.find('[data-test="audit-decision-meta"]').exists()).toBe(false)
+    for (const row of items.slice(0, 2)) {
+      await wrapper.findAll('button').find(b => b.text().includes(row.input_excerpt))!.trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[data-test="audit-log-detail"]').text()).toContain(row.input_excerpt)
+      expect(wrapper.get('[data-test="input-detail-upstream-error"]').text()).toContain(row.error)
+    }
+    wrapper.unmount()
+  })
+
   it('shows the managed gateway providers and offers their models in the risk scope', async () => {
     const wrapper = mountView()
     await flushPromises()

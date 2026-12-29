@@ -8,6 +8,45 @@ import {
   buildCcSwitchImportDeeplink
 } from '@/utils/ccswitchImport'
 import type { GroupPlatform } from '@/types'
+import { detectInstallerTarget, installerUrl } from '@/utils/ccswitchInstaller'
+
+describe('CC Switch desktop installers', () => {
+  it.each([
+    ['Windows NT 10.0; Win64; x64', 'windows-x64'],
+    ['Macintosh; Intel Mac OS X 10_15_7', 'macos'],
+    ['X11; Linux x86_64', 'linux-x64'],
+    ['X11; Linux aarch64', 'linux-arm64'],
+    ['Linux; Android 13', ''],
+    ['iPhone; CPU iPhone OS 16 like Mac OS X', ''],
+    ['X11; CrOS x86_64', ''],
+    ['unknown', '']
+  ])('selects a desktop package or asks the user for %s', async (userAgent, target) => {
+    expect(await detectInstallerTarget({ userAgent })).toBe(target)
+  })
+
+  it('uses client hints for Windows ARM and handles restricted browsers', async () => {
+    const win = { platform: 'Win32', userAgent: 'Windows NT 10.0' }
+    expect(await detectInstallerTarget({ ...win, userAgentData: {
+      getHighEntropyValues: async () => ({ architecture: 'arm' })
+    } })).toBe('windows-arm64')
+    expect(await detectInstallerTarget({ ...win, userAgentData: {
+      getHighEntropyValues: async () => { throw new Error('denied') }
+    } })).toBe('windows-x64')
+    expect(await detectInstallerTarget({ userAgent: 'Macintosh', platform: 'MacIntel', maxTouchPoints: 5 })).toBe('')
+  })
+
+  it('tracks verified versions and never substitutes a different package for a missing one', () => {
+    const url = 'https://dl.ccswitch.io/v5.2.3/CC-Switch-v5.2.3-Windows-arm64.msi'
+    const manifest = { version: '5.2.3', downloads: { 'windows-arm64': url } }
+    expect(installerUrl('windows-arm64', manifest)).toBe(url)
+    expect(installerUrl('macos', manifest)).toMatch(/^https:\/\/github\.com\/farion1231\/cc-switch\/releases\/download\/.+-macOS\.dmg$/)
+    const fallback = installerUrl('windows-arm64', null)
+    expect(fallback).toMatch(/-Windows-arm64\.msi$/)
+    for (const bad of [url + '?redirect=1', url.replace('ccswitch.io', 'ccswitch.io.invalid'), 'javascript:alert(1)']) {
+      expect(installerUrl('windows-arm64', { version: manifest.version, downloads: { 'windows-arm64': bad } })).toBe(fallback)
+    }
+  })
+})
 
 function paramsFromDeeplink(deeplink: string): URLSearchParams {
   const query = deeplink.split('?')[1] || ''

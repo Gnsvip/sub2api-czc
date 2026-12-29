@@ -63,14 +63,6 @@ func writeOpenAIUpstreamClientError(c *gin.Context, statusCode int, body []byte,
 	if message == "" {
 		message = openAIUpstreamClientErrorFallbackMessage
 	}
-	if isOpenAISSEStreamCommitted(c) {
-		sseCode := code
-		if sseCode == "" {
-			sseCode = errType
-		}
-		writeOpenAICompactSSERequestScopedFailureEvent(c, statusCode, errType, sseCode, message)
-		return
-	}
 	errorPayload := gin.H{
 		"type":    errType,
 		"message": message,
@@ -80,6 +72,10 @@ func writeOpenAIUpstreamClientError(c *gin.Context, statusCode int, body []byte,
 	}
 	if param := strings.TrimSpace(gjson.GetBytes(body, "error.param").String()); param != "" {
 		errorPayload["param"] = param
+	}
+	if isOpenAISSEStreamCommitted(c) {
+		writeOpenAIResponsesSSEFailureScoped(c, statusCode, errorPayload, errType)
+		return
 	}
 
 	writeOpenAIResponsesErrorJSON(c, statusCode, gin.H{"error": errorPayload})

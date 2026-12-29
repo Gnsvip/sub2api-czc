@@ -109,10 +109,18 @@ jobs:
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
+      - name: Install Nginx for the two-proxy ingress test
+        run: |
+          if ! command -v nginx; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends nginx
+          fi
       - name: Ingress, transfer, recovery and WebSocket tests
+        env:
+          CODEX_TEST_NGINX: '1'
         run: |
           go test -tags=unit ./internal/pkg/httputil ./internal/pkg/requestmodel ./internal/pkg/codexwire ./internal/service ./internal/handler ./internal/handler/admin ./internal/repository ./internal/server/middleware ./internal/server/routes -run 'Test(CodexLongSession|H2|CodexOwnedH2|ConflictingField|ApplyUsageBillingSimpleMode|BuildUsageBillingCommand|ResolveUsageBillingRequestID|OpenAIGatewayServiceRecordUsage|OpenAIImagesPreSendFailure|OpenAIImagesReplayGuard|HTTPToWSAutoContinuation|OpenAIWS.*(Delta|Checkpoint|Incremental)|OpenAI.*(Compaction|Compact|ContextLength|RequestBody|ResetRetry|FirstOutput)|HTTPUpstream.*(Compression|Gzip)|RequestBody|ReadRequestBody|GroupModelAllowlist|ConflictingRequest|GatewayRoutes|NormalizeLenient)' -count=1 -v > "$RUNNER_TEMP/long-session.log" || { grep -C 8 -E 'FAIL|panic:|Error Trace:' "$RUNNER_TEMP/long-session.log" | tail -200; exit 1; }
-          grep -E 'synthetic repetitive|MiB matrix|^ok' "$RUNNER_TEMP/long-session.log"
+          grep -E 'synthetic repetitive|MiB matrix|two proxies edge=|small requests bytes=|^ok' "$RUNNER_TEMP/long-session.log"
       - name: Billing deduplication with database fixtures
         env:
           CI: 'true'

@@ -41,7 +41,7 @@ func TestCodexLongSessionMatrix(t *testing.T) {
 	for _, mode := range []string{"off", "smart"} {
 		policy := service.CodexLongSessionPolicy{Mode: mode, StatsMiB: 10, SoftMiB: 20, HardMiB: 50, RecoveryMiB: 96}
 		r, _ := sessionRouter(t, policy, 512<<20, sink)
-		for _, size := range []int{5, 10, 20, 30, 50, 60, 90} {
+		for _, size := range []int{5, 10, 20, 30, 50, 60, 90, 96} {
 			for _, kind := range []string{"turn", "compact", "v2"} {
 				expected = sessionBody(size<<20, kind == "v2")
 				path := "/v1/responses"
@@ -78,7 +78,18 @@ func TestCodexLongSessionMatrix(t *testing.T) {
 			}
 		}
 	}
-	// A 90 MiB decoded recovery must be accepted only on the guarded path.
+	// Boundary plus one must never reach the mock, even with a V2-looking header.
+	for _, n := range []int{(50 << 20) + 1, (96 << 20) + 1} {
+		p := service.CodexLongSessionPolicy{Mode: "smart", StatsMiB: 10, SoftMiB: 20, HardMiB: 50, RecoveryMiB: 96}
+		r, _ := sessionRouter(t, p, 512<<20, func(*gin.Context) { t.Fatal("oversize forwarded") })
+		req := codexUpload("/v1/responses", sessionBody(n, n > 96<<20))
+		req.Header.Set(recoveryGuard, "1")
+		req.Header.Set("X-Codex-Beta-Features", "remote_compaction_v2")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, 413, w.Code)
+	}
+	// A 90 MiB decoded recovery must be accepted on the protected HTTP path.
 	expected = sessionBody(90<<20, true)
 	var buf bytes.Buffer
 	z := gzip.NewWriter(&buf)

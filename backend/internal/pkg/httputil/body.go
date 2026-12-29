@@ -186,7 +186,6 @@ func readBodyLimited(req *http.Request, limits *BodyReadLimits) (requestBodyBuff
 	if enc == "" || enc == "identity" {
 		if limits != nil {
 			limits.DecodedBytes = limits.RawBytes
-
 		}
 		return raw, nil
 	}

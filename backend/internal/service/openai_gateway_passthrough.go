@@ -2928,8 +2928,8 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	if err != nil {
 		return nil, fmt.Errorf("restore OpenAI Responses client tools: %w", err)
 	}
+	observeCodexCompactEvent(c, "json", body)
 	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
-		observeCodexCompactEvent(c, "json", body)
 		c.Data(resp.StatusCode, contentType, body)
 	}
 	return &openaiNonStreamingResultPassthrough{
@@ -3018,11 +3018,11 @@ func (s *OpenAIGatewayService) handlePassthroughSSEToJSON(resp *http.Response, c
 			contentType = "text/event-stream"
 		}
 	}
+	observeCodexCompactEvent(c, "json", body)
 	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
 		// 上游的 Content-Type（text/event-stream）已复制到响应头，而 c.Data
 		// 不会覆盖已存在的 Content-Type，这里需显式设置为聚合后的类型。
 		c.Writer.Header().Set("Content-Type", contentType)
-		observeCodexCompactEvent(c, "json", body)
 		c.Data(resp.StatusCode, contentType, body)
 	}
 

@@ -248,6 +248,56 @@ func TestH2ResponseCompleteRejectsUnstartedRequest(t *testing.T) {
 	require.Empty(t, observed.goaways)
 }
 
+func TestCodexLongSessionUploadH2EarlyRejection(t *testing.T) {
+	client, peer := net.Pipe()
+	defer peer.Close()
+	wire := &h2SettlementConn{Conn: client, release: make(chan struct{}), written: make(chan struct{}), closed: make(chan struct{})}
+	conn := newH2ConnForTest(wire)
+	defer conn.Close()
+	defer wire.releaseWrite()
+	go conn.readLoop()
+	go func() {
+		fr := http2.NewFramer(peer, peer)
+		for {
+			frame, err := fr.ReadFrame()
+			if err != nil {
+				return
+			}
+			if data, ok := frame.(*http2.DataFrame); ok {
+				// Reject after the first DATA frame. The local write remains
+				// blocked until the test has observed the returned headers.
+				_ = fr.WriteHeaders(http2.HeadersFrameParam{
+					StreamID: data.StreamID, EndHeaders: true, EndStream: true,
+					BlockFragment: []byte{0x08, 3, '4', '1', '3'}, // :status 413
+				})
+				return
+			}
+		}
+	}()
+	base, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	released := make(chan struct{})
+	var sent int64
+	ctx, drop := WithUploadTrace(base, func(n int64, _ time.Duration) { sent = n }, func() { close(released) })
+	resp, err := conn.RoundTrip(ctx, "POST", "https", "synthetic.test", "/responses", nil, bytes.Repeat([]byte("x"), 32768))
+	drop()
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, 413, resp.StatusCode)
+	select {
+	case <-released:
+		t.Fatal("upload memory released while the DATA writer still owns it")
+	default:
+	}
+	wire.releaseWrite()
+	select {
+	case <-released:
+		require.Equal(t, int64(16384), sent, "only one DATA frame was written")
+	case <-base.Done():
+		t.Fatal("reservation not released after the writer stopped")
+	}
+}
+
 func TestH2ResponseCompleteSettlementIsBoundedAndCancelable(t *testing.T) {
 	for _, fault := range []string{"deadline", "cancel_waiting", "not_remote_eof"} {
 		t.Run(fault, func(t *testing.T) {

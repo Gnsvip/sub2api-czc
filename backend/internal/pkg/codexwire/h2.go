@@ -54,6 +54,7 @@ type h2Stream struct {
 	sendWin     int64                // bytes of send window still available
 	closed      bool                 // remote ended (END_STREAM seen)
 	sendPending bool                 // request body writer has not completed yet
+	sentBytes   int                  // confirmed DATA payload, owned by the body writer
 	recvEnd     bool                 // DATA END_STREAM parsed; payload may still await delivery
 }
 
@@ -646,6 +647,9 @@ func (c *h2Conn) writeBody(st *h2Stream, body []byte) error {
 		err := c.writeFrameContext(st.ctx, func(fr *http2.Framer) error {
 			writeStarted = true
 			err := fr.WriteData(st.id, last, chunk)
+			if err == nil {
+				st.sentBytes += len(chunk)
+			}
 			if err == nil && last {
 				c.mu.Lock()
 				if st.sendPending {
@@ -839,7 +843,11 @@ func (c *h2Conn) RoundTrip(ctx context.Context, method, scheme, authority, path 
 		c.pendingBodies++
 		c.mu.Unlock()
 		// Body write waits on flow control; run it concurrently with head wait.
+		finish := beginUpload(ctx)
 		go func() {
+			if finish != nil {
+				defer func() { finish(st.sentBytes) }()
+			}
 			if err := c.writeBody(st, body); err != nil {
 				c.mu.Lock()
 				c.noGraceful = true

@@ -17,55 +17,95 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+const codexInputStatsKey = "codex_input_stats"
 const recoveryGuard = "X-Sub2api-Recovery-Guard"
 const recoveryMessage = "Request too large. Use /compact over HTTP if supported. If compaction also exceeds the limit, reopen a smaller local history or start a new session. Do not retry the same payload."
 
 var recoveryBusy = errors.New("Codex recovery slot occupied")
 
 type codexEntry struct {
-	until time.Time
+	until time.Time // zero while the owning operation is in flight
 	size  int64
 }
 
 type codexAdmission struct {
-	recovery chan struct{}
-	mu       sync.Mutex
-	recent   map[[32]byte]codexEntry
+	recovery            chan struct{}
+	mu                  sync.Mutex
+	operations, windows map[[32]byte]*codexEntry
 }
 
 func newCodexAdmission() *codexAdmission {
-	return &codexAdmission{recovery: make(chan struct{}, 1), recent: make(map[[32]byte]codexEntry)}
+	return &codexAdmission{recovery: make(chan struct{}, 1), operations: make(map[[32]byte]*codexEntry), windows: make(map[[32]byte]*codexEntry)}
 }
 
-// One limiter is shared by all aliases. Only digests of bounded identity
-// fields are retained. Chat contents never participate in deduplication.
-func (a *codexAdmission) remember(key [32]byte, size int64, take bool) (int64, bool) {
+// Keep only bounded digests. Never evict an active operation, including when
+// remote compaction takes longer than the post-completion cooldown.
+func (a *codexAdmission) claim(key [32]byte) (owner *codexEntry, duplicate bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := time.Now()
-	if old, ok := a.recent[key]; ok {
-		if take || now.After(old.until) {
-			delete(a.recent, key)
-		}
-		if now.Before(old.until) {
-			return old.size, true
-		}
+	if old := a.operations[key]; old != nil && (old.until.IsZero() || old.until.After(now)) {
+		return nil, true
 	}
-	if take {
-		return 0, false
+	if !codexMakeRoom(a.operations, now) {
+		return nil, false
 	}
-	if len(a.recent) >= 4096 {
-		for k, v := range a.recent {
-			if now.After(v.until) {
-				delete(a.recent, k)
+	entry := &codexEntry{}
+	a.operations[key] = entry
+	return entry, false
+}
+
+func (a *codexAdmission) finish(key [32]byte, owner *codexEntry, submitted bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.operations[key] != owner {
+		return
+	}
+	if !submitted {
+		delete(a.operations, key)
+		return
+	}
+	owner.until = time.Now().Add(2 * time.Minute)
+}
+
+func codexMakeRoom(entries map[[32]byte]*codexEntry, now time.Time) bool {
+	if len(entries) >= 4096 {
+		for k, v := range entries {
+			if !v.until.IsZero() && !v.until.After(now) {
+				delete(entries, k)
 			}
 		}
-		if len(a.recent) >= 4096 {
-			return 0, false
-		}
 	}
-	a.recent[key] = codexEntry{now.Add(2 * time.Minute), size}
-	return 0, false
+	return len(entries) < 4096
+}
+
+// size==0 consumes a compaction pair. A negative size is a once-per-window
+// advisory, never an instruction to repeat a generation.
+func (a *codexAdmission) window(key [32]byte, size int64) int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := time.Now()
+	old := a.windows[key]
+	if size == 0 {
+		delete(a.windows, key)
+		if old != nil && old.until.After(now) {
+			return old.size
+		}
+		return 0
+	}
+	if size < 0 && old != nil && old.until.After(now) {
+		return -1
+	}
+	if !codexMakeRoom(a.windows, now) {
+		return -1
+	}
+	a.windows[key] = &codexEntry{size: size, until: now.Add(2 * time.Minute)}
+	return 0
+}
+
+func rejectCodexBusy(c *gin.Context) {
+	c.Header("Retry-After", "10")
+	c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": gin.H{"type": "rate_limit_error", "code": "recovery_busy", "message": "Long-session capacity is busy. Retry later."}})
 }
 
 func codexDigest(key *service.APIKey, kind, session, id string) [32]byte {
@@ -113,8 +153,8 @@ func CodexLongSession(settings *service.SettingService, gatewayMax int64) gin.Ha
 		}
 		enabled := p.Mode == "observe" || p.Mode == "smart"
 		if r.Method == http.MethodGet {
-			if enabled && official && !explicit {
-				c.Request = r.WithContext(service.WithCodexLongSession(r.Context(), p))
+			if eligible && official && !explicit {
+				c.Request = r.WithContext(settings.WithCodexWebSocketPolicy(r.Context(), key.Group.ID, p))
 			}
 			c.Next()
 			return
@@ -174,7 +214,7 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 		sample.Large = sample.Decoded >= p.StatsMiB<<20
 		sample.Success = service.CodexHTTPCompleted(c.Request.Context()) && c.Writer.Status() < 400 && c.Request.Context().Err() == nil
 		if sample.Success && sample.Compact && session != "" {
-			a.remember(codexDigest(key, "compact-pair", session, ""), sample.Decoded, false)
+			a.window(codexDigest(key, "compact-pair", session, ""), sample.Decoded)
 		}
 		sample.Record(c)
 	}()
@@ -187,7 +227,10 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 		r.Body = http.MaxBytesReader(c.Writer, r.Body, maxBytes)
 	}
 	preflight := max(threshold, int64(50<<20))
-	if smart {
+	// An unmarked route may also handle larger, unrelated requests. Those
+	// retain the standard gateway limit and never borrow the recovery slot.
+	early := smart && (guarded || explicit || r.Header.Get("Content-Encoding") != "" && decodedMax > 64<<20)
+	if early {
 		limits.Admit = func(n int64) error {
 			if reserved || n <= preflight {
 				return nil
@@ -207,7 +250,7 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 	// Known-length recovery uploads compete for a slot before allocating memory.
 	var body []byte
 	var err error
-	if smart && r.ContentLength > preflight {
+	if early && r.ContentLength > preflight {
 		err = limits.Admit(r.ContentLength)
 	}
 	if err == nil {
@@ -219,8 +262,7 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 		switch {
 		case errors.Is(err, recoveryBusy):
 			sample.Busy = true
-			c.Header("Retry-After", "10")
-			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": gin.H{"type": "rate_limit_error", "code": "recovery_busy", "message": "Another large recovery is running. Retry later."}})
+			rejectCodexBusy(c)
 		case errors.As(err, &tooBig):
 			sample.Rejected = true
 			rejectCodexSize(c)
@@ -248,6 +290,10 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 		return
 	}
 	if !text {
+		if reserved {
+			<-a.recovery
+			reserved = false
+		}
 		observed = false
 		if limits.Decode > 0 && n > 64<<20 {
 			rejectCodexSize(c)
@@ -257,10 +303,12 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 		return
 	}
 	if n >= p.StatsMiB<<20 {
-		sample.HistoryImages = service.CodexHistoricalImageBytes(doc)
+		stats := &requestmodel.ResponseInputStats{}
+		c.Set(codexInputStatsKey, stats)
+		defer func() { sample.HistoryImages = stats.HistoryImageBytes }()
 	}
-	sample.Soft = n >= p.SoftMiB<<20 && !sample.Compact && n <= p.HardMiB<<20 && !strings.EqualFold(gjson.GetBytes(doc, "request_kind").Str, "compaction")
-	session = strings.TrimSpace(r.Header.Get("session_id"))
+	sample.Soft = n >= p.SoftMiB<<20 && !sample.Compact && n <= p.HardMiB<<20 && !service.CodexCompactionHint(doc)
+	session = service.ExtractClientSessionID(c)
 	if session == "" {
 		session = strings.TrimSpace(r.Header.Get("x-codex-session-id"))
 	}
@@ -278,20 +326,9 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 			reserved = true
 		default:
 			sample.Busy = true
-			c.Header("Retry-After", "10")
-			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": gin.H{"type": "rate_limit_error", "code": "recovery_busy", "message": "Another large recovery is running. Retry later."}})
+			rejectCodexBusy(c)
 			return
 		}
-	}
-	if !sample.Compact && session != "" {
-		sample.Previous, _ = a.remember(codexDigest(key, "compact-pair", session, ""), 0, true)
-	}
-	// No currently verified Codex build resumes this turn on receiving a
-	// synthetic context_length_exceeded. Never inject it based only on UA.
-	// Report the threshold out-of-band and preserve the original response.
-	if smart && sample.Soft {
-		sample.Hint = true
-		c.Header("X-Sub2api-Context-Advice", "compact-before-next-turn")
 	}
 	ctx := service.WithCodexLongSession(r.Context(), p)
 	ctx = service.WithCodexHTTPState(ctx, sample.Compact, n >= p.StatsMiB<<20)
@@ -303,19 +340,31 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 				kind = "compact"
 			}
 			idKey := codexDigest(key, kind, session, id)
-			_, sample.Duplicate = a.remember(idKey, n, false)
+			owner, duplicate := a.claim(idKey)
+			sample.Duplicate = duplicate
+			if smart && owner == nil && !duplicate {
+				sample.Busy = true
+				rejectCodexBusy(c)
+				return
+			}
 			if smart && sample.Duplicate {
 				c.AbortWithStatusJSON(http.StatusConflict, gin.H{"error": gin.H{"code": "duplicate_request", "type": "invalid_request_error", "message": "This operation was already received. Check its result before resubmitting."}})
 				return
 			}
-			if !sample.Duplicate {
-				defer func() {
-					if !service.CodexHTTPSubmitted(ctx) {
-						a.remember(idKey, 0, true)
-					}
-				}()
+			if owner != nil {
+				defer func() { a.finish(idKey, owner, service.CodexHTTPSubmitted(ctx)) }()
 			}
 		}
+	}
+	if !sample.Compact && session != "" {
+		sample.Previous = a.window(codexDigest(key, "compact-pair", session, ""), 0)
+	}
+	// No currently verified Codex build resumes this turn on receiving a
+	// synthetic context_length_exceeded. Never inject it based only on UA.
+	// Report the threshold out-of-band and preserve the original response.
+	if smart && sample.Soft && (session == "" || a.window(codexDigest(key, "advice", session, ""), -1) == 0) {
+		sample.Hint = true
+		c.Header("X-Sub2api-Context-Advice", "compact-before-next-turn")
 	}
 	c.Next()
 }

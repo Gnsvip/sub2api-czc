@@ -65,12 +65,16 @@ func LooksLikeJSON(body []byte) bool {
 // 本身拒绝这种深度），其后的同层成员仍继续检查。扫描在首个顶层值结束时停止，
 // 与 gjson 读取的范围一致（其后的内容 encoding/json 会拒绝）。
 func ConflictingField(contentType string, body []byte) (string, bool) {
+	return ConflictingFieldWithStats(contentType, body, nil)
+}
+
+func ConflictingFieldWithStats(contentType string, body []byte, stats *ResponseInputStats) (string, bool) {
 	// 两种解读都要检查：JSON handler 不看请求头，按 JSON 读首个值；multipart
 	// handler 按 boundary 解析，并跳过首个 boundary 之前的前导内容（RFC 2046
 	// preamble），前导内容可以是任意 JSON。
 	looksJSON := LooksLikeJSON(TrimUTF8BOM(body))
 	if looksJSON {
-		if field, conflict := scanDuplicateMember(TrimUTF8BOM(body)); conflict {
+		if field, conflict := scanDuplicateMemberWithStats(TrimUTF8BOM(body), stats); conflict {
 			return field, true
 		}
 	}
@@ -122,6 +126,10 @@ type duplicateScanner struct {
 }
 
 func scanDuplicateMember(body []byte) (string, bool) {
+	return scanDuplicateMemberWithStats(body, nil)
+}
+
+func scanDuplicateMemberWithStats(body []byte, stats *ResponseInputStats) (string, bool) {
 	s := duplicateScanner{body: body}
 	s.hash.SetSeed(conflictHashSeed)
 	overflow := 0 // 超过 maxConflictDepth 后未闭合的括号数
@@ -139,6 +147,9 @@ func scanDuplicateMember(body []byte) (string, bool) {
 				overflow--
 			} else if n := len(s.stack); n > 0 {
 				if top := s.stack[n-1]; top.object {
+					if stats != nil {
+						stats.closeObject(n)
+					}
 					s.hashes = s.hashes[:top.hashStart]
 				}
 				s.stack = s.stack[:n-1]
@@ -165,6 +176,8 @@ func scanDuplicateMember(body []byte) (string, bool) {
 				if s.repeated(top) {
 					return s.path(), true
 				}
+			} else if stats != nil && overflow == 0 {
+				stats.observe(&s, body[i+1:end])
 			}
 			i = end + 1
 		default:

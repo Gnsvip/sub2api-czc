@@ -116,8 +116,13 @@ func TestCodexLongSessionAdmission(t *testing.T) {
 		w := run(codexUpload(path, sessionBody(4<<20, false)), 200)
 		require.Empty(t, w.Header().Get("X-Sub2api-Context-Advice"))
 	}
-	w := run(codexUpload("/responses", sessionBody(2<<20, false)), 200)
+	advice := codexUpload("/responses", sessionBody(2<<20, false))
+	advice.Header.Set("Session-Id", "advice-window")
+	w := run(advice, 200)
 	require.Equal(t, "compact-before-next-turn", w.Header().Get("X-Sub2api-Context-Advice"))
+	advice = codexUpload("/responses", sessionBody(2<<20, false))
+	advice.Header.Set("Session-Id", "advice-window")
+	require.Empty(t, run(advice, 200).Header().Get("X-Sub2api-Context-Advice"))
 	run(codexUpload("/responses", sessionBody(2<<20-1, false)), 200)
 	for _, path := range []string{"/v1/images/edits", "/v1/responses/input_tokens"} {
 		require.Empty(t, run(codexUpload(path, sessionBody(4<<20, false)), 200).Header().Get("Active"))
@@ -217,4 +222,23 @@ func TestCodexLongSessionRejectFakeRecovery(t *testing.T) {
 		r.ServeHTTP(w, codexUpload("/responses", []byte(body)))
 		require.Equal(t, 413, w.Code)
 	}
+}
+
+func TestCodexLongSessionInFlightKeys(t *testing.T) {
+	a := newCodexAdmission()
+	key := [32]byte{1}
+	first, duplicate := a.claim(key)
+	require.False(t, duplicate)
+	require.True(t, first.until.IsZero(), "an active request has no expiry")
+	_, duplicate = a.claim(key)
+	require.True(t, duplicate)
+	a.finish(key, first, false)
+	second, duplicate := a.claim(key)
+	require.False(t, duplicate)
+	a.finish(key, first, false)
+	require.Same(t, second, a.operations[key])
+	a.finish(key, second, true)
+	require.False(t, second.until.IsZero())
+	_, duplicate = a.claim(key)
+	require.True(t, duplicate)
 }

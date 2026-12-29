@@ -485,12 +485,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 	legacyCompact := service.IsOpenAIResponsesCompactPath(c)
-	nativeV2 := isBareOpenAIResponsesPath(c) && isOpenAIRemoteCompactionV2Request(body)
-	if nativeV2 {
-		// 原生 v2 压缩出站前补注 x-codex-beta-features: remote_compaction_v2，
-		// 与真实 Codex 线型一致（网关链剥头后本级负责恢复，#5586）。
-		service.MarkOpenAINativeCompactionV2(c)
-	}
+	nativeV2 := service.IsOpenAINativeCompactionV2(c)
+
 	// body-signal compact：上游 unary 等待期间向下游发 SSE 注释行心跳，防止
 	// 反向代理空闲超时掐断长压缩连接（#3887）。首拍延迟一个心跳间隔，快速
 	// 失败仍走 JSON+状态码链路；未标记客户端流式或间隔为 0 时是 no-op。
@@ -1405,7 +1401,10 @@ func (h *OpenAIGatewayHandler) normalizeOpenAIResponsesCompactRequest(c *gin.Con
 		} else if changed {
 			body = normalized
 		}
-		if isOpenAIRemoteCompactionV2Request(body) {
+		// The trigger was already checked on this bare path. Retain the
+		// native streaming decision rather than rescanning the full history.
+		if stream, valid := parseOpenAICompatibleStream(body); valid && stream {
+			service.MarkOpenAINativeCompactionV2(c)
 			return body, true
 		}
 		c.Request.URL.Path = strings.TrimRight(c.Request.URL.Path, "/") + "/compact"
@@ -3277,7 +3276,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, fmt.Sprintf("response.create payload declares field %.64q more than once", field))
 		return
 	}
-	wsPolicy := service.CodexPolicyFromContext(ctx)
+	wsPolicy := service.RefreshCodexWebSocketPolicy(ctx)
 	const wsSizeAdvice = "Request too large. Use HTTP /compact with a supported client or start a new session."
 	if !service.CodexWSBodyAllowed(wsPolicy, firstMessage, reqModel) {
 		closeOpenAIClientWS(wsConn, coderws.StatusMessageTooBig, wsSizeAdvice)
@@ -3868,7 +3867,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					middleware2.MarkIngressRejected(c, middleware2.IngressRejectConflictingRequestFields)
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("websocket request payload declares field %.64q more than once", field), nil)
 				}
-				if !service.CodexWSBodyAllowed(wsPolicy, payload, model) {
+				if !service.CodexWSBodyAllowed(service.RefreshCodexWebSocketPolicy(ctx), payload, model) {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusMessageTooBig, wsSizeAdvice, nil)
 				}
 				if decision := h.checkContentModerationStage(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, model, payload, "subsequent_turn"); decision != nil && !decision.Allowed {

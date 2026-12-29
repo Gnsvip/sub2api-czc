@@ -301,6 +301,7 @@ func TestCodexLongSessionCompressionNative(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 			upstream := &httpUpstreamService{}
 			defer upstream.codexH2().CloseAll()
+			before := service.CodexLongSessionMetrics()
 			resp, err := upstream.DoWithTLS(req, "", 41, 1, &profile)
 			require.NoError(t, err)
 			_, err = io.Copy(io.Discard, resp.Body)
@@ -310,9 +311,16 @@ func TestCodexLongSessionCompressionNative(t *testing.T) {
 			decoder, err := zstd.NewReader(nil)
 			require.NoError(t, err)
 			defer decoder.Close()
-			decoded, err := decoder.DecodeAll(<-received, nil)
+			raw := <-received
+			decoded, err := decoder.DecodeAll(raw, nil)
 			require.NoError(t, err)
 			require.Equal(t, body, string(decoded))
+			require.Eventually(t, func() bool {
+				now := service.CodexLongSessionMetrics()
+				return now["forwarded_bytes"].(int64)-before["forwarded_bytes"].(int64) == int64(len(raw)) &&
+					now["transfer_saved_bytes"].(int64)-before["transfer_saved_bytes"].(int64) == int64(len(body)-len(raw)) &&
+					now["upload_samples"].(int64)-before["upload_samples"].(int64) == 1
+			}, time.Second, 5*time.Millisecond)
 		})
 	}
 }

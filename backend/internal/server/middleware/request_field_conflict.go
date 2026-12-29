@@ -63,7 +63,9 @@ func RejectConflictingRequestFields() gin.HandlerFunc {
 		}
 		requestmodel.ResetRequestBody(c.Request, body)
 
-		field, conflict := requestmodel.ConflictingField(c.GetHeader("Content-Type"), body)
+		raw, _ := c.Get(codexInputStatsKey)
+		stats, _ := raw.(*requestmodel.ResponseInputStats)
+		field, conflict := requestmodel.ConflictingFieldWithStats(c.GetHeader("Content-Type"), body, stats)
 		if !conflict {
 			c.Next()
 			return

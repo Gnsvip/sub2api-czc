@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"sync/atomic"
 	"time"
 )
 
@@ -116,6 +117,31 @@ func (s *SettingService) SetCodexLongSession(ctx context.Context, settings Codex
 
 type codexLongPolicyKey struct{}
 
+type codexSocketPolicy struct {
+	settings *SettingService
+	groupID  int64
+	current  atomic.Pointer[CodexLongSessionPolicy]
+}
+
+func (s *SettingService) WithCodexWebSocketPolicy(ctx context.Context, id int64, p CodexLongSessionPolicy) context.Context {
+	ref := &codexSocketPolicy{settings: s, groupID: id}
+	ref.current.Store(&p)
+	return context.WithValue(ctx, codexLongPolicyKey{}, ref)
+}
+
+// Refresh only at turn boundaries. A policy update never interrupts a stream.
+func RefreshCodexWebSocketPolicy(ctx context.Context) CodexLongSessionPolicy {
+	if ref, ok := ctx.Value(codexLongPolicyKey{}).(*codexSocketPolicy); ok {
+		if settings, err := ref.settings.GetCodexLongSession(ctx); err == nil {
+			next := settings.ForGroup(ref.groupID)
+			if *ref.current.Load() != next {
+				ref.current.Store(&next)
+			}
+		}
+	}
+	return CodexPolicyFromContext(ctx)
+}
+
 func WithCodexLongSession(ctx context.Context, p CodexLongSessionPolicy) context.Context {
 	return context.WithValue(ctx, codexLongPolicyKey{}, p)
 }
@@ -123,8 +149,14 @@ func CodexPolicyFromContext(ctx context.Context) CodexLongSessionPolicy {
 	if ctx == nil {
 		return CodexLongSessionPolicy{}
 	}
-	p, _ := ctx.Value(codexLongPolicyKey{}).(CodexLongSessionPolicy)
-	return p
+	switch p := ctx.Value(codexLongPolicyKey{}).(type) {
+	case *codexSocketPolicy:
+		return *p.current.Load()
+	case CodexLongSessionPolicy:
+		return p
+	default:
+		return CodexLongSessionPolicy{}
+	}
 }
 func CodexLongSessionActive(ctx context.Context) bool {
 	return CodexPolicyFromContext(ctx).Mode == "smart"

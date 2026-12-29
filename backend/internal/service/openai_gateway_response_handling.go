@@ -2049,8 +2049,8 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 		c.Writer.Header().Set("Content-Type", contentType)
 	}
 
+	observeCodexCompactEvent(c, "json", body)
 	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
-		observeCodexCompactEvent(c, "json", body)
 		c.Data(resp.StatusCode, contentType, body)
 	}
 
@@ -2175,11 +2175,11 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 			contentType = "text/event-stream"
 		}
 	}
+	observeCodexCompactEvent(c, "json", body)
 	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
 		// 上游的 Content-Type（text/event-stream）已复制到响应头，而 c.Data
 		// 不会覆盖已存在的 Content-Type，这里需显式设置为聚合后的类型。
 		c.Writer.Header().Set("Content-Type", contentType)
-		observeCodexCompactEvent(c, "json", body)
 		c.Data(resp.StatusCode, contentType, body)
 	}
 

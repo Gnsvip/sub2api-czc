@@ -678,6 +678,9 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		}
 		return nil, wrapOpenAIWSFallback("write_request", writeErr)
 	}
+	if st := codexHTTP(ctx); st != nil {
+		st.submitted.Store(true)
+	}
 	deltaOutcome := "failed"
 	if observeDelta {
 		// Count the application WS message, excluding WS framing and TLS.
@@ -1037,6 +1040,9 @@ readLoop:
 		}
 
 		eventType, eventResponseID, responseField := parseOpenAIWSEventEnvelope(message)
+		if eventType == "response.output_item.done" || eventType == "response.completed" {
+			observeCodexCompactEvent(c, eventType, message)
+		}
 		ack, interruptErr := interruptState.observe(message, eventType, eventResponseID)
 		if interruptErr != nil {
 			if terminalEventCount > 0 {

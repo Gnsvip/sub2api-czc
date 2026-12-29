@@ -71,6 +71,15 @@ func RecordCodexTransfer(ctx context.Context, encoding string, before, after int
 	codexDuration(m, "compress", duration)
 }
 
+func RecordCodexUpload(ctx context.Context, elapsed time.Duration) {
+	if !CodexLongSessionObserved(ctx) {
+		return
+	}
+	codexTotals.Lock()
+	codexDuration(codexTotals.counters, "upload", elapsed)
+	codexTotals.Unlock()
+}
+
 func RecordCodexTransferRejected(ctx context.Context) {
 	if !CodexLongSessionObserved(ctx) {
 		return

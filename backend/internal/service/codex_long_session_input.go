@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/tidwall/gjson"
 )
 
@@ -15,36 +16,15 @@ func CodexHistoricalImageBytes(body []byte) int64 {
 	if !bytes.Contains(body, []byte("data:image/")) && !JSONMayEscapePlainASCII(body) {
 		return 0
 	}
-	var history, total int64
-	input := parseRawJSONView(body).Get("input")
-	if !input.IsArray() {
-		return 0
-	}
-	input.ForEach(func(_, item gjson.Result) bool {
-		if item.Get("role").Str == "user" {
-			history = total
-		}
-		content := item.Get("content")
-		if item.Get("type").Str == "function_call_output" {
-			content = item.Get("output")
-		}
-		if !content.IsArray() {
-			return true
-		}
-		content.ForEach(func(_, part gjson.Result) bool {
-			if part.Get("type").Str == "input_image" {
-				url := part.Get("image_url").Str
-				if strings.HasPrefix(url, "data:image/") {
-					if head, data, ok := strings.Cut(url, ","); ok && strings.HasSuffix(head, ";base64") {
-						total += int64(len(data))
-					}
-				}
-			}
-			return true
-		})
-		return true
-	})
-	return history
+	var stats requestmodel.ResponseInputStats
+	requestmodel.ConflictingFieldWithStats("application/json", body, &stats)
+	return stats.HistoryImageBytes
+}
+
+// Only suppress a soft advisory. A hint can never raise a byte limit.
+func CodexCompactionHint(body []byte) bool {
+	return (bytes.Contains(body, []byte("request_kind")) || JSONMayEscapePlainASCII(body)) &&
+		strings.EqualFold(parseRawJSONView(body).Get("request_kind").Str, "compaction")
 }
 
 func IsCodexTextBody(model string, body []byte) bool {

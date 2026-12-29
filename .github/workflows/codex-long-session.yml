@@ -26,6 +26,71 @@ jobs:
           codex --version
           python3 tools/codex_long_session_probe.py | tee -a "$GITHUB_STEP_SUMMARY"
 
+  proxy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Exercise old and guarded Nginx limits on loopback
+        run: |
+          if ! command -v nginx; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends nginx
+          fi
+          dir="$(mktemp -d)"
+          trap 'if [ -f "$dir/nginx.pid" ]; then kill "$(cat "$dir/nginx.pid")"; fi' EXIT
+          cat >"$dir/nginx.conf" <<EOF
+          pid $dir/nginx.pid;
+          error_log $dir/errors.log;
+          events {}
+          http {
+            access_log off;
+            client_body_temp_path $dir/body;
+            server {
+              listen 127.0.0.1:18180;
+              client_max_body_size 50m;
+              location / { proxy_pass http://127.0.0.1:18181; }
+              location = /v1/responses/compact {
+                include $PWD/deploy/nginx/codex-long-session-recovery.conf;
+                proxy_pass http://127.0.0.1:18181;
+              }
+            }
+            server {
+              listen 127.0.0.1:18181;
+              client_max_body_size 96m;
+              add_header X-Guard-Received \$http_x_sub2api_recovery_guard always;
+              return 204;
+            }
+          }
+          EOF
+          nginx -p "$dir" -c "$dir/nginx.conf" -t
+          nginx -p "$dir" -c "$dir/nginx.conf"
+          check() {
+            truncate -s "$2" "$dir/request"
+            status=$(curl -sS -o /dev/null -D "$dir/headers" -H "X-Sub2api-Recovery-Guard: 0" -X POST -T "$dir/request" -w '%{http_code}' "http://127.0.0.1:18180/v1/$1")
+            echo "$1 bytes=$2 status=$status"
+            test "$status" = "$3"
+            if [ "$3" = 204 ] && [ "$1" = responses/compact ]; then grep -qi '^X-Guard-Received: 1' "$dir/headers"; fi
+          }
+          check responses 52428800 204
+          check responses 52428801 413
+          check responses/compact 94371840 204
+          check responses/compact 100663297 413
+  transport-race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - run: go test -race ./internal/pkg/codexwire ./internal/pkg/httputil ./internal/pkg/requestmodel -run 'Test(CodexLongSession|H2|HTTP1|ConflictingField|ReadRequestBody|NormalizeLenientJSON)' -count=1
+        working-directory: backend
   backend:
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -46,8 +111,12 @@ jobs:
           cache-dependency-path: backend/go.sum
       - name: Ingress, transfer, recovery and WebSocket tests
         run: |
-          go test -tags=unit ./internal/pkg/httputil ./internal/service ./internal/handler ./internal/handler/admin ./internal/repository ./internal/server/middleware ./internal/server/routes -run 'Test(CodexLongSession|HTTPToWSAutoContinuation|OpenAIWS.*(Delta|Checkpoint|Incremental)|OpenAI.*(Compaction|Compact|ContextLength|RequestBody|ResetRetry|FirstOutput)|HTTPUpstream.*(Compression|Gzip)|RequestBody|ReadRequestBody|GroupModelAllowlist|ConflictingRequest|GatewayRoutes|NormalizeLenient)' -count=1 -v > "$RUNNER_TEMP/long-session.log" || { grep -C 8 -E 'FAIL|panic:|Error Trace:' "$RUNNER_TEMP/long-session.log" | tail -200; exit 1; }
+          go test -tags=unit ./internal/pkg/httputil ./internal/pkg/requestmodel ./internal/pkg/codexwire ./internal/service ./internal/handler ./internal/handler/admin ./internal/repository ./internal/server/middleware ./internal/server/routes -run 'Test(CodexLongSession|H2|CodexOwnedH2|ConflictingField|ApplyUsageBillingSimpleMode|BuildUsageBillingCommand|ResolveUsageBillingRequestID|OpenAIGatewayServiceRecordUsage|OpenAIImagesPreSendFailure|OpenAIImagesReplayGuard|HTTPToWSAutoContinuation|OpenAIWS.*(Delta|Checkpoint|Incremental)|OpenAI.*(Compaction|Compact|ContextLength|RequestBody|ResetRetry|FirstOutput)|HTTPUpstream.*(Compression|Gzip)|RequestBody|ReadRequestBody|GroupModelAllowlist|ConflictingRequest|GatewayRoutes|NormalizeLenient)' -count=1 -v > "$RUNNER_TEMP/long-session.log" || { grep -C 8 -E 'FAIL|panic:|Error Trace:' "$RUNNER_TEMP/long-session.log" | tail -200; exit 1; }
           grep -E 'synthetic repetitive|MiB matrix|^ok' "$RUNNER_TEMP/long-session.log"
+      - name: Billing deduplication with database fixtures
+        env:
+          CI: 'true'
+        run: go test -tags=integration ./internal/repository -run 'TestUsageBillingRepositoryApplyBatch_(DuplicateAndConflictingRequests|ArchivedRequestsAreNotReapplied)' -count=1 -v
       - uses: actions/upload-artifact@v7
         if: always()
         with:

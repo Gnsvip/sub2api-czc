@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/codexwire"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/klauspost/compress/zstd"
@@ -81,6 +82,7 @@ func (s *httpUpstreamService) sendCodexHTTP(req *http.Request, transfer *service
 	wire := req
 	var target codexCompressionTarget
 	var duration time.Duration
+	var releaseUpload func()
 	switch transfer.Encoding {
 	case "":
 		if netHTTP && s.cfg != nil && len(s.cfg.Gateway.UpstreamGzipRequestHosts) != 0 {
@@ -99,7 +101,7 @@ func (s *httpUpstreamService) sendCodexHTTP(req *http.Request, transfer *service
 			}
 			if !s.codexCompressionCooldowns.blocked(target, started) {
 				if compressed, release := compressCodexUpload(req, target.encoding); compressed != nil {
-					defer release()
+					releaseUpload = release
 					wire = compressed
 					_ = req.Body.Close()
 				}
@@ -112,16 +114,36 @@ func (s *httpUpstreamService) sendCodexHTTP(req *http.Request, transfer *service
 		encoding = "identity"
 	}
 	encodedHere := target.encoding != "" && wire != req
+	before := transfer.OriginalBytes
+	if before <= 0 || req.Response != nil {
+		before = req.ContentLength
+	}
 	var counter *codexUploadCounter
 	if netHTTP {
+		if releaseUpload != nil {
+			defer releaseUpload()
+		}
 		// Content-Length alone overstates rejected or interrupted uploads.
 		counter = &codexUploadCounter{ReadCloser: wire.Body}
 		wire = wire.WithContext(wire.Context())
 		wire.Body = counter
-	}
-	before := transfer.OriginalBytes
-	if before <= 0 || req.Response != nil {
-		before = req.ContentLength
+	} else {
+		// Native writers bypass both RoundTripper and httptrace. Count only
+		// confirmed writes and keep the budget until the final writer exits.
+		ctx, expected := req.Context(), wire.ContentLength
+		traced, drop := codexwire.WithUploadTrace(ctx, func(sent int64, elapsed time.Duration) {
+			if sent == 0 {
+				return
+			}
+			original := sent
+			if sent == expected {
+				original = before
+				service.RecordCodexUpload(ctx, elapsed)
+			}
+			service.RecordCodexTransfer(ctx, encoding, original, sent, duration)
+		}, releaseUpload)
+		defer drop()
+		wire = wire.WithContext(traced)
 	}
 	resp, err := send(wire)
 	if resp != nil {
@@ -137,15 +159,14 @@ func (s *httpUpstreamService) sendCodexHTTP(req *http.Request, transfer *service
 			}
 		}
 	}
-	after := wire.ContentLength
 	if counter != nil {
-		after = counter.read.Load()
+		after := counter.read.Load()
 		if after != wire.ContentLength {
 			before = after // no savings attributed to an incomplete upload
 		}
-	}
-	if resp != nil || (counter != nil && after > 0) {
-		service.RecordCodexTransfer(req.Context(), encoding, before, after, duration)
+		if resp != nil || after > 0 {
+			service.RecordCodexTransfer(req.Context(), encoding, before, after, duration)
+		}
 	}
 	return resp, err
 }

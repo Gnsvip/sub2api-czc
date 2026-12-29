@@ -609,16 +609,28 @@ func TestLoadDefaultSchedulingConfig(t *testing.T) {
 	}
 }
 
-func TestLoadDefaultOpenAIFirstOutputTimeoutsDisabled(t *testing.T) {
+func TestLoadDefaultOpenAIFirstOutputTimeouts(t *testing.T) {
 	resetViperWithJWTSecret(t)
+	t.Setenv("GATEWAY_STREAM_FIRST_TOKEN_TIMEOUT", "")
+	t.Setenv("GATEWAY_STREAM_HIGH_EFFORT_FIRST_TOKEN_TIMEOUT", "")
 
 	cfg, err := Load()
 	require.NoError(t, err)
-	require.Equal(t, 60, cfg.Gateway.StreamFirstTokenTimeout)
+	require.Equal(t, 75, cfg.Gateway.StreamFirstTokenTimeout)
 	require.NotNil(t, cfg.Gateway.StreamHighEffortFirstTokenTimeout)
-	require.Equal(t, 120, *cfg.Gateway.StreamHighEffortFirstTokenTimeout)
+	require.Equal(t, 150, *cfg.Gateway.StreamHighEffortFirstTokenTimeout)
 	require.Zero(t, cfg.Gateway.OpenAIFirstOutputTimeoutSeconds)
 	require.Zero(t, cfg.Gateway.OpenAIHighEffortFirstOutputTimeoutSeconds)
+}
+
+func TestLoadOpenAIFirstOutputTimeoutsExplicitZero(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("GATEWAY_STREAM_FIRST_TOKEN_TIMEOUT", "0")
+	t.Setenv("GATEWAY_STREAM_HIGH_EFFORT_FIRST_TOKEN_TIMEOUT", "")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Zero(t, cfg.Gateway.StreamFirstTokenTimeout)
+	require.Nil(t, cfg.Gateway.StreamHighEffortFirstTokenTimeout, "legacy explicit zero disables both tiers")
 }
 
 func TestLoadOpenAIFirstOutputTimeoutsFromEnv(t *testing.T) {

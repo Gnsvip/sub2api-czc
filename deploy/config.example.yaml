@@ -287,13 +287,14 @@ gateway:
   # Streaming OpenAI Responses over HTTP/SSE and WebSocket, including HTTP header wait.
   # Group > admin global > existing native effort override > this setting.
   # 0 disables the first-token timer. Idle and transport timeouts still apply.
-  # 超时后默认取消上游且不换号。可在后台网关设置中开启一次换号，可能重复计费。
+  # 默认在首字前断开时尝试取消上游，首字超时重试和可信中转协作默认关闭。
+  # 分组和后台全局设置优先于部署值。显式设置 0 关闭对应档的首字计时。
   # GATEWAY_STREAM_FIRST_TOKEN_TIMEOUT (0-600 seconds)
-  stream_first_token_timeout: 60
-  # High/xhigh/max requests default to 120 seconds on fresh deployments.
+  stream_first_token_timeout: 75
+  # High/xhigh/max requests default to 150 seconds on fresh deployments.
   # An existing explicit single timeout applies to both tiers when this key is absent.
   # GATEWAY_STREAM_HIGH_EFFORT_FIRST_TOKEN_TIMEOUT (0-600 seconds)
-  stream_high_effort_first_token_timeout: 120
+  stream_high_effort_first_token_timeout: 150
   # Effective concurrency/load-factor cap for OpenAI accounts at >=95% Codex window usage. Default 20.
   # Override with GATEWAY_OPENAI_NEAR_LIMIT_MAX_CONCURRENCY (this install uses 50).
   openai_near_limit_max_concurrency: 20

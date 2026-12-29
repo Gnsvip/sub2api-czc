@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -28,6 +29,8 @@ func TestFirstTokenEffortDeadlineMatrix(t *testing.T) {
 	}{
 		{"medium", "medium", 60000, normal},
 		{"high", "high", 120000, normal},
+		{"default_medium", "medium", 75000, []int{72024, 74999, 75000, 75001}},
+		{"default_high", "high", 150000, []int{120001, 149999, 150000, 150001}},
 		// The inner relay reserves 250ms of a two-second outer deadline.
 		{"peer_2s", "high", 1750, []int{1749, 1751, 6049, 7659}},
 	} {
@@ -36,8 +39,14 @@ func TestFirstTokenEffortDeadlineMatrix(t *testing.T) {
 			t.Run(fmt.Sprintf("%s_%dms", tc.name, ms), func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					s := newKeepaliveForwardService(0)
-					s.cfg.Gateway.StreamFirstTokenTimeout = 60
-					s.cfg.Gateway.OpenAIHighEffortFirstOutputTimeoutSeconds = 120
+					if strings.HasPrefix(tc.name, "default_") {
+						high := config.DefaultStreamHighEffortFirstTokenTimeout
+						s.cfg.Gateway.StreamFirstTokenTimeout = config.DefaultStreamFirstTokenTimeout
+						s.cfg.Gateway.StreamHighEffortFirstTokenTimeout = &high
+					} else {
+						s.cfg.Gateway.StreamFirstTokenTimeout = 60
+						s.cfg.Gateway.OpenAIHighEffortFirstOutputTimeoutSeconds = 120
+					}
 					s.cfg.Gateway.StreamKeepaliveInterval = 10
 					c, w := newKeepaliveForwardContext()
 					account := &Account{ID: 18, Platform: PlatformOpenAI}
@@ -115,27 +124,44 @@ func TestFirstTokenBudgetAndRetryProof(t *testing.T) {
 }
 
 func TestFirstTokenDisconnectOnlyUntilProgress(t *testing.T) {
-	for _, policy := range []string{"before_first", "always", "never", "legacy"} {
+	for _, policy := range []string{"default", "before_first", "always", "never", "legacy"} {
 		for _, progress := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s_after_%t", policy, progress), func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					a := &firstTokenSend{turn: &firstTokenTurn{}}
 					ctx, stop := context.WithCancel(context.WithValue(context.Background(), firstTokenAttemptKey{}, a))
 					req := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
-					req, release := (openAIHTTPFirstTokenPolicy{disconnect: policy}).watchDisconnect(ctx, req)
+					p := openAIHTTPFirstTokenPolicy{disconnect: policy}
+					if policy == "default" {
+						c, _ := newKeepaliveForwardContext()
+						p = newKeepaliveForwardService(0).httpFirstTokenPolicy(ctx, c, &Account{Platform: PlatformOpenAI}, true, false, "")
+					}
+					req, release := p.watchDisconnect(ctx, req)
 					defer release()
 					if progress {
 						observeFirstToken(ctx)
 					}
 					stop()
 					synctest.Wait()
-					want := policy == "always" || policy == "before_first" && !progress
+					want := policy == "always" || (policy == "before_first" || policy == "default") && !progress
 					require.Equal(t, want, req.Context().Err() != nil)
 					require.Equal(t, want, a.canceled.Load())
 				})
 			})
 		}
 	}
+}
+
+func TestFirstTokenDisconnectRequiresTrackedProgress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancel(context.Background())
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses/compact", nil)
+		req, release := (openAIHTTPFirstTokenPolicy{disconnect: "before_first"}).watchDisconnect(ctx, req)
+		defer release()
+		stop()
+		synctest.Wait()
+		require.NoError(t, req.Context().Err())
+	})
 }
 
 func TestFirstTokenRelayProofAndScope(t *testing.T) {

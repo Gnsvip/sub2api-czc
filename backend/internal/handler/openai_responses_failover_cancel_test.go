@@ -5,9 +5,14 @@ package handler
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -266,12 +271,16 @@ func TestOpenAIResponsesFirstTokenTimeoutIntegration(t *testing.T) {
 				}
 			}))
 			defer server.Close()
+			target := server.URL
+			if os.Getenv("SUB2API_TEST_FIRST_TOKEN_NGINX") == "1" {
+				target = firstTokenProxyChain(t, target)
+			}
 			upstream := &imageDialUpstream{}
 			var first context.Context
 			upstream.attempt = func(req *http.Request, id int64) (*http.Response, error) {
 				if id == 1 {
 					first = req.Context()
-					local, err := http.NewRequestWithContext(first, http.MethodGet, server.URL, nil)
+					local, err := http.NewRequestWithContext(first, http.MethodPost, target, nil)
 					require.NoError(t, err)
 					return server.Client().Do(local)
 				}
@@ -309,4 +318,54 @@ func TestOpenAIResponsesFirstTokenTimeoutIntegration(t *testing.T) {
 			require.NotContains(t, body, "response.completed")
 		})
 	}
+}
+
+// Exercise two independent reverse-proxy hops using only unique loopback
+// ports and a disposable prefix. No system nginx configuration is read.
+func firstTokenProxyChain(t *testing.T, upstream string) string {
+	t.Helper()
+	root := t.TempDir()
+	nginx, err := exec.LookPath("nginx")
+	require.NoError(t, err)
+	sockA, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer sockA.Close()
+	sockB, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer sockB.Close()
+	outer, inner := sockA.Addr().String(), sockB.Addr().String()
+	settings := fmt.Sprintf(`
+ daemon off;
+ master_process off;
+ error_log stderr;
+ pid nginx.pid;
+ events {}
+ http {
+ access_log off;
+ proxy_http_version 1.1;
+ proxy_ignore_client_abort off;
+ proxy_buffering off;
+ proxy_next_upstream off;
+ proxy_read_timeout 5s;
+ server { listen %s; location / { proxy_pass http://%s; } }
+ server { listen %s; location / { proxy_pass %s; } }
+ }
+ `, outer, inner, inner, upstream)
+	path := filepath.Join(root, "test.conf")
+	require.NoError(t, os.WriteFile(path, []byte(settings), 0600))
+	require.NoError(t, sockA.Close())
+	require.NoError(t, sockB.Close())
+	server := exec.CommandContext(t.Context(), nginx, "-p", root+"/", "-c", path)
+	server.Stderr = os.Stderr
+	require.NoError(t, server.Start())
+	t.Cleanup(func() { _ = server.Process.Kill(); _ = server.Wait() })
+	require.Eventually(t, func() bool {
+		conn, err := net.DialTimeout("tcp", outer, 100*time.Millisecond)
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+		return true
+	}, 3*time.Second, 20*time.Millisecond)
+	return "http://" + outer + "/v1/responses"
 }

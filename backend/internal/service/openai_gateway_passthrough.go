@@ -2592,6 +2592,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithPolicy(
 				}
 			}
 			eventType := effectiveOpenAISSEEventType(dataBytes, rawEventType)
+			observeFirstTokenTerminal(ctx, eventType, dataBytes)
 			appendOpenAIStreamedBillingDelta(eventType, dataBytes, &streamedBilling)
 			createdAtTracker.Observe(dataBytes, eventType)
 			if codexFailureTerminal && sawBareError && !sawResponseFailed &&

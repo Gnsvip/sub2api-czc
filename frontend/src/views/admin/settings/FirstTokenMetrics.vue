@@ -28,7 +28,7 @@
           </thead>
           <tbody>
             <tr v-for="(row, i) in snapshot.breakdown" :key="i" class="border-t border-gray-100 dark:border-dark-700">
-              <td class="p-2">#{{ row.account_id }} · {{ row.model || '—' }} · {{ row.effort || '—' }}</td>
+              <td class="p-2">{{ target(row) }}</td>
               <td v-for="key in fields" :key="key" class="p-2 text-right">{{ format(row, key) }}</td>
             </tr>
             <tr v-if="!snapshot.breakdown?.length"><td class="p-3" :colspan="fields.length + 1">{{ label('empty') }}</td></tr>
@@ -40,7 +40,7 @@
         <p v-if="!snapshot.recent?.length" class="text-xs text-gray-500">{{ label('empty') }}</p>
         <details v-for="item in snapshot.recent" :key="item.attempt_id" class="rounded-lg bg-gray-50 p-3 dark:bg-dark-700">
           <summary class="cursor-pointer break-words text-xs">
-            {{ formatDateTime(item.created_at) }} · #{{ item.account_id }} · {{ item.model }} · {{ item.effort || '—' }}
+            {{ formatDateTime(item.created_at) }} · {{ target(item) }}
             <span class="ml-1 font-medium">{{ status(item) }}</span>
           </summary>
           <dl class="mt-2 grid gap-1 text-xs">
@@ -71,10 +71,17 @@ const fields = [
   'attempts', 'timeouts', 'timeoutRate', 'consecutive_timeouts',
   'cancel_requested', 'cancel_confirmed', 'cancelRate', 'retries',
   'first_token_samples', 'p50_ms', 'p95_ms', 'p99_ms',
-  'upstream_cost', 'local_cost', 'retry_cost', 'unknown_costs', 'upstream_confirmed', 'local_confirmed'
+  'upstream_cost', 'local_cost', 'retry_cost', 'upstream_unbilled_cost',
+  'upstream_completed_after_timeout', 'unknown_costs', 'upstream_confirmed', 'local_confirmed'
 ] as const
 const attemptFields = ['request_id', 'upstream_request_id', 'attempt_id', 'first_token_ms', 'consecutive', 'canceled_reason', 'upstream_cost', 'local_cost'] as const
 
+function target(item: FirstTokenStats | FirstTokenAttempt) {
+  const protocol = item.transport === 'ws' ? 'WebSocket' : item.transport === 'http' ? 'HTTP' : '—'
+  const requested = item.requested_model || item.model || '—'
+  const models = requested === item.upstream_model ? requested : requested + ' → ' + (item.upstream_model || '—')
+  return ['#' + item.account_id, protocol, models, item.effort || '—'].join(' · ')
+}
 function ratio(n: number, d: number) {
   return d > 0 ? (100 * n / d).toFixed(1) + '%' : '—'
 }
@@ -87,8 +94,11 @@ function format(row: FirstTokenStats, key: typeof fields[number]) {
   return value.toLocaleString() + (key.endsWith('_ms') ? ' ms' : '')
 }
 function status(item: FirstTokenAttempt) {
-  const flags = ['not_sent', 'timed_out', 'cancel_requested', 'cancel_confirmed', 'retry', 'completed'] as const
-  return flags.filter(key => item[key]).map(key => label(key)).join(' · ')
+  const flags = ['not_sent', 'timed_out', 'cancel_requested', 'cancel_confirmed', 'retry'] as const
+  const labels = flags.filter(key => item[key]).map(key => label(key))
+  if (item.upstream_completed_after_timeout) labels.push(label('completedAfterTimeout'))
+  else if (item.completed) labels.push(label('completed'))
+  return labels.join(' · ')
 }
 function attemptValue(item: FirstTokenAttempt, key: typeof attemptFields[number]) {
   const value = item[key]

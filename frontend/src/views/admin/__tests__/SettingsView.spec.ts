@@ -1669,8 +1669,13 @@ describe("admin SettingsView payment visible method controls", () => {
 
   it("reads first-token costs on demand and keeps unknown amounts distinct from zero", async () => {
     getFirstTokenMetrics.mockReset().mockResolvedValue({
-      window_hours: 24, recent: [], breakdown: [],
-      summary: { attempts: 20, timeouts: 1, upstream_cost: null, local_cost: "0.00000000", p95_ms: 991 },
+      window_hours: 24,
+      breakdown: [
+        { account_id: 17, transport: "http", requested_model: "direct", upstream_model: "direct", effort: "high" },
+        { account_id: 18, transport: "http", model: "routed", upstream_model: "" },
+      ],
+      recent: [{ attempt_id: "attempt-1", account_id: 19, transport: "ws", requested_model: "alias", upstream_model: "actual", timed_out: true, upstream_completed_after_timeout: true, created_at: "2026-12-20T08:00:00Z" }],
+      summary: { attempts: 20, timeouts: 1, upstream_cost: "0.01350000", local_cost: "0.00000000", retry_cost: null, upstream_unbilled_cost: "0.01350000", upstream_completed_after_timeout: 1, p95_ms: 991 },
     });
     const wrapper = mountView();
     await flushPromises();
@@ -1682,7 +1687,13 @@ describe("admin SettingsView payment visible method controls", () => {
     await flushPromises();
     expect(getFirstTokenMetrics).toHaveBeenCalledTimes(1);
     expect(wrapper.get('[data-testid="first-token-timeoutRate"]').text()).toBe("5.0%");
-    expect(wrapper.get('[data-testid="first-token-upstream_cost"]').text()).not.toContain("$");
+    expect(wrapper.get('[data-testid="first-token-retry_cost"]').text()).not.toContain("$");
+    expect(wrapper.get('[data-testid="first-token-upstream_unbilled_cost"]').text()).toBe("$0.01350000");
+    expect(wrapper.get('[data-testid="first-token-upstream_completed_after_timeout"]').text()).toBe("1");
+    expect(details.text()).toContain("completedAfterTimeout");
+    expect(details.text()).toContain("#17 · HTTP · direct · high");
+    expect(details.text()).toContain("#18 · HTTP · routed → —");
+    expect(details.text()).toContain("#19 · WebSocket · alias → actual");
     expect(wrapper.get('[data-testid="first-token-local_cost"]').text()).toBe("$0.00000000");
     expect(wrapper.get('[data-testid="first-token-p95_ms"]').text()).toBe("991 ms");
     wrapper.unmount();

@@ -291,7 +291,6 @@ func (s *OpenAIGatewayService) httpFirstTokenPolicy(ctx context.Context, c *gin.
 	}
 	if a := tokenSend(ctx); a != nil {
 		a.event.Effort = truncateUTF8(effort, 64)
-		a.policy = r.DisconnectPolicy
 	}
 	return openAIHTTPFirstTokenPolicy{timeout: r.Timeout, budget: r.Budget, retry: r.RetryEnabled, passthrough: passthrough,
 		disconnect: r.DisconnectPolicy, relay: r.RelayEnabled, effort: effort}
@@ -324,6 +323,9 @@ func FirstTokenRequestID(account *Account, headers http.Header) string {
 func (p openAIHTTPFirstTokenPolicy) apply(ctx context.Context, c *gin.Context, account *Account, err *UpstreamFailoverError, phase, responseID string, closeErr error) *UpstreamFailoverError {
 	err.Reason = OpenAIHTTPFirstTokenTimeoutReason
 	err.RetryableOnSameAccount = false
+	if phase == "stream_idle" {
+		markFirstTokenTimeout(ctx, false)
+	}
 	// Only non-semantic heartbeats may have been written.
 	err.SafeToFailoverAfterWrite = true
 	// Closing a socket proves nothing about execution or charges. An expired
@@ -336,7 +338,7 @@ func (p openAIHTTPFirstTokenPolicy) apply(ctx context.Context, c *gin.Context, a
 		zap.Int64("account_id", account.ID), zap.Int64("group_id", getOpenAIGroupIDFromContext(c)),
 		zap.String("phase", phase), zap.Bool("passthrough", p.passthrough),
 		zap.String("upstream_request_id", FirstTokenRequestID(account, err.ResponseHeaders)),
-		zap.String("upstream_response_id", truncateUTF8(responseID, maxUsageUpstreamRequestIDLen)), zap.Bool("cancel_requested", true),
+		zap.String("upstream_response_id", truncateUTF8(responseID, maxUsageUpstreamRequestIDLen)), zap.Bool("cancel_requested", !p.unsent),
 		zap.Bool("close_failed", closeErr != nil), zap.Bool("retry_allowed", err.ShouldRetryNextAccount()))
 	return err
 }
@@ -354,16 +356,16 @@ func (s *OpenAIGatewayService) httpFirstTokenTimeoutError(
 		}
 	}
 	markFirstTokenTimeout(ctx, p.unsent)
-	if !p.unsent {
+	if !p.unsent && tokenSend(ctx) == nil {
 		MarkOpenAINearLimitFirstTokenTimeout(account)
 	}
 	err := s.recordFirstOutputTimeout(ctx, c, account, opsUpstreamProxyID(account), opsUpstreamProxyName(account),
 		start, model, effort, p.timeout, phase, headers, p.passthrough,
-		fmt.Sprintf(" cancel_requested=true close_failed=%t retry_enabled=%t response_id=%q", closeErr != nil, p.retry, truncateUTF8(responseID, maxUsageUpstreamRequestIDLen)))
+		fmt.Sprintf(" cancel_requested=%t close_failed=%t retry_enabled=%t response_id=%q", !p.unsent, closeErr != nil, p.retry, truncateUTF8(responseID, maxUsageUpstreamRequestIDLen)))
 	return p.apply(ctx, c, account, err, phase, responseID, closeErr)
 }
 
-// WebSocket keeps its independent deadline, proxy attribution and replay policy.
+// WebSocket reports its own connection and proxy attribution.
 func (s *OpenAIGatewayService) newOpenAIFirstOutputTimeoutError(
 	ctx context.Context, c *gin.Context, account *Account, proxyID *int64, proxyName string,
 	startTime time.Time, originalModel, reasoningEffort string, timeout time.Duration, phase string, responseHeaders http.Header,
@@ -388,7 +390,7 @@ func (s *OpenAIGatewayService) recordFirstOutputTimeout(
 		Kind: "first_output_timeout", Message: "OpenAI upstream produced no semantic output before the deadline",
 		Detail: fmt.Sprintf("phase=%s elapsed_ms=%d timeout_ms=%d", phase, elapsed.Milliseconds(), timeout.Milliseconds()) + detail,
 	})
-	if phase != "before_dispatch" && s.rateLimitService != nil && !account.isBPSCredential() {
+	if phase != "before_dispatch" && tokenSend(ctx) == nil && s.rateLimitService != nil && !account.isBPSCredential() {
 		s.rateLimitService.HandleStreamTimeout(ctx, account, originalModel)
 	}
 	return &UpstreamFailoverError{
@@ -433,6 +435,10 @@ func (s *OpenAIGatewayService) sendResponsesWithDeadline(
 		s.finishFirstTokenSend(ctx, a)
 	}
 	beginFirstTokenSend(ctx)
+	if a := tokenSend(ctx); a != nil {
+		a.event.Transport = "http"
+		a.event.UpstreamModel = truncateUTF8(strings.TrimSpace(c.GetString(OpsUpstreamModelKey)), 256)
+	}
 	req, cleanup := policy.watchDisconnect(ctx, req)
 	req = s.attachFirstTokenRelay(ctx, req, account, proxy, policy, start)
 	resp, err := s.doOpenAIResponsesUpstream(c, req, proxy, account, stream)

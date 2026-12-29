@@ -693,7 +693,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// composite pools and other platforms retain their existing contracts.
 	var stopFirstTokenQueue func()
 	if reqStream && requestPlatform == service.PlatformOpenAI && !imageIntent && !videoRead && !legacyCompact && !nativeV2 && !compositePoolAttemptPolicyApplies(c, apiKey) {
-		stopQueue, finish, prepareErr := h.gatewayService.PrepareFirstTokenTurn(c, apiKey, forwardModel, forwardBody)
+		stopQueue, finish, prepareErr := h.gatewayService.PrepareFirstTokenTurn(c, apiKey, forwardModel, clientRequestedModel(c, reqModel), forwardBody)
 		if prepareErr != nil {
 			h.handleStreamingAwareError(c, http.StatusConflict, "first_token_relay_rejected", "Unable to verify or reserve this relay request", streamStarted)
 			return

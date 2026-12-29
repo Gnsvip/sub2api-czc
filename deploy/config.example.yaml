@@ -275,22 +275,22 @@ gateway:
   # 厂商 ping、SSE 注释、重复的 response.in_progress、合成推理心跳都不会。
   # 客户端断开后，排空窗口最多 120s。
   grok_stream_data_interval_timeout: 0
-  # Native OpenAI HTTP Responses first semantic output timeout (seconds, 0=disabled)
-  # Includes response-header wait; does not apply to passthrough or WebSocket transports.
+  # Optional non-passthrough OpenAI Responses first output timeout (seconds, 0=inherit).
+  # HTTP/SSE and WebSocket share the same first-token policy.
   # A timed-out request may already have incurred upstream usage; account failover can therefore duplicate upstream billing.
   # 超时请求可能已产生上游用量；切换账号重试可能导致上游重复计费。
   # Pre-output attempt staging is capped at 8 MiB; overflow fails over without exposing partial SSE data.
   # 首次输出前的单次尝试暂存上限为 8 MiB；溢出时切号且不暴露不完整 SSE 数据。
   openai_first_output_timeout_seconds: 0
-  # Optional high/xhigh/max override (seconds, 0=use the standard timeout)
+  # Optional high/xhigh/max override (seconds, 0=inherit the transport default)
   openai_high_effort_first_output_timeout_seconds: 0
-  # OpenAI streaming HTTP Responses (native and passthrough), including headers.
+  # Streaming OpenAI Responses over HTTP/SSE and WebSocket, including HTTP header wait.
   # Group > admin global > existing native effort override > this setting.
   # 0 disables the first-token timer. Idle and transport timeouts still apply.
   # 超时后默认取消上游且不换号。可在后台网关设置中开启一次换号，可能重复计费。
   # GATEWAY_STREAM_FIRST_TOKEN_TIMEOUT (0-600 seconds)
   stream_first_token_timeout: 60
-  # High/xhigh/max HTTP requests default to 120 seconds on fresh deployments.
+  # High/xhigh/max requests default to 120 seconds on fresh deployments.
   # An existing explicit single timeout applies to both tiers when this key is absent.
   # GATEWAY_STREAM_HIGH_EFFORT_FIRST_TOKEN_TIMEOUT (0-600 seconds)
   stream_high_effort_first_token_timeout: 120

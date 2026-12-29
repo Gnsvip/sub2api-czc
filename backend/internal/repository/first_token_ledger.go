@@ -67,12 +67,14 @@ func (r *settingRepository) SaveFirstTokenAttempt(ctx context.Context, e service
 INSERT INTO first_token_attempts AS old (
     attempt_id, account_id, api_key_id, request_id, upstream_request_id, model, effort,
     first_token_ms, timed_out, cancel_requested, cancel_confirmed, retry, not_sent,
-    billable, completed, consecutive, canceled_reason
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+    billable, completed, consecutive, canceled_reason, requested_model, upstream_model, transport
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
 ON CONFLICT (attempt_id) DO UPDATE SET
     api_key_id = EXCLUDED.api_key_id, request_id = EXCLUDED.request_id,
     upstream_request_id = COALESCE(NULLIF(old.upstream_request_id,''), EXCLUDED.upstream_request_id),
     model = EXCLUDED.model, effort = EXCLUDED.effort,
+    requested_model = EXCLUDED.requested_model, upstream_model = EXCLUDED.upstream_model,
+    transport = EXCLUDED.transport,
     first_token_ms = COALESCE(old.first_token_ms, EXCLUDED.first_token_ms),
     timed_out = old.timed_out OR EXCLUDED.timed_out,
     cancel_requested = old.cancel_requested OR EXCLUDED.cancel_requested,
@@ -83,14 +85,17 @@ ON CONFLICT (attempt_id) DO UPDATE SET
     canceled_reason = COALESCE(NULLIF(old.canceled_reason,''), EXCLUDED.canceled_reason)
 WHERE old.account_id = EXCLUDED.account_id
     AND (old.api_key_id IS NULL OR (old.api_key_id = EXCLUDED.api_key_id AND old.request_id = EXCLUDED.request_id
-        AND old.model = EXCLUDED.model AND old.effort = EXCLUDED.effort))
+        AND old.model = EXCLUDED.model AND old.effort = EXCLUDED.effort
+        AND old.requested_model = EXCLUDED.requested_model AND old.upstream_model = EXCLUDED.upstream_model
+        AND old.transport = EXCLUDED.transport))
     AND (old.upstream_request_id = '' OR EXCLUDED.upstream_request_id = ''
         OR old.upstream_request_id = EXCLUDED.upstream_request_id)
     AND NOT (EXCLUDED.not_sent AND (old.upstream_cost IS NOT NULL OR old.billable OR old.cancel_confirmed))
+    AND NOT (old.upstream_completed_after_timeout AND (EXCLUDED.not_sent OR EXCLUDED.cancel_confirmed OR NOT EXCLUDED.timed_out))
     AND NOT (old.not_sent AND (EXCLUDED.billable OR EXCLUDED.cancel_confirmed))`,
 		e.AttemptID, e.AccountID, e.APIKeyID, e.RequestID, e.UpstreamRequestID, e.Model, e.Effort,
 		e.FirstTokenMS, e.TimedOut, e.CancelRequested, e.CancelConfirmed, e.Retry, e.NotSent,
-		e.Billable, e.Completed, e.Consecutive, e.CanceledReason)
+		e.Billable, e.Completed, e.Consecutive, e.CanceledReason, e.RequestedModel, e.UpstreamModel, e.Transport)
 }
 
 func (r *settingRepository) SaveFirstTokenReceipt(ctx context.Context, attemptID string, accountID int64, upstreamRequestID, costUSD string, cancelConfirmed bool) error {
@@ -103,6 +108,7 @@ ON CONFLICT (attempt_id) DO UPDATE SET
     upstream_request_id = COALESCE(NULLIF(old.upstream_request_id,''), EXCLUDED.upstream_request_id),
     cancel_confirmed = old.cancel_confirmed OR EXCLUDED.cancel_confirmed
 WHERE old.account_id = EXCLUDED.account_id AND NOT old.not_sent
+    AND NOT (old.upstream_completed_after_timeout AND EXCLUDED.cancel_confirmed)
     AND (old.upstream_request_id = '' OR EXCLUDED.upstream_request_id = ''
         OR old.upstream_request_id = EXCLUDED.upstream_request_id)
     AND (old.upstream_cost IS NULL OR EXCLUDED.upstream_cost IS NULL OR old.upstream_cost = EXCLUDED.upstream_cost)`,
@@ -115,6 +121,51 @@ INSERT INTO first_token_relay_bindings AS old (request_id, api_key_id, attempt_i
 VALUES ($1, $2, $3) ON CONFLICT (api_key_id, attempt_id) DO UPDATE
 SET request_id = old.request_id WHERE old.request_id = EXCLUDED.request_id
     AND old.created_at > NOW() - INTERVAL '24 hours'`, requestID, apiKeyID, attemptID)
+}
+
+func (r *settingRepository) ConfirmFirstTokenRelayCompletion(ctx context.Context, requestID string, apiKeyID int64, attemptID string) error {
+	return r.firstTokenWrite(ctx, `
+UPDATE first_token_relay_bindings SET completed_after_timeout = TRUE
+WHERE request_id = $1 AND api_key_id = $2 AND attempt_id = $3
+  AND created_at > NOW() - INTERVAL '24 hours'`, requestID, apiKeyID, attemptID)
+}
+
+func (r *settingRepository) BindFirstTokenRelayWSCharge(ctx context.Context, requestID string, apiKeyID int64, attemptID, wsRequestID string) error {
+	return r.firstTokenWrite(ctx, `
+UPDATE first_token_relay_bindings SET ws_request_id = $4
+WHERE request_id = $1 AND api_key_id = $2 AND attempt_id = $3
+  AND (ws_request_id IS NULL OR ws_request_id = $4)
+  AND created_at > NOW() - INTERVAL '24 hours'`, requestID, apiKeyID, attemptID, wsRequestID)
+}
+
+func (r *settingRepository) FirstTokenRelayCompleted(ctx context.Context, apiKeyID int64, attemptID string) (bool, error) {
+	db, err := ProvideSQLDB(r.client)
+	if err != nil {
+		return false, err
+	}
+	var completed bool
+	err = db.QueryRowContext(ctx, `
+SELECT EXISTS (
+    SELECT 1 FROM first_token_relay_bindings
+    WHERE api_key_id = $1 AND attempt_id = $2 AND completed_after_timeout
+      AND created_at > NOW() - INTERVAL '24 hours'
+)`, apiKeyID, attemptID).Scan(&completed)
+	return completed, err
+}
+
+func (r *settingRepository) SaveFirstTokenCompletion(ctx context.Context, attemptID string, accountID int64, upstreamRequestID string) error {
+	return r.firstTokenWrite(ctx, `
+INSERT INTO first_token_attempts AS old
+    (attempt_id, account_id, upstream_request_id, upstream_completed_after_timeout)
+VALUES ($1, $2, $3, TRUE)
+ON CONFLICT (attempt_id) DO UPDATE SET
+    upstream_completed_after_timeout = TRUE,
+    upstream_request_id = COALESCE(NULLIF(old.upstream_request_id,''), EXCLUDED.upstream_request_id)
+WHERE old.account_id = EXCLUDED.account_id AND NOT old.not_sent AND NOT old.cancel_confirmed
+    AND (old.api_key_id IS NULL OR old.timed_out)
+    AND (old.upstream_request_id = '' OR EXCLUDED.upstream_request_id = ''
+        OR old.upstream_request_id = EXCLUDED.upstream_request_id)`,
+		attemptID, accountID, upstreamRequestID)
 }
 
 func (r *settingRepository) ClaimFirstTokenRequest(ctx context.Context, apiKeyID int64, idempotencyHash, payloadHash string) (bool, error) {
@@ -162,11 +213,14 @@ func (r *settingRepository) FirstTokenLocalCost(ctx context.Context, requestID s
 	var amount sql.NullString
 	err = db.QueryRowContext(ctx, `
 SELECT settled.amount::text FROM (
-    SELECT request_id, api_key_id, NULL::bigint AS account_id
+    SELECT COALESCE(ws_request_id,request_id) AS request_id, api_key_id,
+           NULL::bigint AS account_id, created_at AS bound_at
     FROM first_token_relay_bindings
-    WHERE api_key_id = $1 AND attempt_id = $2 AND ($3::text = '' OR request_id = $3)
+    WHERE api_key_id = $1 AND attempt_id = $2
+      AND ($3::text = '' OR request_id = $3 OR ws_request_id = $3)
       AND created_at > NOW() - INTERVAL '24 hours'
-) b CROSS JOIN LATERAL (`+firstTokenSettledCostSQL+`) settled`, apiKeyID, attemptID, requestID).Scan(&amount)
+) b CROSS JOIN LATERAL (`+firstTokenSettledCostSQL+`
+    AND o.created_at >= b.bound_at) settled`, apiKeyID, attemptID, requestID).Scan(&amount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}

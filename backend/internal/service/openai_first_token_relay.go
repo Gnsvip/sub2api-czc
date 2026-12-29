@@ -25,12 +25,13 @@ const firstTokenRelayPath = "/v1/sub2api/first-token"
 const firstTokenRelaySecretEnv = "SUB2API_FIRST_TOKEN_RELAY_SECRET"
 
 type firstTokenEnvelope struct {
-	Action   string `json:"action"`
-	Attempt  string `json:"attempt"`
-	Request  string `json:"request"`
-	Issued   int64  `json:"issued"`
-	Deadline int64  `json:"deadline,omitempty"`
-	Cost     string `json:"cost,omitempty"`
+	Action                string `json:"action"`
+	Attempt               string `json:"attempt"`
+	Request               string `json:"request"`
+	Issued                int64  `json:"issued"`
+	Deadline              int64  `json:"deadline,omitempty"`
+	CompletedAfterTimeout bool   `json:"completed_after_timeout,omitempty"`
+	Cost                  string `json:"cost,omitempty"`
 }
 
 // A normal API key is necessary but not sufficient for relay control. Bind
@@ -140,7 +141,7 @@ func (s *OpenAIGatewayService) acceptFirstTokenPeer(c *gin.Context, key *APIKey,
 		return nil
 	}
 	e, ok := readFirstTokenEnvelope(raw, c.GetHeader("Authorization"), os.Getenv(firstTokenRelaySecretEnv))
-	if !ok || e.Action != "open" || e.Cost != "" {
+	if !ok || e.Action != "open" || e.Cost != "" || e.CompletedAfterTimeout {
 		return ErrFirstTokenInvalidEvidence
 	}
 	end := time.UnixMilli(e.Deadline).Add(-250 * time.Millisecond)
@@ -177,7 +178,7 @@ func (s *OpenAIGatewayService) FirstTokenRelayControl(ctx context.Context, key *
 	}
 	auth, secret := h.Get("Authorization"), os.Getenv(firstTokenRelaySecretEnv)
 	e, ok := readFirstTokenEnvelope(h.Get(firstTokenRelayHeader), auth, secret)
-	if !ok || (e.Action != "timeout" && e.Action != "status") || e.Cost != "" {
+	if !ok || (e.Action != "timeout" && e.Action != "status") || e.Cost != "" || e.CompletedAfterTimeout {
 		return "", ErrFirstTokenInvalidEvidence
 	}
 	if e.Action == "timeout" {
@@ -192,6 +193,7 @@ func (s *OpenAIGatewayService) FirstTokenRelayControl(ctx context.Context, key *
 	if err != nil {
 		return "", err
 	}
+	e.CompletedAfterTimeout, _ = s.settingService.FirstTokenRelayCompleted(ctx, key.ID, e.Attempt)
 	e.Action = "receipt"
 	e.Issued = time.Now().UnixMilli()
 	if confirmed {
@@ -258,7 +260,7 @@ func (s *OpenAIGatewayService) reconcileFirstTokenRelay(target *firstTokenRelayT
 				return
 			}
 		}
-		logger.L().Info("openai.first_token_receipt_unknown", zap.String("attempt_id", e.AttemptID))
+		logger.L().Info("openai.first_token_reconciliation_incomplete", zap.String("attempt_id", e.AttemptID))
 	}()
 }
 func (s *OpenAIGatewayService) readFirstTokenReceipt(target *firstTokenRelayTarget, e FirstTokenAttempt, action string) error {
@@ -294,8 +296,19 @@ func (s *OpenAIGatewayService) readFirstTokenReceipt(target *firstTokenRelayTarg
 	if !ok || reply.Action != "receipt" || reply.Request != query.Request || reply.Attempt != e.AttemptID {
 		return ErrFirstTokenInvalidEvidence
 	}
+	if reply.CompletedAfterTimeout && e.TimedOut {
+		if err := s.settingService.RecordFirstTokenCompletion(ctx, e.AttemptID, e.AccountID, e.UpstreamRequestID); err != nil {
+			logger.L().Warn("openai.first_token_completion_unavailable", zap.String("attempt_id", e.AttemptID))
+		}
+	}
 	if reply.Cost == "" {
 		return errors.New("receipt pending")
 	}
-	return s.settingService.RecordFirstTokenReceipt(ctx, e.AttemptID, e.AccountID, e.UpstreamRequestID, reply.Cost, false)
+	if err := s.settingService.RecordFirstTokenReceipt(ctx, e.AttemptID, e.AccountID, e.UpstreamRequestID, reply.Cost, false); err != nil {
+		return err
+	}
+	if e.TimedOut && !reply.CompletedAfterTimeout {
+		return errors.New("completion unknown")
+	}
+	return nil
 }

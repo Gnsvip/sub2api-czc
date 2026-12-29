@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
 )
 
@@ -24,15 +25,15 @@ type firstTokenAttemptKey struct{}
 // A turn is private to a single inbound streaming Responses request. Neither
 // compatibility retries nor a provider switch can obtain a fresh total budget.
 type firstTokenTurn struct {
-	settings                            *FirstTokenSettings
-	start                               time.Time
-	group, keyID                        int64
-	model, effort, billingID, logicalID string
-	peer                                *firstTokenPeer
-	budgetEnd                           time.Time
-	fixed                               bool
-	movable                             bool
-	sends                               int
+	settings                                            *FirstTokenSettings
+	start                                               time.Time
+	group, keyID                                        int64
+	model, effort, billingID, logicalID, requestedModel string
+	peer                                                *firstTokenPeer
+	budgetEnd                                           time.Time
+	fixed                                               bool
+	movable                                             bool
+	sends                                               int
 }
 
 type firstTokenSend struct {
@@ -42,7 +43,7 @@ type firstTokenSend struct {
 	progress                         atomic.Bool
 	sent, expired, unsent, uncertain bool
 	canceled                         atomic.Bool
-	policy                           string
+	completedLate                    bool
 }
 
 func tokenTurn(ctx context.Context) *firstTokenTurn {
@@ -83,10 +84,10 @@ func (t *firstTokenTurn) expired() bool {
 
 // The queue timer is disarmed before dispatch. Upstream waits use the same
 // absolute deadline and disarm at first progress, never cutting a valid stream.
-func (s *OpenAIGatewayService) PrepareFirstTokenTurn(c *gin.Context, key *APIKey, model string, body []byte) (stopQueue func(), finish func(), err error) {
+func (s *OpenAIGatewayService) PrepareFirstTokenTurn(c *gin.Context, key *APIKey, model, requestedModel string, body []byte) (stopQueue func(), finish func(), err error) {
 	ctx := c.Request.Context()
 	t := &firstTokenTurn{start: time.Now(), settings: s.settingService.firstTokenSettings(ctx), keyID: key.ID,
-		model: model, effort: firstTokenEffort(body, model), billingID: resolveUsageBillingRequestID(ctx, "")}
+		model: model, requestedModel: requestedModel, effort: firstTokenEffort(body, model), billingID: resolveUsageBillingRequestID(ctx, "")}
 	if key.GroupID != nil {
 		t.group = *key.GroupID
 	}
@@ -116,8 +117,11 @@ func (s *OpenAIGatewayService) FirstTokenSession(ctx context.Context, c *gin.Con
 	if t == nil {
 		return ctx
 	}
-	t.movable = FirstTokenTurnMovable(body)
-	if explicitOpenAISessionID(c, body) == "" {
+	stable := explicitOpenAISessionID(c, body) != ""
+	if t.settings != nil && t.settings.RetryEnabled || stable {
+		t.movable = FirstTokenTurnMovable(body)
+	}
+	if !stable {
 		return ctx
 	}
 	return WithFirstTokenAffinity(ctx, key, session, t.model, t.effort, t.movable)
@@ -154,7 +158,7 @@ func (s *OpenAIGatewayService) ForwardFirstTokenTurn(ctx context.Context, c *gin
 		return s.Forward(ctx, c, account, body)
 	}
 	a := &firstTokenSend{turn: t, event: FirstTokenAttempt{AccountID: account.ID, APIKeyID: t.keyID, RequestID: t.billingID,
-		Model: truncateUTF8(t.model, 256), Effort: truncateUTF8(t.effort, 64)}}
+		Model: truncateUTF8(t.model, 256), RequestedModel: truncateUTF8(t.requestedModel, 256), Effort: truncateUTF8(t.effort, 64)}}
 	ctx = context.WithValue(ctx, firstTokenAttemptKey{}, a)
 	result, err := s.Forward(ctx, c, account, body)
 	var fail *UpstreamFailoverError
@@ -168,7 +172,20 @@ func (s *OpenAIGatewayService) ForwardFirstTokenTurn(ctx context.Context, c *gin
 			a.event.UpstreamRequestID = FirstTokenRequestID(account, fail.ResponseHeaders)
 		}
 	}
+	if a.event.UpstreamModel == "" {
+		a.event.UpstreamModel = truncateUTF8(strings.TrimSpace(c.GetString(OpsUpstreamModelKey)), 256)
+	}
 	if result != nil {
+		if result.OpenAIWSMode {
+			a.event.Transport = "ws"
+			if id := strings.TrimSpace(result.RequestID); firstTokenValidID(id, 256) {
+				a.event.RequestID = id
+				a.event.UpstreamRequestID = id
+			}
+		}
+		if model := upstreamSentModel(result.Model, result.UpstreamModel); model != "" {
+			a.event.UpstreamModel = truncateUTF8(model, 256)
+		}
 		if a.event.UpstreamRequestID == "" {
 			a.event.UpstreamRequestID = FirstTokenRequestID(account, result.UpstreamHeaders)
 		}
@@ -180,6 +197,11 @@ func (s *OpenAIGatewayService) ForwardFirstTokenTurn(ctx context.Context, c *gin
 			a.event.FirstTokenMS = &v
 		}
 		a.event.Billable = fail == nil && !a.unsent
+		if a.event.Billable && t.peer != nil && result.OpenAIWSMode && firstTokenValidID(strings.TrimSpace(result.RequestID), 256) {
+			if bindErr := s.settingService.BindFirstTokenRelayWSCharge(ctx, t.billingID, t.keyID, t.peer.id.attempt, strings.TrimSpace(result.RequestID)); bindErr != nil {
+				logger.FromContext(ctx).Warn("openai.first_token_ws_binding_unknown", zap.String("attempt_id", a.event.AttemptID))
+			}
+		}
 		a.event.Completed = err == nil && !result.ClientDisconnect
 	}
 	if a.sent || a.expired {
@@ -205,6 +227,22 @@ func beginFirstTokenSend(ctx context.Context) {
 	t.sends++
 	logger.FromContext(ctx).Debug("openai.first_token_dispatch", zap.String("attempt_id", a.event.AttemptID),
 		zap.String("request_id", t.billingID), zap.Int64("account_id", a.event.AccountID), zap.Bool("retry", a.event.Retry))
+}
+
+// Completion and debit are independent facts. Only an actual terminal
+// frame after a verified notice can confirm this on the inner gateway.
+func observeFirstTokenTerminal(ctx context.Context, event string, data []byte) {
+	if event != "response.completed" && event != "response.done" {
+		return
+	}
+	a := tokenSend(ctx)
+	if a == nil || !a.turn.peer.timedOut() || !gjson.ValidBytes(data) {
+		return
+	}
+	status := gjson.GetBytes(data, "response.status").String()
+	if status == "completed" || (event == "response.completed" && status == "") {
+		a.completedLate = true
+	}
 }
 
 func observeFirstToken(ctx context.Context) {
@@ -259,6 +297,11 @@ func (s *OpenAIGatewayService) finishFirstTokenSend(ctx context.Context, a *firs
 		logger.FromContext(ctx).Info("openai.first_token_attempt", zap.String("attempt_id", e.AttemptID), zap.String("request_id", e.RequestID),
 			zap.String("upstream_request_id", e.UpstreamRequestID), zap.Int64("account_id", e.AccountID), zap.Bool("retry", e.Retry),
 			zap.Bool("cancel_requested", e.CancelRequested), zap.String("reason", e.CanceledReason), zap.Int("consecutive", e.Consecutive))
+	}
+	if a.completedLate && t.peer != nil {
+		if err := s.settingService.ConfirmFirstTokenRelayCompletion(ctx, t.billingID, t.keyID, t.peer.id.attempt); err != nil {
+			logger.FromContext(ctx).Warn("openai.first_token_completion_write_failed", zap.String("attempt_id", e.AttemptID))
+		}
 	}
 	if err := s.settingService.RecordFirstTokenAttempt(ctx, e); err != nil {
 		logger.FromContext(ctx).Warn("openai.first_token_ledger_write_failed", zap.String("attempt_id", e.AttemptID), zap.Error(err))

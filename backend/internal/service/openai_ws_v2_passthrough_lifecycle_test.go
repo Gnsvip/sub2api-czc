@@ -819,6 +819,8 @@ func TestPassthroughLifecycle_FirstOutputTimeoutRemainsBounded(t *testing.T) {
 	clientConn := dialPassthroughLifecycleClient(t, server)
 	defer func() { _ = clientConn.CloseNow() }()
 
+	_, readErr := readPassthroughLifecycleFrame(t, clientConn, 2500*time.Millisecond)
+	require.Equal(t, coderws.StatusGoingAway, coderws.CloseStatus(readErr))
 	select {
 	case err := <-serverErr:
 		var failoverErr *UpstreamFailoverError

@@ -510,7 +510,7 @@ func (cfg WeChatConnectOAuthConfig) AppSecretForMode(mode string) string {
 	return strings.TrimSpace(firstNonEmpty(cfg.OpenAppSecret, cfg.LegacyAppSecret))
 }
 
-// FirstTokenSettings applies to streaming OpenAI HTTP Responses only.
+// FirstTokenSettings applies to OpenAI Responses over HTTP/SSE and WebSocket.
 // nil inherits the next level. An explicit zero disables the deadline.
 type FirstTokenSettings struct {
 	TimeoutSeconds      *int           `json:"timeout_seconds"`

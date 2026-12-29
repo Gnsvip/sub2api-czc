@@ -8,6 +8,9 @@ CREATE TABLE IF NOT EXISTS first_token_attempts (
     request_id VARCHAR(256),
     upstream_request_id VARCHAR(256) NOT NULL DEFAULT '',
     model VARCHAR(256) NOT NULL DEFAULT '',
+    requested_model VARCHAR(256) NOT NULL DEFAULT '',
+    upstream_model VARCHAR(256) NOT NULL DEFAULT '',
+    transport VARCHAR(4) NOT NULL DEFAULT 'http' CHECK (transport IN ('http','ws')),
     effort VARCHAR(64) NOT NULL DEFAULT '',
     first_token_ms BIGINT,
     timed_out BOOLEAN NOT NULL DEFAULT FALSE,
@@ -17,6 +20,8 @@ CREATE TABLE IF NOT EXISTS first_token_attempts (
     not_sent BOOLEAN NOT NULL DEFAULT FALSE,
     billable BOOLEAN NOT NULL DEFAULT FALSE,
     completed BOOLEAN NOT NULL DEFAULT FALSE,
+    -- Separate from the downstream outcome and any settlement evidence.
+    upstream_completed_after_timeout BOOLEAN NOT NULL DEFAULT FALSE,
     consecutive INTEGER NOT NULL DEFAULT 0,
     canceled_reason VARCHAR(96) NOT NULL DEFAULT '',
     upstream_cost NUMERIC(20,8) CHECK (upstream_cost >= 0),
@@ -35,11 +40,15 @@ CREATE TABLE IF NOT EXISTS first_token_relay_bindings (
     api_key_id BIGINT NOT NULL,
     attempt_id VARCHAR(160) NOT NULL,
     request_id VARCHAR(256) NOT NULL,
+    ws_request_id VARCHAR(256),
+    completed_after_timeout BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (api_key_id, attempt_id),
     UNIQUE (api_key_id, request_id)
 );
 CREATE INDEX IF NOT EXISTS idx_first_token_relay_created ON first_token_relay_bindings(created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_first_token_relay_ws_request
+    ON first_token_relay_bindings(api_key_id, ws_request_id) WHERE ws_request_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS first_token_request_claims (
     api_key_id BIGINT NOT NULL,

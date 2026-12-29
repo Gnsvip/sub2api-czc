@@ -1094,11 +1094,11 @@ type GatewayConfig struct {
 	// the 300s global cap without disabling idle failover for other platforms.
 	// After a client disconnect the drain window is capped at 120s.
 	GrokStreamDataIntervalTimeout int `mapstructure:"grok_stream_data_interval_timeout"`
-	// OpenAIFirstOutputTimeoutSeconds: native HTTP Responses 首个语义输出超时（秒），0表示禁用。
+	// OpenAIFirstOutputTimeoutSeconds: 非透传 Responses 首个语义输出超时覆盖值（秒），0 表示继承。
 	OpenAIFirstOutputTimeoutSeconds int `mapstructure:"openai_first_output_timeout_seconds"`
-	// StreamFirstTokenTimeout: HTTP 语义首字超时（秒）。0 表示关闭。WebSocket 不使用该值。
+	// StreamFirstTokenTimeout: HTTP/SSE 和 WebSocket 共用的语义首字超时（秒）。0 表示关闭。
 	StreamFirstTokenTimeout int `mapstructure:"stream_first_token_timeout"`
-	// StreamHighEffortFirstTokenTimeout is HTTP-only and never changes WS deadlines.
+	// StreamHighEffortFirstTokenTimeout: HTTP/SSE 和 WebSocket 高推理首字超时（秒）。
 	StreamHighEffortFirstTokenTimeout *int `mapstructure:"stream_high_effort_first_token_timeout"`
 	// OpenAINearLimitMaxConcurrency caps effective concurrency/load-factor for 95% near-limit OpenAI accounts.
 	OpenAINearLimitMaxConcurrency int `mapstructure:"openai_near_limit_max_concurrency"`
@@ -1109,7 +1109,7 @@ type GatewayConfig struct {
 	// OpenAINearLimitTTFTBackoffSeconds is the in-process TTFT backoff after a slow first token.
 	OpenAINearLimitTTFTBackoffSeconds int `mapstructure:"openai_near_limit_ttft_backoff_seconds"`
 	// OpenAIHighEffortFirstOutputTimeoutSeconds: high/xhigh/max 推理的首个语义输出超时（秒）。
-	// 0 表示回退到 OpenAIFirstOutputTimeoutSeconds。
+	// 0 表示沿用当前通道的默认首字超时。
 	OpenAIHighEffortFirstOutputTimeoutSeconds int `mapstructure:"openai_high_effort_first_output_timeout_seconds"`
 	// 请求体最大字节数，用于网关请求体大小限制
 	MaxBodySize int64 `mapstructure:"max_body_size"`

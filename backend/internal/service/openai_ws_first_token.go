@@ -4,18 +4,22 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 // A response.create has a single absolute deadline. Transport activity such as
 // response.created, in_progress and ping frames must not extend it.
 type openAIWSFirstTokenGuard struct {
-	start         time.Time
-	deadline      time.Time
-	model, effort string
-	progress      bool
+	start                        time.Time
+	deadline                     time.Time
+	model, upstreamModel, effort string
+	progress                     bool
 }
 
 func (s *OpenAIGatewayService) wsFirstTokenGuard(ctx context.Context, c *gin.Context, account *Account, start time.Time, model, effort string) openAIWSFirstTokenGuard {
@@ -42,9 +46,68 @@ func (g *openAIWSFirstTokenGuard) observe(ctx context.Context, event string, fra
 	if g.progress || event == "" || event == "error" || event == "response.failed" || event == "response.incomplete" || event == "response.cancelled" || event == "response.canceled" {
 		return
 	}
-	if event == "response.completed" || event == "response.done" || openAIStreamDataStartsClientOutput(openAIWSPayloadStringView(frame), event) || openAIStreamDataStartsVisibleOutput(openAIWSPayloadStringView(frame), event) {
+	if openAIWSStartsFirstOutput(frame, event) {
 		g.progress = true
 		observeFirstToken(ctx)
+	}
+}
+
+func openAIWSStartsFirstOutput(frame []byte, event string) bool {
+	data := openAIWSPayloadStringView(frame)
+	// A delta with no content is just a preamble, including extension types
+	// that the HTTP client-output classifier cannot yet recognize.
+	if strings.HasSuffix(event, ".delta") {
+		return openAIStreamDataStartsVisibleOutput(data, event)
+	}
+	if !strings.HasPrefix(event, "response.") {
+		return false
+	}
+	return openAIStreamDataStartsClientOutput(data, event) || openAIStreamDataStartsVisibleOutput(data, event)
+}
+
+// Native WS connections can carry many turns. Match RecordUsage's WS ID
+// selection; the handshake x-request-id identifies a connection, not a turn.
+// No usage, payment, relay receipt or cancellation acknowledgement is inferred.
+func (s *OpenAIGatewayService) recordWSFirstTokenException(ctx context.Context, c *gin.Context, account *Account, g openAIWSFirstTokenGuard, responseID string, sent, timeout bool) {
+	if account == nil || account.Platform != PlatformOpenAI {
+		return
+	}
+	responseID = strings.TrimSpace(responseID)
+	if !firstTokenValidID(responseID, 256) {
+		responseID = ""
+	}
+	if a := tokenSend(ctx); a != nil {
+		// HTTP -> WS has its own attempt and finalizer. Do not insert twice.
+		a.event.Transport = "ws"
+		if responseID != "" {
+			a.event.RequestID = responseID
+			a.event.UpstreamRequestID = responseID
+		}
+		return
+	}
+	apiKeyID := getAPIKeyIDFromContext(c)
+	if apiKeyID <= 0 || account.ID <= 0 || s == nil || s.settingService == nil {
+		return
+	}
+	e := FirstTokenAttempt{
+		AttemptID: uuid.NewString(), RequestID: responseID, UpstreamRequestID: responseID,
+		AccountID: account.ID, APIKeyID: apiKeyID, Model: truncateUTF8(g.model, 256), Effort: truncateUTF8(g.effort, 64),
+		Transport: "ws", RequestedModel: truncateUTF8(g.model, 256), UpstreamModel: truncateUTF8(g.upstreamModel, 256),
+		TimedOut: timeout, NotSent: !sent, CancelRequested: sent && timeout,
+	}
+	if e.RequestID == "" {
+		e.RequestID = resolveUsageBillingRequestID(ctx, "")
+	}
+	switch {
+	case !sent:
+		e.CanceledReason = "before_dispatch"
+	case timeout:
+		e.CanceledReason = "first_token_timeout"
+	default:
+		e.CanceledReason = "delivery_unknown"
+	}
+	if err := s.settingService.RecordFirstTokenAttempt(ctx, e); err != nil {
+		logger.FromContext(ctx).Warn("openai.first_token_ledger_write_failed", zap.String("attempt_id", e.AttemptID), zap.Error(err))
 	}
 }
 
@@ -71,6 +134,7 @@ func (s *OpenAIGatewayService) wsFirstTokenTimeout(ctx context.Context, c *gin.C
 		fmt.Sprintf(" sent=%t cancel_requested=%t interrupt_written=%t retry_allowed=false response_id=%q", sent, sent, interrupted, truncateUTF8(responseID, maxUsageUpstreamRequestIDLen)))
 	err.NextAccountAction = NextAccountStop
 	err.Reason = OpenAIHTTPFirstTokenTimeoutReason
+	s.recordWSFirstTokenException(ctx, c, account, g, responseID, sent, true)
 	return err
 }
 

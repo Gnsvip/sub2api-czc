@@ -635,12 +635,17 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		payloadBytes = len(frameBytes)
 	}
 	guard := s.wsFirstTokenGuard(ctx, c, account, startTime, originalModel, firstTokenEffort(bodyRaw, originalModel))
+	guard.upstreamModel = mappedModel
 	writeTimeout := guard.limit(s.openAIWSWriteTimeout())
 	if writeTimeout <= 0 {
 		cleanExit = true
 		return nil, s.wsFirstTokenTimeout(ctx, c, account, lease, guard, nil, false)
 	}
 	beginFirstTokenSend(ctx)
+	if a := tokenSend(ctx); a != nil {
+		a.event.Transport = "ws"
+		a.event.UpstreamModel = truncateUTF8(mappedModel, 256)
+	}
 	var writeErr error
 	if len(frameBytes) > 0 {
 		writeErr = lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(frameBytes), writeTimeout)
@@ -1050,6 +1055,7 @@ readLoop:
 			continue
 		}
 		guard.observe(ctx, eventType, message)
+		observeFirstTokenTerminal(ctx, eventType, message)
 		if deltaApplied && eventType == "response.completed" {
 			status := gjson.GetBytes(message, "response.status").String()
 			deltaSucceeded = (status == "" || status == "completed") && gjson.GetBytes(message, "response.error").Type != gjson.JSON && gjson.GetBytes(message, "error").Type != gjson.JSON

@@ -1324,11 +1324,23 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				effort = *requestedReasoningEffort
 			}
 			guard = s.wsFirstTokenGuard(ctx, c, account, turnStart, originalModel, effort)
+			guard.upstreamModel = strings.TrimSpace(gjson.GetBytes(upstreamPayload, "model").String())
 			deadlineTurn = turn
 		}
 		timeoutTurn := func(sent bool) error {
 			s.wsFirstTokenTimeout(ctx, c, account, lease, guard, turnInterrupt, sent)
-			return wrapOpenAIWSIngressTurnError("first_token_timeout", NewOpenAIWSClientCloseError(coderws.StatusGoingAway, "upstream produced no semantic output; please reconnect", nil), true)
+			return wrapOpenAIWSIngressTurnError("first_token_timeout", NewOpenAIWSClientCloseError(coderws.StatusGoingAway, "upstream produced no semantic output; please reconnect", nil), wroteDownstream)
+		}
+		transportFailure := func(stage string, cause error) error {
+			if !guard.deadline.IsZero() && !guard.progress && !turnInterrupt.requested {
+				// No response does not prove that response.create was undelivered.
+				// Preserve the real downstream state without allowing a replay.
+				if ctx.Err() == nil {
+					s.recordWSFirstTokenException(ctx, c, account, guard, turnInterrupt.responseID, true, false)
+				}
+				stage = "delivery_unknown"
+			}
+			return wrapOpenAIWSIngressTurnError(stage, cause, wroteDownstream || turnInterrupt.requested || guard.progress)
 		}
 		writeTimeout := guard.limit(s.openAIWSWriteTimeout())
 		if writeTimeout <= 0 {
@@ -1339,11 +1351,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if ctx.Err() == nil && guard.expired() {
 				return nil, timeoutTurn(true)
 			}
-			return nil, wrapOpenAIWSIngressTurnError(
-				"write_upstream",
-				fmt.Errorf("write upstream websocket request: %w", err),
-				!guard.deadline.IsZero(),
-			)
+			return nil, transportFailure("write_upstream", fmt.Errorf("write upstream websocket request: %w", err))
 		}
 		if debugEnabled {
 			logOpenAIWSModeDebug(
@@ -1480,7 +1488,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					turnInterruptFailure = NewOpenAIWSClientCloseError(coderws.StatusProtocolError, "websocket interruption acknowledgement missing", readErr)
 					return settledTerminal(), nil
 				}
-				return nil, wrapOpenAIWSIngressTurnError("read_upstream", fmt.Errorf("read upstream websocket event: %w", readErr), wroteDownstream || turnInterrupt.requested || !guard.deadline.IsZero())
+				return nil, transportFailure("read_upstream", fmt.Errorf("read upstream websocket event: %w", readErr))
 			}
 			if normalized, changed := normalizeCompletedImageGenerationStatus(upstreamMessage); changed {
 				upstreamMessage = normalized

@@ -1582,14 +1582,16 @@ export interface StreamTimeoutSettings {
   threshold_window_minutes: number;
 }
 
-/**
- * Get stream timeout settings
- * @returns Stream timeout settings
- */
-export interface FirstTokenStats {
+interface FirstTokenTarget {
   account_id: number;
   model: string;
+  requested_model: string;
+  upstream_model: string;
+  transport: "http" | "ws" | "";
   effort: string;
+}
+
+export interface FirstTokenStats extends FirstTokenTarget {
   attempts: number;
   timeouts: number;
   cancel_requested: number;
@@ -1604,18 +1606,18 @@ export interface FirstTokenStats {
   local_confirmed: number;
   unknown_costs: number;
   upstream_cost: string | null;
+  upstream_unbilled_cost: string | null;
+  upstream_completed_after_timeout: number;
   local_cost: string | null;
   retry_cost: string | null;
 }
 
-export interface FirstTokenAttempt {
+export interface FirstTokenAttempt extends FirstTokenTarget {
   attempt_id: string;
   request_id: string;
   upstream_request_id: string;
-  account_id: number;
-  model: string;
-  effort: string;
   timed_out: boolean;
+  upstream_completed_after_timeout: boolean;
   cancel_requested: boolean;
   cancel_confirmed: boolean;
   retry: boolean;
@@ -1641,6 +1643,10 @@ export async function getFirstTokenMetrics(): Promise<FirstTokenMetrics> {
   return data;
 }
 
+/**
+ * Get stream timeout settings
+ * @returns Stream timeout settings
+ */
 export async function getStreamTimeoutSettings(): Promise<StreamTimeoutSettings> {
   const { data } = await apiClient.get<StreamTimeoutSettings>(
     "/admin/settings/stream-timeout",

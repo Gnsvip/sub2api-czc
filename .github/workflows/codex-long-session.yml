@@ -1,0 +1,27 @@
+name: Codex long session
+on:
+  push:
+    branches: ['feature/codex-long-session']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: codex-long-session-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Probe Codex against a loopback provider
+        run: |
+          npm install --prefix "$RUNNER_TEMP/client" --ignore-scripts @openai/codex@0.179.0
+          export PATH="$RUNNER_TEMP/client/node_modules/.bin:$PATH"
+          codex --version
+          python3 tools/codex_long_session_probe.py | tee -a "$GITHUB_STEP_SUMMARY"

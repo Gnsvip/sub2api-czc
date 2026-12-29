@@ -2348,7 +2348,7 @@ func TestOpsErrorLoggerMiddleware_UpstreamStreamTransportErrorsAttributedToProvi
 			setupOpsErrorLogTestQueue(t, 2)
 			gin.SetMode(gin.TestMode)
 
-			ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil)
 			router := gin.New()
 			router.Use(OpsErrorLoggerMiddleware(ops))
 			router.POST("/v1/responses", func(c *gin.Context) {

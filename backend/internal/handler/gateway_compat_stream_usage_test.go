@@ -256,7 +256,7 @@ func TestGatewayMessages_UpstreamCutAfterContentSendsOneErrorEvent(t *testing.T)
 				concurrencyHelper: NewConcurrencyHelper(service.NewConcurrencyService(&fakeConcurrencyCache{}), SSEPingFormatClaude, 0),
 			}
 			router := gin.New()
-			router.Use(OpsErrorLoggerMiddleware(service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)))
+			router.Use(OpsErrorLoggerMiddleware(service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil)))
 			router.POST("/v1/messages", func(c *gin.Context) {
 				c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: 9312, UserID: 9313, GroupID: &groupID, Group: group, User: &service.User{ID: 9313, Balance: 100}})
 				c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 9313})

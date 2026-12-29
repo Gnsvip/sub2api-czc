@@ -231,8 +231,8 @@ func newForgotPasswordTestHandler(t *testing.T, settingValues map[string]string)
 		},
 	}
 
-	authSvc := service.NewAuthService(nil, userRepo, nil, nil, cfg, settingSvc, emailSvc, nil, emailQueue, nil, nil, nil, nil)
-	h := NewAuthHandler(cfg, authSvc, nil, settingSvc, nil, nil, nil, nil)
+	authSvc := service.NewAuthService(nil, userRepo, nil, nil, cfg, settingSvc, emailSvc, nil, emailQueue, nil, nil, nil)
+	h := NewAuthHandler(cfg, authSvc, nil, settingSvc, nil, nil, nil)
 	return h, captured
 }
 

@@ -138,7 +138,7 @@ func TestGatewayEnsureForwardErrorResponse_OneErrorEvent(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, %d bytes a write", tc.name, size), func(t *testing.T) {
 				setupOpsErrorLogTestQueue(t, 2)
 				router := gin.New()
-				router.Use(OpsErrorLoggerMiddleware(service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)))
+				router.Use(OpsErrorLoggerMiddleware(service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil)))
 				router.POST(EndpointMessages, func(c *gin.Context) {
 					c.Header("Content-Type", "text/event-stream")
 					for chunk := range slices.Chunk([]byte(tc.written), size) {

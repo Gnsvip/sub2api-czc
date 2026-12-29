@@ -424,6 +424,41 @@ onUnmounted(() => {
   @apply transition-colors duration-150;
 }
 
+/* A trigger beside a label may be too far right to anchor the full panel. */
+@media (max-width: 639px) {
+  .date-picker-dropdown {
+    position: fixed;
+    inset: 1rem;
+    margin: auto;
+    min-width: 0;
+    max-width: 24rem;
+    height: fit-content;
+    max-height: calc(100% - 2rem);
+    max-height: calc(100dvh - 2rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .date-picker-field,
+  .date-picker-input {
+    min-width: 0;
+  }
+
+  .date-picker-apply {
+    @apply min-h-10 w-full;
+  }
+}
+
+@media (max-width: 389px) {
+  .date-picker-custom {
+    @apply flex-col items-stretch;
+  }
+
+  .date-picker-separator {
+    display: none;
+  }
+}
+
 /* Dropdown animation */
 .date-picker-dropdown-enter-active,
 .date-picker-dropdown-leave-active {

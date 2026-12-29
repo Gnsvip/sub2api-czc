@@ -131,6 +131,9 @@ func (s *OpenAIGatewayService) getStickySessionAccountID(ctx context.Context, gr
 
 	accountID, err := s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), primaryKey)
 	if err == nil && accountID > 0 {
+		if a := firstTokenAffinityFrom(ctx); a != nil && a.group == derefGroupID(groupID) && a.session == sessionHash {
+			a.original.CompareAndSwap(0, accountID)
+		}
 		return accountID, nil
 	}
 	if !s.openAISessionHashReadOldFallbackEnabled() {
@@ -160,6 +163,20 @@ func (s *OpenAIGatewayService) setStickySessionAccountID(ctx context.Context, gr
 		a.pending = &firstTokenStickyWrite{service: s, account: accountID, ttl: ttl}
 		a.mu.Unlock()
 		return nil
+	}
+	// A request queued on A before another turn finished moving to B
+	// may only refresh A if it is still the owner. Preserve hard failover.
+	if a := firstTokenAffinityFrom(ctx); a != nil && a.group == derefGroupID(groupID) && a.session == sessionHash && a.original.Load() == accountID {
+		if cache, ok := s.cache.(GatewayStickySessionCompareCache); ok {
+			bound, err := cache.CompareAndBindSessionAccountID(ctx, a.group, s.openAISessionCacheKey(sessionHash), accountID, nil, ttl)
+			if err != nil || !bound {
+				return err
+			}
+			if legacy := s.openAILegacySessionCacheKey(ctx, sessionHash); s.openAISessionHashDualWriteOldEnabled() && legacy != "" {
+				_, err = cache.CompareAndBindSessionAccountID(ctx, a.group, legacy, accountID, nil, s.openAIStickyLegacyTTL(ttl))
+			}
+			return err
+		}
 	}
 	return s.persistStickySessionAccountID(ctx, groupID, sessionHash, accountID, ttl)
 }

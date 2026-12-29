@@ -119,3 +119,20 @@ func TestOpenAIFirstTokenAffinitySelection(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenAIFirstTokenAffinityLateLocalTimeout(t *testing.T) {
+	key := &APIKey{ID: 932, UserID: 713}
+	request := func() context.Context {
+		return WithFirstTokenAffinity(context.Background(), key, t.Name(), "test", "high", true)
+	}
+	older := context.WithValue(request(), firstTokenTurnKey{}, &firstTokenTurn{start: time.Now().Add(-time.Second)})
+	require.Zero(t, RecordFirstTokenAffinity(request(), 1, false))
+	require.Zero(t, RecordFirstTokenAffinity(older, 1, true))
+	require.Equal(t, 1, RecordFirstTokenAffinity(request(), 1, true))
+	require.Nil(t, firstTokenPreferredExclusions(request(), nil, t.Name(), "test", nil))
+	require.Equal(t, 2, RecordFirstTokenAffinity(request(), 1, true))
+	guardian := context.WithValue(request(), openAIGuardianParentAffinityContextKey{}, openAIGuardianParentAffinity{currentSessionHash: t.Name()})
+	require.Nil(t, firstTokenPreferredExclusions(guardian, nil, t.Name(), "test", nil))
+	require.NotEmpty(t, firstTokenPreferredExclusions(request(), nil, t.Name(), "test", nil))
+	RecordFirstTokenAffinity(request(), 1, false)
+}

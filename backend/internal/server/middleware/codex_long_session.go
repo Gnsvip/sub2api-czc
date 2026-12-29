@@ -385,10 +385,36 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 	if n >= p.StatsMiB<<20 {
 		stats := &requestmodel.ResponseInputStats{}
 		c.Set(codexInputStatsKey, stats)
+		r = r.WithContext(service.WithCodexInputStats(r.Context(), stats))
 		defer func() { sample.HistoryImages = stats.HistoryImageBytes }()
 	}
 	sample.Soft = n >= p.SoftMiB<<20 && !sample.Compact && n <= p.HardMiB<<20 && !service.CodexCompactionHint(doc)
 	session = codexTurnSession(c)
+	// Some clients reinstall user images together with a new checkpoint.
+	// If this exact set has already failed the ordinary size check, a second
+	// paid V2 compaction won't make those same retained bytes fit.
+	if extended && !explicit && session != "" && n <= p.RecoveryMiB<<20 {
+		if fingerprint, ok := service.CodexRetainedImagesKey(doc, threshold); ok {
+			digest := codexDigest(key, "retained-images", session, string(fingerprint[:]))
+			block := !sample.Compact
+			if block {
+				a.window(digest, n)
+			} else {
+				a.mu.Lock()
+				entry := a.windows[digest]
+				block = entry != nil && entry.until.After(time.Now())
+				a.mu.Unlock()
+			}
+			if block {
+				sample.Rejected, sample.Duplicate = true, sample.Compact
+				c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": gin.H{
+					"type": "invalid_request_error", "code": "retained_images_too_large",
+					"message": "Codex kept the original user images after compaction. Do not repeat /compact. Keep the original thread and resume a smaller copy or start a new thread with the required images.",
+				}})
+				return
+			}
+		}
+	}
 	if extended && (n > p.RecoveryMiB<<20 || limits.RawBytes > p.RecoveryMiB<<20 || !sample.Compact || !service.IsCodexRecoveryEnvelope(doc, explicit)) {
 		sample.Rejected = true
 		rejectCodexSize(c)

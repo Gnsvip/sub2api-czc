@@ -82,12 +82,69 @@ type firstTokenPeer struct {
 	mu      sync.Mutex
 	timeout bool
 	cancel  func()
+	late    *firstTokenLateDisconnect
+}
+
+// The outer relay closes its data stream before sending the signed timeout
+// notice. Retain only pre-output disconnects while the two notice attempts
+// can race cleanup. They must never consume slots reserved for active peers.
+const (
+	firstTokenLateTTL   = 15 * time.Second
+	firstTokenLateLimit = 4096
+)
+
+type firstTokenLateDisconnect struct {
+	scope   firstTokenScope
+	account int64
+	started time.Time
+	until   time.Time
 }
 
 var firstTokenPeers = struct {
 	sync.Mutex
 	active map[firstTokenPeerKey]*firstTokenPeer
-}{active: make(map[firstTokenPeerKey]*firstTokenPeer)}
+	recent map[firstTokenPeerKey]*firstTokenPeer
+}{
+	active: make(map[firstTokenPeerKey]*firstTokenPeer),
+	recent: make(map[firstTokenPeerKey]*firstTokenPeer),
+}
+
+func (p *firstTokenPeer) rememberDisconnect(ctx context.Context, account int64, started time.Time) {
+	if p == nil || account <= 0 || started.IsZero() {
+		return
+	}
+	a := firstTokenAffinityFrom(ctx)
+	if a == nil {
+		return
+	}
+	p.mu.Lock()
+	if p.late != nil {
+		p.mu.Unlock()
+		return
+	}
+	sample := &firstTokenLateDisconnect{
+		scope: a.scope, account: account,
+		started: started, until: time.Now().Add(firstTokenLateTTL),
+	}
+	p.late = sample
+	confirmed := p.timeout
+	p.mu.Unlock()
+	// Exactly the second arrival records: either expire below, or this
+	// disconnect if the notice raced the caller's earlier timedOut check.
+	if confirmed {
+		sample.record(p.id)
+	}
+}
+
+func (d *firstTokenLateDisconnect) record(id firstTokenPeerKey) {
+	if d == nil || !time.Now().Before(d.until) {
+		return
+	}
+	// Preserve the original attempt and bill. Only future selection changes.
+	count := firstTokenHistoryCache.recordAt(d.scope, d.account, true, d.started, time.Now())
+	logger.L().Info("openai.first_token_late_timeout", zap.String("relay_attempt_id", id.attempt),
+		zap.Int64("account_id", d.account), zap.Int("consecutive", count))
+}
 
 func (p *firstTokenPeer) release() {
 	if p == nil {
@@ -96,6 +153,19 @@ func (p *firstTokenPeer) release() {
 	firstTokenPeers.Lock()
 	if firstTokenPeers.active[p.id] == p {
 		delete(firstTokenPeers.active, p.id)
+		p.mu.Lock()
+		p.cancel = nil // No transport, attempt, context or request body survives cleanup.
+		if p.late != nil && !p.timeout && len(firstTokenPeers.recent) < firstTokenLateLimit {
+			firstTokenPeers.recent[p.id] = p
+			time.AfterFunc(time.Until(p.late.until), func() {
+				firstTokenPeers.Lock()
+				if firstTokenPeers.recent[p.id] == p {
+					delete(firstTokenPeers.recent, p.id)
+				}
+				firstTokenPeers.Unlock()
+			})
+		}
+		p.mu.Unlock()
 	}
 	firstTokenPeers.Unlock()
 }
@@ -109,13 +179,17 @@ func (p *firstTokenPeer) timedOut() bool {
 }
 func (p *firstTokenPeer) expire() {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if !p.timeout {
-		p.timeout = true
-		if p.cancel != nil {
-			p.cancel()
-		}
+	if p.timeout {
+		p.mu.Unlock()
+		return
 	}
+	p.timeout = true
+	if p.cancel != nil {
+		p.cancel()
+	}
+	sample := p.late
+	p.mu.Unlock()
+	sample.record(p.id)
 }
 func (p *firstTokenPeer) watch(cancel context.CancelFunc, a *firstTokenSend) func() {
 	if p == nil {
@@ -150,7 +224,7 @@ func (s *OpenAIGatewayService) acceptFirstTokenPeer(c *gin.Context, key *APIKey,
 	}
 	p := &firstTokenPeer{id: firstTokenPeerKey{key.ID, e.Attempt}, end: end, request: e.Request}
 	firstTokenPeers.Lock()
-	if len(firstTokenPeers.active) >= 16384 || firstTokenPeers.active[p.id] != nil {
+	if len(firstTokenPeers.active) >= 16384 || firstTokenPeers.active[p.id] != nil || firstTokenPeers.recent[p.id] != nil {
 		firstTokenPeers.Unlock()
 		return ErrFirstTokenEvidenceConflict
 	}
@@ -182,8 +256,12 @@ func (s *OpenAIGatewayService) FirstTokenRelayControl(ctx context.Context, key *
 		return "", ErrFirstTokenInvalidEvidence
 	}
 	if e.Action == "timeout" {
+		id := firstTokenPeerKey{key.ID, e.Attempt}
 		firstTokenPeers.Lock()
-		p := firstTokenPeers.active[firstTokenPeerKey{key.ID, e.Attempt}]
+		p := firstTokenPeers.active[id]
+		if p == nil {
+			p = firstTokenPeers.recent[id]
+		}
 		firstTokenPeers.Unlock()
 		if p != nil && p.request == e.Request {
 			p.expire()

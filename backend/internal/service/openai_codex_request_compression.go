@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -24,10 +25,34 @@ const codexRequestContentEncoding = "zstd"
 // send, after any body rewrites. Empty Encoding keeps the old zstd and host
 // gzip switches intact. "identity" explicitly overrides both.
 type CodexHTTPTransfer struct {
-	AccountID      int64
-	Encoding       string
-	OriginalBytes  int64
-	LegacyDuration time.Duration
+	AccountID         int64
+	Encoding          string
+	OriginalBytes     int64
+	LegacyDuration    time.Duration
+	LargeImageHistory bool
+}
+
+type codexInputStatsKey struct{}
+
+// WithCodexInputStats shares the scalar-only observer filled by the subsequent
+// field check. Upstream selection reads it after validation, with no additional
+// body pass, image cache, or decoding of potentially large data URLs.
+func WithCodexInputStats(ctx context.Context, stats *requestmodel.ResponseInputStats) context.Context {
+	return context.WithValue(ctx, codexInputStatsKey{}, stats)
+}
+
+func useCodexImageWindow(req *http.Request, account *Account) bool {
+	if !account.IsOpenAIApiKey() || !codexHTTP(req.Context()).large || req.ContentLength < 2<<20 {
+		return false
+	}
+	stats, _ := req.Context().Value(codexInputStatsKey{}).(*requestmodel.ResponseInputStats)
+	if stats == nil || stats.HistoryImageCount < 2 || stats.HistoryImageBytes < 2<<20 {
+		return false
+	}
+	base := strings.TrimSpace(account.GetCredential("base_url"))
+	upstream, err := url.Parse(base)
+	return err == nil && upstream.Host != "" && !isOfficialOpenAIModelsBaseURL(base) &&
+		strings.EqualFold(upstream.Scheme, req.URL.Scheme) && strings.EqualFold(upstream.Host, req.URL.Host)
 }
 
 type codexHTTPTransferKey struct{}
@@ -67,6 +92,7 @@ func newCodexHTTPTransfer(req *http.Request, account *Account) *CodexHTTPTransfe
 			}
 		case "gzip", "zstd":
 			transfer.Encoding = mode
+			transfer.LargeImageHistory = mode == "zstd" && useCodexImageWindow(req, account)
 		}
 	}
 	return transfer

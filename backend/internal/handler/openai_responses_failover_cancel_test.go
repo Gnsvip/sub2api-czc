@@ -20,9 +20,13 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/repository"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -64,6 +68,11 @@ func newOpenAIResponsesFailoverTestHandler(t *testing.T, upstream service.HTTPUp
 
 func newResponsesHandlerWithTimeoutSettings(t *testing.T, upstream service.HTTPUpstream, settings *service.SettingService) *OpenAIGatewayHandler {
 	t.Helper()
+	return newFirstTokenSessionHandler(t, upstream, settings, nil)
+}
+
+func newFirstTokenSessionHandler(t *testing.T, upstream service.HTTPUpstream, settings *service.SettingService, cache service.GatewayCache) *OpenAIGatewayHandler {
+	t.Helper()
 	accounts := []service.Account{
 		{
 			ID:          1,
@@ -99,7 +108,7 @@ func newResponsesHandlerWithTimeoutSettings(t *testing.T, upstream service.HTTPU
 		nil,
 		nil,
 		nil,
-		nil,
+		cache,
 		cfg,
 		nil,
 		nil,
@@ -596,4 +605,112 @@ func TestOpenAIResponsesFirstTokenRelayNeverAcceptsUserContent(t *testing.T) {
 		h.FirstTokenRelayControl(c)
 		require.Equal(t, http.StatusNotFound, c.Writer.Status())
 	}
+}
+
+// The handler, SSE deadline, scheduler, sticky cache and Lua lease all run
+// together. Each logical turn has its own context and only one HTTP send.
+func TestOpenAIResponsesFirstTokenHandoff(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	cache := repository.NewGatewayCache(client)
+	policy := `{"first_token":{"timeout_seconds":2,"retry_enabled":true}}`
+	settings := service.NewSettingService(&staticHandlerSettingRepo{values: map[string]string{service.SettingKeyStreamTimeoutSettings: policy}}, &config.Config{})
+	timeout := false
+	upstream := &imageDialUpstream{}
+	upstream.attempt = func(req *http.Request, id int64) (*http.Response, error) {
+		if timeout {
+			select {
+			case <-req.Context().Done():
+				return nil, req.Context().Err()
+			case <-time.After(5 * time.Second):
+				return nil, fmt.Errorf("header deadline did not cancel transport")
+			}
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(openAIPassthroughKeepaliveSuccessSSE))}, nil
+	}
+	h := newFirstTokenSessionHandler(t, upstream, settings, cache)
+	session := uuid.NewString()
+	turn := func(slow bool, expected int64) {
+		t.Helper()
+		timeout = slow
+		c, rec, _ := newOpenAIPassthroughKeepaliveContext(t)
+		v, _ := c.Get(string(middleware2.ContextKeyAPIKey))
+		v.(*service.APIKey).UserID = 100
+		c.Request.Header.Set("session_id", session)
+		size := len(upstream.calls)
+		h.Responses(c)
+		t.Logf("turn=%d sent=%v timeout=%v", size+1, upstream.calls[size:], slow)
+		require.Equal(t, []int64{expected}, upstream.calls[size:], rec.Body.String())
+		if slow {
+			require.NotContains(t, rec.Body.String(), "response.completed")
+		} else {
+			require.Contains(t, rec.Body.String(), "response.completed")
+		}
+	}
+	turn(false, 1)
+	turn(true, 1)
+	turn(false, 1) // success resets the first isolated timeout
+	turn(true, 1)
+	turn(true, 1)
+	turn(false, 2)
+	turn(false, 2)
+	turn(true, 2)
+	turn(true, 2)
+	turn(false, 2) // session-wide cooldown
+}
+
+func TestOpenAIResponsesFirstTokenHandoffAfterLargeTurns(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	cache := repository.NewGatewayCache(client)
+	settings := service.NewSettingService(&staticHandlerSettingRepo{values: map[string]string{service.SettingKeyStreamTimeoutSettings: `{"first_token":{"timeout_seconds":60,"retry_enabled":true}}`}}, &config.Config{})
+	h := newFirstTokenSessionHandler(t, &imageDialUpstream{}, settings, cache)
+	const model = "gpt-5.1"
+	session := uuid.NewString()
+	const group = int64(3135)
+	require.NoError(t, cache.SetSessionAccountID(t.Context(), group, "openai:"+session, 1, time.Hour))
+	turn := func(body []byte, requested, turnState string, sample int, want int64) {
+		t.Helper()
+		c, _, _ := newOpenAIPassthroughKeepaliveContext(t)
+		v, _ := c.Get(string(middleware2.ContextKeyAPIKey))
+		key := v.(*service.APIKey)
+		key.UserID = 100
+		c.Request.Header.Set("session_id", session)
+		c.Request.Header.Set("x-codex-turn-state", turnState)
+		stop, finish, err := h.gatewayService.PrepareFirstTokenTurn(c, key, model, requested, body)
+		require.NoError(t, err)
+		defer finish()
+		stop()
+		ctx := h.gatewayService.FirstTokenSession(c.Request.Context(), c, key, session, body)
+		pick, _, err := h.gatewayService.SelectAccountWithScheduler(ctx, key.GroupID, "", session, model, nil, service.OpenAIUpstreamTransportAny, false)
+		require.NoError(t, err)
+		require.NotNil(t, pick)
+		if pick.ReleaseFunc != nil {
+			defer pick.ReleaseFunc()
+		}
+		require.Equal(t, want, pick.Account.ID)
+		if sample > 0 {
+			require.Equal(t, sample, service.RecordFirstTokenAffinity(ctx, want, true))
+		}
+		// No completed reply here. Selection must not commit a new owner.
+		got, err := cache.GetSessionAccountID(ctx, group, "openai:"+session)
+		require.NoError(t, err)
+		require.Equal(t, int64(1), got)
+	}
+	// Long multimodal turns still count. Only the NEXT payload must be portable.
+	image := bytes.NewBuffer(make([]byte, 0, 27_000_000))
+	image.WriteString(`{"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,`)
+	image.Write(bytes.Repeat([]byte("A"), 26_990_000))
+	image.WriteString(`"}]}],"stream":true}`)
+	turn(image.Bytes(), model, "", 1, 1)
+	turn(image.Bytes(), model, "", 2, 1)
+	turn(image.Bytes(), model, "", 0, 1)
+	turn([]byte(`{"input":"continue","previous_response_id":"resp_prev"}`), model, "", 0, 1)
+	plain := []byte(`{"input":"continue","stream":true}`)
+	turn(plain, "codex-auto-review", "", 0, 1)
+	turn(plain, model, "state", 0, 1)
+	turn(plain, model, "", 0, 2)
+	turn(plain, model, "", 0, 2) // incomplete handoff released the lease
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tidwall/gjson"
@@ -23,9 +24,11 @@ const (
 )
 
 type firstTokenScope [sha256.Size]byte
+type firstTokenSessionScope [sha256.Size]byte
 type firstTokenStreak struct {
-	last  time.Time
-	count int
+	success time.Time
+	last    time.Time
+	count   int
 }
 type firstTokenHistoryEntry struct {
 	scope    firstTokenScope
@@ -60,22 +63,18 @@ func (s *firstTokenHistoryStore) snapshot(scope firstTokenScope, now time.Time) 
 }
 
 func (s *firstTokenHistoryStore) record(scope firstTokenScope, id int64, timeout bool, now time.Time) int {
+	return s.recordAt(scope, id, timeout, now, now)
+}
+
+// An authenticated notice can race an already completed, newer turn. Its
+// scope includes the identity, key, group and session as well as model/effort.
+func (s *firstTokenHistoryStore) recordAt(scope firstTokenScope, id int64, timeout bool, started, now time.Time) int {
 	s.Lock()
 	defer s.Unlock()
 	for e := s.order.Front(); e != nil && now.Sub(e.Value.(*firstTokenHistoryEntry).last) >= firstTokenHistory; e = s.order.Front() {
 		s.remove(e)
 	}
 	e := s.entries[scope]
-	if !timeout {
-		if e != nil {
-			accounts := e.Value.(*firstTokenHistoryEntry).accounts
-			delete(accounts, id)
-			if len(accounts) == 0 {
-				s.remove(e)
-			}
-		}
-		return 0
-	}
 	if e == nil {
 		if len(s.entries) >= firstTokenScopeLimit {
 			s.remove(s.order.Front())
@@ -96,6 +95,14 @@ func (s *firstTokenHistoryStore) record(scope firstTokenScope, id int64, timeout
 		}
 		delete(entry.accounts, oldest)
 	}
+	if !timeout {
+		// Fence even a first success, before any delayed relay notice arrives.
+		entry.accounts[id] = firstTokenStreak{last: now, success: now}
+		return 0
+	}
+	if !started.After(streak.success) {
+		return 0
+	}
 	if now.Sub(streak.last) >= firstTokenHistory {
 		streak.count = 0
 	}
@@ -108,6 +115,9 @@ func (s *firstTokenHistoryStore) record(scope firstTokenScope, id int64, timeout
 type firstTokenAffinityKey struct{}
 type firstTokenAffinity struct {
 	scope          firstTokenScope
+	sessionScope   firstTokenSessionScope
+	handoff        *firstTokenHandoff
+	original       atomic.Int64
 	group          int64
 	session, model string
 	avoid          []int64
@@ -132,14 +142,23 @@ func firstTokenAffinityFrom(ctx context.Context) *firstTokenAffinity {
 // WithFirstTokenAffinity snapshots once for a new logical request. Re-entering
 // the scheduler must never turn a timeout into a new retry policy mid-request.
 func WithFirstTokenAffinity(ctx context.Context, key *APIKey, session, model, effort string, movable bool) context.Context {
-	if ctx == nil || firstTokenAffinityFrom(ctx) != nil || !movable || key == nil || key.ID <= 0 || key.UserID <= 0 ||
+	if ctx == nil || firstTokenAffinityFrom(ctx) != nil || key == nil || key.ID <= 0 || key.UserID <= 0 ||
 		strings.TrimSpace(session) == "" || strings.TrimSpace(model) == "" {
 		return ctx
 	}
 	group := derefGroupID(key.GroupID)
 	identity, _ := json.Marshal([]any{key.UserID, key.ID, group, session, model, strings.ToLower(strings.TrimSpace(effort))})
 	scope := firstTokenScope(sha256.Sum256(identity))
-	a := &firstTokenAffinity{scope: scope, group: group, session: session, model: model, avoid: firstTokenHistoryCache.snapshot(scope, time.Now())}
+	a := &firstTokenAffinity{scope: scope, group: group, session: session, model: model}
+	// Tracking never grants permission to move or replay. In particular a
+	// large or opaque request can still reset a previous timeout streak.
+	if movable {
+		a.avoid = firstTokenHistoryCache.snapshot(scope, time.Now())
+	}
+	if len(a.avoid) > 0 {
+		identity, _ = json.Marshal([]any{key.UserID, key.ID, group, session})
+		a.sessionScope = firstTokenSessionScope(sha256.Sum256(identity))
+	}
 	return context.WithValue(ctx, firstTokenAffinityKey{}, a)
 }
 
@@ -156,7 +175,12 @@ func RecordFirstTokenAffinity(ctx context.Context, accountID int64, timedOut boo
 		a.mu.Unlock()
 		return value
 	}
-	count := firstTokenHistoryCache.record(a.scope, accountID, timedOut, time.Now())
+	now := time.Now()
+	started := now
+	if t := tokenTurn(ctx); t != nil && !t.start.IsZero() {
+		started = t.start
+	}
+	count := firstTokenHistoryCache.recordAt(a.scope, accountID, timedOut, started, now)
 	if a.seen == nil {
 		a.seen = make(map[int64]int)
 	}
@@ -169,7 +193,11 @@ func RecordFirstTokenAffinity(ctx context.Context, accountID int64, timedOut boo
 	if !timedOut && pending != nil && pending.account == accountID && ctx.Err() == nil {
 		// Honour only a bind requested by the original scheduler/admission
 		// path. A profit veto or guardian can still suppress binding entirely.
-		_ = pending.service.persistStickySessionAccountID(ctx, &a.group, a.session, accountID, pending.ttl)
+		if a.handoff != nil {
+			a.handoff.commit(ctx, pending)
+		} else {
+			_ = pending.service.persistStickySessionAccountID(ctx, &a.group, a.session, accountID, pending.ttl)
+		}
 	}
 	return count
 }
@@ -179,6 +207,9 @@ func RecordFirstTokenAffinity(ctx context.Context, accountID int64, timedOut boo
 func firstTokenPreferredExclusions(ctx context.Context, group *int64, session, model string, hard map[int64]struct{}) map[int64]struct{} {
 	a := firstTokenAffinityFrom(ctx)
 	if a == nil || a.group != derefGroupID(group) || session != a.session || model != a.model {
+		return nil
+	}
+	if _, guardian := openAIGuardianParentAffinityFromContext(ctx); guardian {
 		return nil
 	}
 	var result map[int64]struct{}

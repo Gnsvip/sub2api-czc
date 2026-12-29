@@ -44,7 +44,12 @@ WITH exceptions AS MATERIALIZED (
     WHERE u.created_at >= NOW() - INTERVAL '24 hours'
       AND (u.stream OR u.openai_ws_mode OR u.request_type = 3) AND u.first_token_ms >= 0
       AND u.inbound_endpoint = '/v1/responses'
-      AND NOT u.native_compaction_v2 AND COALESCE(u.image_count,0)=0 AND COALESCE(u.video_count,0)=0
+      AND NOT u.native_compaction_v2
+      -- Keep the column statistics visible to PostgreSQL. COALESCE on both
+      -- counters can reduce a day's traffic estimate to a single row, making
+      -- the anti-join rescan every exception for every successful request.
+      AND (u.image_count IS NULL OR u.image_count=0)
+      AND (u.video_count IS NULL OR u.video_count=0)
       AND (g.id IS NULL OR g.platform = 'openai')
       AND NOT EXISTS (
           SELECT 1 FROM exceptions e

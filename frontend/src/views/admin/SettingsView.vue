@@ -4687,6 +4687,17 @@
             </div>
           </div>
 
+          <details
+            class="card"
+            data-testid="codex-long-session"
+            @toggle="($event.target as HTMLDetailsElement).open && (codexLongSessionLoaded = true)"
+          >
+            <summary class="cursor-pointer px-6 py-4 text-lg font-semibold text-gray-900 dark:text-white">
+              {{ t("admin.settings.codexLongSession.title") }}
+            </summary>
+            <CodexLongSessionSettings v-if="codexLongSessionLoaded" />
+          </details>
+
           <!-- Upstream Billing Probe Settings -->
           <div class="card" data-testid="upstream-billing-probe-settings">
             <div
@@ -9005,7 +9016,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, nextTick, onMounted, watch } from "vue";
+import { ref, reactive, computed, defineAsyncComponent, nextTick, onMounted, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { listPlatformIds } from "@/constants/platformCatalog";
 import { useI18n } from "vue-i18n";
@@ -9146,6 +9157,8 @@ const route = useRoute();
 const router = useRouter();
 const guideEditorOpen = ref(false);
 const guideEditorLoaded = ref(false);
+const CodexLongSessionSettings = defineAsyncComponent(() => import("./settings/CodexLongSessionSettings.vue"));
+const codexLongSessionLoaded = ref(false);
 const bpsSettingsLoaded = ref(false);
 const mihomoSettingsLoaded = ref(false);
 const settingsTabs = [

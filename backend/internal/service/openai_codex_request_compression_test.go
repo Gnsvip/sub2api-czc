@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
@@ -141,6 +142,88 @@ func TestApplyCodexRequestCompressionSupportsSetupTokenAccounts(t *testing.T) {
 	req := newCodexUpstreamTestRequest(t, chatgptCodexURL, codexCompressionTestBody())
 	require.NoError(t, applyCodexRequestCompression(req, account))
 	require.Equal(t, "zstd", req.Header.Get("Content-Encoding"))
+}
+
+func TestCodexLongSessionHTTPPolicy(t *testing.T) {
+	const relay = "https://relay.invalid/v1/responses"
+	for _, tc := range []struct {
+		name, policy, mode, kind, target, want string
+	}{
+		{"disabled", "off", "gzip", AccountTypeAPIKey, relay, "skip"},
+		{"observe", "observe", "off", AccountTypeOAuth, chatgptCodexURL, ""},
+		{"default", "smart", "", AccountTypeOAuth, chatgptCodexURL, ""},
+		{"inherit", "smart", "inherit", AccountTypeAPIKey, relay, ""},
+		{"off", "smart", "off", AccountTypeOAuth, chatgptCodexURL, "identity"},
+		{"auto native", "smart", "auto", AccountTypeOAuth, chatgptCodexURL, "zstd"},
+		{"auto setup", "smart", "auto", AccountTypeSetupToken, chatgptCodexURL, "zstd"},
+		{"auto key", "smart", "auto", AccountTypeAPIKey, relay, "identity"},
+		{"auto custom host", "smart", "auto", AccountTypeOAuth, relay, "identity"},
+		{"auto unary", "smart", "auto", AccountTypeOAuth, chatgptCodexURL + "/compact", "identity"},
+		{"manual", "smart", "zstd", AccountTypeAPIKey, relay, "zstd"},
+		{"manual unary", "smart", "gzip", AccountTypeAPIKey, relay + "/compact", "gzip"},
+		{"images", "smart", "gzip", AccountTypeAPIKey, "https://relay.invalid/v1/images/edits", "skip"},
+		{"tokens", "smart", "gzip", AccountTypeAPIKey, relay + "/input_tokens", "skip"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := WithCodexLongSession(context.Background(), CodexLongSessionPolicy{Mode: tc.policy})
+			req := newCodexUpstreamTestRequest(t, tc.target, codexCompressionTestBody()).WithContext(ctx)
+			account := newCodexCompressionAccount(tc.kind, map[string]any{"codex_long_session_compression": tc.mode})
+			require.Nil(t, newCodexHTTPTransfer(req, account), "WS bridge lacks POST admission")
+			ctx = WithCodexHTTPState(ctx, strings.HasSuffix(tc.target, "/compact"), false)
+			upstreamCtx, release := detachUpstreamContext(ctx)
+			defer release()
+			req = req.WithContext(upstreamCtx)
+			got := newCodexHTTPTransfer(req, account)
+			if tc.want == "skip" {
+				require.Nil(t, got)
+				return
+			}
+			require.NotNil(t, got)
+			require.Equal(t, tc.want, got.Encoding)
+			require.Equal(t, req.ContentLength, got.OriginalBytes)
+			for _, platform := range []string{PlatformGemini, PlatformDeepseek, PlatformAnthropic} {
+				account.Platform = platform
+				require.Nil(t, newCodexHTTPTransfer(req, account))
+			}
+		})
+	}
+}
+
+func TestCodexLongSessionHTTPLegacySwitches(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Gateway.OpenAIWS.CodexRequestCompressionEnabled = true
+	cfg.Gateway.OpenAIWS.ExactFidelityEnabled = true
+	for _, tc := range []struct{ policy, mode, wantLegacy, wantTransport string }{
+		{"observe", "off", "zstd", ""},
+		{"smart", "inherit", "zstd", ""},
+		{"smart", "off", "", "identity"},
+		{"smart", "gzip", "", "gzip"},
+		{"smart", "auto", "", "zstd"},
+	} {
+		t.Run(tc.policy+"/"+tc.mode, func(t *testing.T) {
+			account := codexCompressionEnabledAccount()
+			account.Extra["codex_long_session_compression"] = tc.mode
+			ctx := WithCodexLongSession(context.Background(), CodexLongSessionPolicy{Mode: tc.policy})
+			ctx = WithCodexHTTPState(ctx, false, false)
+			body := codexCompressionTestBody()
+			req := newCodexUpstreamTestRequest(t, chatgptCodexURL, body).WithContext(ctx)
+			upstream := &codexCompressionCaptureUpstream{}
+			gateway := &OpenAIGatewayService{cfg: cfg, httpUpstream: upstream}
+			resp, err := gateway.doOpenAIUpstream(req, "", account)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			require.Equal(t, tc.wantLegacy, upstream.header.Get("Content-Encoding"))
+			transfer := CodexHTTPTransferFromContext(resp.Request.Context())
+			require.NotNil(t, transfer)
+			require.Equal(t, tc.wantTransport, transfer.Encoding)
+			require.Equal(t, int64(len(body)), transfer.OriginalBytes)
+			if tc.wantLegacy == "" {
+				require.Equal(t, body, upstream.body)
+			} else {
+				require.Equal(t, body, decodeZstd(t, upstream.body))
+			}
+		})
+	}
 }
 
 // codexCompressionCaptureUpstream records the last request it receives.

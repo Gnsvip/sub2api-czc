@@ -25,3 +25,54 @@ jobs:
           export PATH="$RUNNER_TEMP/client/node_modules/.bin:$PATH"
           codex --version
           python3 tools/codex_long_session_probe.py | tee -a "$GITHUB_STEP_SUMMARY"
+
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      GOFLAGS: '-p=2'
+      GOMAXPROCS: '2'
+      GOMEMLIMIT: 3GiB
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Ingress, transfer, recovery and WebSocket tests
+        run: |
+          go test -tags=unit ./internal/pkg/httputil ./internal/service ./internal/handler ./internal/handler/admin ./internal/repository ./internal/server/middleware ./internal/server/routes -run 'Test(CodexLongSession|OpenAIWS.*(Delta|Checkpoint|Incremental)|OpenAI.*(Compaction|Compact|ContextLength|RequestBody|ResetRetry|FirstOutput)|HTTPUpstream.*(Compression|Gzip)|RequestBody|ReadRequestBody|GroupModelAllowlist|ConflictingRequest|GatewayRoutes|NormalizeLenient)' -count=1 -v > "$RUNNER_TEMP/long-session.log" || { grep -C 8 -E 'FAIL|panic:|Error Trace:' "$RUNNER_TEMP/long-session.log" | tail -200; exit 1; }
+          grep -E 'synthetic repetitive|MiB matrix|^ok' "$RUNNER_TEMP/long-session.log"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: long-session-regression
+          path: ${{ runner.temp }}/long-session.log
+          retention-days: 5
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 9.15.9
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vitest run --maxWorkers=2 --minWorkers=1 SettingsView.spec.ts CodexLongSessionSettings.spec.ts CreateAccountModal.spec.ts EditAccountModal.spec.ts localeKeyCompleteness.spec.ts
+      - run: pnpm run build
+      - run: pnpm run lint:check

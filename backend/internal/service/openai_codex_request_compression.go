@@ -2,12 +2,14 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/klauspost/compress/zstd"
@@ -16,6 +18,59 @@ import (
 // codexRequestContentEncoding is the encoding the official Codex client uses
 // for Responses request bodies sent to the ChatGPT Codex backend.
 const codexRequestContentEncoding = "zstd"
+
+// CodexHTTPTransfer is created only for requests classified as Codex text
+// Responses by the gateway. The transport applies an override per physical
+// send, after any body rewrites. Empty Encoding keeps the old zstd and host
+// gzip switches intact. "identity" explicitly overrides both.
+type CodexHTTPTransfer struct {
+	AccountID      int64
+	Encoding       string
+	OriginalBytes  int64
+	LegacyDuration time.Duration
+}
+
+type codexHTTPTransferKey struct{}
+
+func WithCodexHTTPTransfer(ctx context.Context, transfer CodexHTTPTransfer) context.Context {
+	return context.WithValue(ctx, codexHTTPTransferKey{}, &transfer)
+}
+
+func CodexHTTPTransferFromContext(ctx context.Context) *CodexHTTPTransfer {
+	transfer, _ := ctx.Value(codexHTTPTransferKey{}).(*CodexHTTPTransfer)
+	return transfer
+}
+
+func newCodexHTTPTransfer(req *http.Request, account *Account) *CodexHTTPTransfer {
+	// A WS bridge may also carry a long-session policy, but it does not have
+	// the POST admission marker that proves this is a Codex text request.
+	if req == nil || codexHTTP(req.Context()) == nil || !CodexLongSessionObserved(req.Context()) || req.URL == nil || req.Method != http.MethodPost ||
+		account == nil || !account.IsOpenAI() || (!account.UsesOpenAICodexProtocol() && !account.IsOpenAIApiKey()) ||
+		account.GetExtraString("openai_display_provider") == PlatformGemini {
+		return nil
+	}
+	path := strings.TrimSuffix(req.URL.Path, "/")
+	if !strings.HasSuffix(path, "/responses") && !strings.HasSuffix(path, "/responses/compact") {
+		return nil
+	}
+	transfer := &CodexHTTPTransfer{AccountID: account.ID, OriginalBytes: req.ContentLength}
+	if CodexLongSessionActive(req.Context()) {
+		switch mode := strings.ToLower(strings.TrimSpace(account.GetExtraString("codex_long_session_compression"))); mode {
+		case "off":
+			transfer.Encoding = "identity"
+		case "auto":
+			// API compatibility alone does not imply an upstream supports
+			// compressed uploads. Native /compact is a distinct endpoint.
+			transfer.Encoding = "identity"
+			if account.UsesOpenAICodexProtocol() && isCodexResponsesUpstreamRequest(req) {
+				transfer.Encoding = codexRequestContentEncoding
+			}
+		case "gzip", "zstd":
+			transfer.Encoding = mode
+		}
+	}
+	return transfer
+}
 
 // codexRequestZstdEncoder is shared by all requests. EncodeAll is safe for
 // concurrent use; SpeedDefault corresponds to zstd level 3, the level used by

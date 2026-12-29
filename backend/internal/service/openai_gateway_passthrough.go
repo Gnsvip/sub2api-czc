@@ -2560,6 +2560,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				}
 			}
 			eventType := effectiveOpenAISSEEventType(dataBytes, rawEventType)
+			if eventType == "response.output_item.done" || eventType == "response.completed" {
+				observeCodexCompactEvent(c, eventType, dataBytes)
+			}
 			appendOpenAIStreamedBillingDelta(eventType, dataBytes, &streamedBilling)
 			createdAtTracker.Observe(dataBytes, eventType)
 			if codexFailureTerminal && sawBareError && !sawResponseFailed &&
@@ -2923,6 +2926,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 		return nil, fmt.Errorf("restore OpenAI Responses client tools: %w", err)
 	}
 	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
+		observeCodexCompactEvent(c, "json", body)
 		c.Data(resp.StatusCode, contentType, body)
 	}
 	return &openaiNonStreamingResultPassthrough{
@@ -3015,6 +3019,7 @@ func (s *OpenAIGatewayService) handlePassthroughSSEToJSON(resp *http.Response, c
 		// 上游的 Content-Type（text/event-stream）已复制到响应头，而 c.Data
 		// 不会覆盖已存在的 Content-Type，这里需显式设置为聚合后的类型。
 		c.Writer.Header().Set("Content-Type", contentType)
+		observeCodexCompactEvent(c, "json", body)
 		c.Data(resp.StatusCode, contentType, body)
 	}
 

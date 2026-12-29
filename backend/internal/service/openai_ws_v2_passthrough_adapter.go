@@ -473,6 +473,8 @@ func (c *openAIWSPassthroughFirstOutputFrameConn) WriteFrame(ctx context.Context
 		c.disarmDeadline(generation)
 		return err
 	}
+	size := int64(len(payload))
+	RecordCodexTransfer(ctx, "ws", size, size, 0)
 	return nil
 }
 

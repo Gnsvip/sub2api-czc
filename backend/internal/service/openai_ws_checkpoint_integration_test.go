@@ -178,7 +178,7 @@ func TestHTTPToWSAutoContinuationToolAndText(t *testing.T) {
 }
 
 func TestHTTPToWSAutoContinuationRecoveryKeepsFullTools(t *testing.T) {
-	for _, mode := range []string{"anchor_miss", "failed_anchor_miss", "http_fallback", "read_retry", "missing_tool", "failed_missing_tool"} {
+	for _, mode := range []string{"anchor_miss", "failed_anchor_miss", "http_fallback", "read_retry", "missing_tool", "failed_missing_tool", "smart_anchor_miss", "smart_disconnect", "smart_ambiguous"} {
 		t.Run(mode, func(t *testing.T) {
 			requests := make(chan []byte, 8)
 			var calls atomic.Int32
@@ -196,7 +196,11 @@ func TestHTTPToWSAutoContinuationRecoveryKeepsFullTools(t *testing.T) {
 					requests <- raw
 					n := calls.Add(1)
 					if n == 2 {
-						if mode == "read_retry" {
+						if mode == "read_retry" || mode == "smart_disconnect" {
+							return
+						}
+						if mode == "smart_ambiguous" {
+							_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","error":{"code":"server_error","message":"unknown execution status"}}`))
 							return
 						}
 						if mode == "missing_tool" || mode == "failed_missing_tool" {
@@ -233,12 +237,27 @@ func TestHTTPToWSAutoContinuationRecoveryKeepsFullTools(t *testing.T) {
 			if mode == "http_fallback" {
 				httpUpstream.responses[0] = &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader("data: " + string(autoContinuationEvent("resp_http", autoContinuationAnswer)) + "\n\n"))}
 			}
+			ctx := context.Background()
 			first, _ := httpBridgeContext("recover-incremental")
-			_, err := s.Forward(context.Background(), first, a, autoContinuationBody(true))
+			second, rec := httpBridgeContext("recover-incremental")
+			if strings.HasPrefix(mode, "smart_") {
+				ctx = WithCodexLongSession(ctx, CodexLongSessionPolicy{Mode: "smart"})
+				first.Set("api_key", &APIKey{ID: 123, UserID: 456})
+				second.Set("api_key", &APIKey{ID: 123, UserID: 456})
+			}
+			_, err := s.Forward(ctx, first, a, autoContinuationBody(true))
 			require.NoError(t, err)
 			<-requests
-			second, _ := httpBridgeContext("recover-incremental")
-			_, err = s.Forward(context.Background(), second, a, autoContinuationBody(true, autoContinuationCall, autoContinuationTool))
+			_, err = s.Forward(ctx, second, a, autoContinuationBody(true, autoContinuationCall, autoContinuationTool))
+			if mode == "smart_disconnect" || mode == "smart_ambiguous" {
+				require.Error(t, err)
+				require.Equal(t, http.StatusConflict, rec.Code)
+				require.Equal(t, "upstream_delivery_unknown", gjson.Get(rec.Body.String(), "error.code").String())
+				require.Equal(t, int32(2), calls.Load(), "never post a possibly accepted tool result twice")
+				require.Zero(t, httpUpstream.callCount)
+				require.Equal(t, "resp_1", gjson.GetBytes(<-requests, "previous_response_id").String())
+				return
+			}
 			require.NoError(t, err)
 			if mode != "http_fallback" {
 				require.Equal(t, int32(3), calls.Load(), "one delta followed by one full replay")
@@ -274,7 +293,7 @@ func TestHTTPToWSAutoContinuationRecoveryKeepsFullTools(t *testing.T) {
 }
 
 func TestHTTPToWSAutoContinuationConnectionAndTenantBoundaries(t *testing.T) {
-	for _, mode := range []string{"expired", "closed", "other_account", "other_group", "other_key", "other_thread"} {
+	for _, mode := range []string{"expired", "closed", "other_account", "other_group", "other_key", "other_thread", "other_user", "other_session", "other_window", "rotated_token", "unknown_user"} {
 		t.Run(mode, func(t *testing.T) {
 			requests := make(chan []byte, 4)
 			var dials atomic.Int32
@@ -301,7 +320,9 @@ func TestHTTPToWSAutoContinuationConnectionAndTenantBoundaries(t *testing.T) {
 			defer s.openaiWSPool.Close()
 			first, _ := httpBridgeContext("boundary-session")
 			first.Request.Header.Set("thread-id", "thread-a")
-			_, err := s.Forward(context.Background(), first, a, autoContinuationBody(true))
+			ctx := WithCodexLongSession(context.Background(), CodexLongSessionPolicy{Mode: "smart"})
+			first.Set("api_key", &APIKey{ID: 123, UserID: 456})
+			_, err := s.Forward(ctx, first, a, autoContinuationBody(true))
 			require.NoError(t, err)
 			<-requests
 			poolValue, ok := s.openaiWSPool.accounts.Load(a.ID)
@@ -318,6 +339,7 @@ func TestHTTPToWSAutoContinuationConnectionAndTenantBoundaries(t *testing.T) {
 			require.NotNil(t, original.deltaCheckpoint.Load())
 			second, _ := httpBridgeContext("boundary-session")
 			second.Request.Header.Set("thread-id", "thread-a")
+			second.Set("api_key", &APIKey{ID: 123, UserID: 456})
 			switch mode {
 			case "expired":
 				checkpoint := *original.deltaCheckpoint.Load()
@@ -331,19 +353,31 @@ func TestHTTPToWSAutoContinuationConnectionAndTenantBoundaries(t *testing.T) {
 				a = &other
 			case "other_group":
 				groupID := int64(98)
-				second.Set("api_key", &APIKey{ID: 123, GroupID: &groupID})
+				second.Set("api_key", &APIKey{ID: 123, UserID: 456, GroupID: &groupID})
 			case "other_key":
-				second.Set("api_key", &APIKey{ID: 456})
+				second.Set("api_key", &APIKey{ID: 456, UserID: 456})
 			case "other_thread":
 				second.Request.Header.Set("thread-id", "thread-b")
+			case "other_user":
+				second.Set("api_key", &APIKey{ID: 123, UserID: 457})
+			case "unknown_user":
+				second.Set("api_key", &APIKey{ID: 123})
+			case "other_session":
+				second.Request.Header.Set("session-id", "other-session")
+			case "other_window":
+				second.Request.Header.Set("x-codex-window-id", "new-window")
+			case "rotated_token":
+				other := *a
+				other.Credentials = map[string]any{"access_token": "rotated-fixture"}
+				a = &other
 			}
-			_, err = s.Forward(context.Background(), second, a, autoContinuationBody(true, autoContinuationCall, autoContinuationTool))
+			_, err = s.Forward(ctx, second, a, autoContinuationBody(true, autoContinuationCall, autoContinuationTool))
 			require.NoError(t, err)
 			raw := <-requests
 			require.False(t, second.GetBool("openai_ws_auto_incremental"))
 			require.False(t, gjson.GetBytes(raw, "previous_response_id").Exists())
 			require.Len(t, gjson.GetBytes(raw, "input").Array(), 4)
-			if mode == "closed" {
+			if mode == "closed" || mode == "rotated_token" {
 				require.Equal(t, int32(2), dials.Load())
 			}
 		})

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/codexwire"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
@@ -18,7 +19,16 @@ func (s *OpenAIGatewayService) SetPluginManager(manager *PluginManager) {
 // doOpenAIUpstream 只在 OpenAI OAuth 能力绑定已启用时把真实请求交给插件。
 // 插件返回标准 http.Response，响应解析、错误映射、SSE 和计费仍由现有核心链处理。
 func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL string, account *Account) (*http.Response, error) {
-	s.maybeCompressCodexUpstreamRequest(request, account)
+	if transfer := newCodexHTTPTransfer(request, account); transfer != nil {
+		if transfer.Encoding == "" {
+			started := time.Now()
+			s.maybeCompressCodexUpstreamRequest(request, account)
+			transfer.LegacyDuration = time.Since(started)
+		}
+		*request = *request.WithContext(WithCodexHTTPTransfer(request.Context(), *transfer))
+	} else {
+		s.maybeCompressCodexUpstreamRequest(request, account)
+	}
 	rejectedToken := strings.TrimPrefix(request.Header.Get("Authorization"), "Bearer ")
 	response, err := s.doOpenAIUpstreamOnce(request, proxyURL, account)
 	if err != nil || response == nil || response.StatusCode != http.StatusUnauthorized || s.openAITokenProvider == nil || request.Context().Err() != nil {
@@ -168,8 +178,20 @@ func (s *OpenAIGatewayService) doOpenAIUpstreamOnce(request *http.Request, proxy
 	}
 	// Compress only what goes over the wire, after every step that reads or
 	// rewrites the body (including plugins) has run.
-	if err := applyCodexRequestCompression(request, account); err != nil {
-		return nil, err
+	transfer := CodexHTTPTransferFromContext(request.Context())
+	if transfer == nil || transfer.Encoding == "" {
+		var started time.Time
+		if transfer != nil {
+			started = time.Now()
+		}
+		if err := applyCodexRequestCompression(request, account); err != nil {
+			return nil, err
+		}
+		if transfer != nil {
+			attempt := *transfer
+			attempt.LegacyDuration += time.Since(started)
+			*request = *request.WithContext(WithCodexHTTPTransfer(request.Context(), attempt))
+		}
 	}
 	response, err := s.doOpenAIHTTPTransport(request, proxyURL, account, account)
 	if response != nil && response.Request == nil {

@@ -3778,6 +3778,11 @@
         </div>
       </div>
 
+      <CodexLongSessionCompression
+        v-if="form.platform === 'openai' && !geminiCompatible && (accountCategory === 'oauth-based' || accountCategory === 'apikey')"
+        v-model="longSessionCompression"
+      />
+
       <!-- Codex 视频读取桥接（OpenAI OAuth 三态 / API Key 显式开关） -->
       <div
         v-if="form.platform === 'openai' && (form.type === 'oauth' || form.type === 'apikey')"
@@ -4472,6 +4477,7 @@ import type {
   CreateAccountRequest,
   CodexSessionImportMessage,
   OpenAICompactMode,
+  CodexLongSessionCompressionMode,
   OpenAIResponsesMode,
   OpenAIEndpointCapability,
   TempUnschedulableScope
@@ -4479,6 +4485,7 @@ import type {
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
+import CodexLongSessionCompression from './CodexLongSessionCompression.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
@@ -5175,6 +5182,7 @@ const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OF
 const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAppServerEnabled = ref(false)
 const codexRequestCompressionEnabled = ref(false)
+const longSessionCompression = ref<CodexLongSessionCompressionMode>('inherit')
 type CodexVideoReadBridgeMode = 'inherit' | 'enabled' | 'disabled'
 const codexVideoReadBridgeMode = ref<CodexVideoReadBridgeMode>('inherit')
 const codexVideoReadBridgeModeOptions = computed(() => {
@@ -5737,6 +5745,7 @@ watch(
 watch(
   [accountCategory, () => form.platform],
   ([category, platform]) => {
+    longSessionCompression.value = 'inherit'
     if (platform === 'openai' && category !== 'oauth-based') {
       codexCLIOnlyEnabled.value = false
       codexCLIOnlyAppServerEnabled.value = false
@@ -6196,6 +6205,7 @@ const resetForm = () => {
   codexCLIOnlyEnabled.value = false
   codexCLIOnlyAppServerEnabled.value = false
   codexRequestCompressionEnabled.value = false
+  longSessionCompression.value = 'inherit'
   codexVideoReadBridgeMode.value = 'inherit'
   codexFingerprintMode.value = 'full'
   codexFingerprintConvergence.value = true
@@ -6328,6 +6338,11 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
     extra.codex_request_compression = true
   } else {
     delete extra.codex_request_compression
+  }
+  if (!geminiCompatible.value && longSessionCompression.value !== 'inherit') {
+    extra.codex_long_session_compression = longSessionCompression.value
+  } else {
+    delete extra.codex_long_session_compression
   }
   delete extra.codex_video_read_bridge_enabled
   if (form.type === 'oauth') {

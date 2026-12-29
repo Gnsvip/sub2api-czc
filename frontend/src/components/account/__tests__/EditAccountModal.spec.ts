@@ -1282,6 +1282,40 @@ describe('EditAccountModal', () => {
     expect(wrapper.find('[data-testid="edit-codex-request-compression-toggle"]').exists()).toBe(false)
   })
 
+  it('restores inherited compression without changing legacy OAuth compression or other settings', async () => {
+    const account = buildAccount()
+    account.type = 'oauth'
+    account.extra = { codex_request_compression: true, codex_long_session_compression: 'zstd', openai_compact_mode: 'force_on' }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    const selector = wrapper.get<HTMLSelectElement>('[data-testid="codex-long-session-compression"]')
+    expect(selector.element.value).toBe('zstd')
+    await selector.setValue('inherit')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    const extra = updateAccountMock.mock.calls[0]?.[1]?.extra
+    expect(extra).not.toHaveProperty('codex_long_session_compression')
+    expect(extra).toMatchObject({ codex_request_compression: true, openai_compact_mode: 'force_on' })
+    wrapper.unmount()
+  })
+
+  it('saves an explicit API key encoding and hides this control for Gemini-compatible accounts', async () => {
+    const account = buildAccount()
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    const selector = '[data-testid="codex-long-session-compression"]'
+    await wrapper.get(selector).setValue('gzip')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.codex_long_session_compression).toBe('gzip')
+    wrapper.unmount()
+    const gemini = mountModal({ ...account, extra: { openai_display_provider: 'gemini' } })
+    expect(gemini.find(selector).exists()).toBe(false)
+    gemini.unmount()
+  })
+
   it('writes the upstream request id header into extra only when it changes', async () => {
     const account = buildAccount()
     account.extra = { openai_compact_mode: 'force_on' }

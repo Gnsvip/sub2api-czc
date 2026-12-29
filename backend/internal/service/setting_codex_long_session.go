@@ -1,0 +1,135 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strconv"
+	"time"
+)
+
+const codexLongSessionSettingKey = "codex_long_session_v1"
+
+type CodexLongSessionPolicy struct {
+	Mode        string `json:"mode"`
+	StatsMiB    int64  `json:"stats_mib"`
+	SoftMiB     int64  `json:"soft_mib"`
+	HardMiB     int64  `json:"hard_mib"`
+	RecoveryMiB int64  `json:"recovery_mib"`
+}
+
+type CodexLongSessionSettings struct {
+	Global CodexLongSessionPolicy            `json:"global"`
+	Groups map[string]CodexLongSessionPolicy `json:"groups"`
+}
+
+func defaultCodexLongSessionSettings() CodexLongSessionSettings {
+	return CodexLongSessionSettings{Global: CodexLongSessionPolicy{"off", 10, 20, 50, 96}, Groups: map[string]CodexLongSessionPolicy{}}
+}
+
+func (p CodexLongSessionPolicy) valid() bool {
+	return (p.Mode == "off" || p.Mode == "observe" || p.Mode == "smart") &&
+		p.StatsMiB >= 1 && p.StatsMiB <= p.SoftMiB && p.SoftMiB <= p.HardMiB && p.HardMiB <= p.RecoveryMiB && p.RecoveryMiB <= 96
+}
+
+func (s CodexLongSessionSettings) Validate() error {
+	if !s.Global.valid() || s.Groups == nil || len(s.Groups) > 4096 {
+		return errors.New("invalid Codex policy: require a mode, groups and 1 <= stats <= soft <= hard <= recovery <= 96 MiB")
+	}
+	for id, p := range s.Groups {
+		n, err := strconv.ParseInt(id, 10, 64)
+		if err != nil || n <= 0 || strconv.FormatInt(n, 10) != id || !p.valid() {
+			return errors.New("invalid group ID or Codex group policy")
+		}
+	}
+	return nil
+}
+
+func (s CodexLongSessionSettings) ForGroup(group int64) CodexLongSessionPolicy {
+	if len(s.Groups) > 0 {
+		if p, ok := s.Groups[strconv.FormatInt(group, 10)]; ok {
+			return p
+		}
+	}
+	return s.Global
+}
+
+type codexPolicySnapshot struct {
+	settings CodexLongSessionSettings
+	until    time.Time
+}
+
+// Reads return an immutable snapshot. Serialize misses with updates, so a stale
+// in-flight DB read cannot replace a new setting. Other replicas refresh within 5s.
+func (s *SettingService) GetCodexLongSession(ctx context.Context) (CodexLongSessionSettings, error) {
+	if s == nil || s.settingRepo == nil {
+		return defaultCodexLongSessionSettings(), nil
+	}
+	if cached := s.codexPolicy.Load(); cached != nil && time.Now().Before(cached.until) {
+		return cached.settings, nil
+	}
+	s.codexPolicyMu.Lock()
+	defer s.codexPolicyMu.Unlock()
+	cached := s.codexPolicy.Load()
+	if cached != nil && time.Now().Before(cached.until) {
+		return cached.settings, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	raw, err := s.settingRepo.GetValue(ctx, codexLongSessionSettingKey)
+	var value CodexLongSessionSettings
+	if errors.Is(err, ErrSettingNotFound) || (err == nil && raw == "") {
+		value = defaultCodexLongSessionSettings()
+		err = nil
+	} else if err == nil {
+		if err = json.Unmarshal([]byte(raw), &value); err == nil {
+			err = value.Validate()
+		}
+	}
+	if err != nil {
+		if cached != nil {
+			s.codexPolicy.Store(&codexPolicySnapshot{cached.settings, time.Now().Add(time.Second)})
+			return cached.settings, nil
+		}
+		return value, err
+	}
+	s.codexPolicy.Store(&codexPolicySnapshot{value, time.Now().Add(5 * time.Second)})
+	return value, nil
+}
+
+func (s *SettingService) SetCodexLongSession(ctx context.Context, settings CodexLongSessionSettings) error {
+	if err := settings.Validate(); err != nil {
+		return err
+	}
+	data, err := json.Marshal(settings)
+	if err != nil {
+		return err
+	}
+	s.codexPolicyMu.Lock()
+	defer s.codexPolicyMu.Unlock()
+	if err = s.settingRepo.Set(ctx, codexLongSessionSettingKey, string(data)); err != nil {
+		return err
+	}
+	s.codexPolicy.Store(nil)
+	return nil
+}
+
+type codexLongPolicyKey struct{}
+
+func WithCodexLongSession(ctx context.Context, p CodexLongSessionPolicy) context.Context {
+	return context.WithValue(ctx, codexLongPolicyKey{}, p)
+}
+func CodexPolicyFromContext(ctx context.Context) CodexLongSessionPolicy {
+	if ctx == nil {
+		return CodexLongSessionPolicy{}
+	}
+	p, _ := ctx.Value(codexLongPolicyKey{}).(CodexLongSessionPolicy)
+	return p
+}
+func CodexLongSessionActive(ctx context.Context) bool {
+	return CodexPolicyFromContext(ctx).Mode == "smart"
+}
+func CodexLongSessionObserved(ctx context.Context) bool {
+	mode := CodexPolicyFromContext(ctx).Mode
+	return mode == "smart" || mode == "observe"
+}

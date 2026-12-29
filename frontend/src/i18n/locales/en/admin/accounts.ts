@@ -786,6 +786,12 @@ export default {
         creditsEnableConfirmMessage:
           'When enabled, requests keep going upstream after this account exhausts its plan allowance, and OpenAI automatically deducts purchased credits (Fast mode at 2x, Ultrafast at 6x). This takes effect immediately and lifts the current rate limit caused by exhausted allowance. Enable?',
         creditsEnableConfirm: 'Enable',
+        longSessionCompression: 'Long session transfer compression',
+        longSessionInherit: 'Keep existing settings',
+        longSessionOff: 'Off',
+        longSessionAuto: 'Auto (official Codex)',
+        longSessionCompressionHint: 'Overrides HTTP compression only in Smart mode. Auto enables zstd only for the official Codex Responses endpoint. Transfer compression preserves conversation history.',
+        longSessionEncodingWarning: 'Confirm that the upstream accepts {encoding} to avoid HTTP 415. Savings below 10% keep the original size.',
         codexRequestCompression: 'Compress Codex requests (zstd)',
         codexRequestCompressionDesc:
           'Compresses HTTP request bodies sent to the ChatGPT Codex Responses endpoint with zstd, as the official Codex client does when signed in with ChatGPT. Greatly reduces upload traffic for long conversations. WebSocket traffic and /compact are not affected.',

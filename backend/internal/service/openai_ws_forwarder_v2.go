@@ -192,6 +192,11 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	// 客户端自己发送 previous_response_id 时按客户端的链走，不覆盖。
 	deltaEnabled := account.UsesOpenAICodexProtocol() && s.isOpenAIWSDeltaContextEnabled() && stateStore != nil && sessionHash != "" && previousResponseID == ""
 	deltaScope := fmt.Sprintf("%d:%d:%s", groupID, getAPIKeyIDFromContext(c), sessionHash)
+	protectContinuation := account.UsesOpenAICodexProtocol() && CodexLongSessionActive(ctx)
+	if protectContinuation {
+		deltaScope, _ = ctx.Value(codexWSDeltaScopeKey{}).(string)
+		deltaEnabled = deltaEnabled && deltaScope != "" && account.ID > 0 && !account.IsOpenAIAgentIdentity()
+	}
 	deltaWindowID := openAIWSPayloadCodexWindowID(bodyRaw)
 	deltaFieldsFP := ""
 	var deltaLogicalItems []json.RawMessage
@@ -376,6 +381,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		Account: account,
 		WSURL:   wsURL,
 		Headers: wsHeaders,
+		pinCredential: protectContinuation && !cookieWS && !account.IsOpenAIAgentIdentity(),
 		HeadersFactory: func(factoryCtx context.Context, headers http.Header) (http.Header, error) {
 			return s.refreshOpenAIWSAuthHeaders(factoryCtx, account, headers)
 		},
@@ -448,6 +454,10 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 				reason = "scope_changed"
 			case checkpoint.WindowID != deltaWindowID:
 				reason = "context_window_changed"
+			case protectContinuation && (deltaFieldsFP == "" || checkpoint.FieldsFP == "" || len(checkpoint.BaselineHashes) == 0 ||
+				len(checkpoint.BaselineHashes) == len(deltaLogicalItems)):
+				// Only an explicit same-request prewarm can accept an empty tail.
+				reason = "non_self_contained_input"
 			case checkpoint.UpdatedUnixNano <= 0 || time.Since(time.Unix(0, checkpoint.UpdatedUnixNano)) >= openAIWSDeltaCheckpointTTL:
 				reason = "checkpoint_expired"
 			default:
@@ -535,6 +545,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	}
 
 	preflightSize := !cookieWS && s.shouldPreflightOpenAIHTTPToWS(c, account, reqBody)
+	var frameBytes []byte
 	if preflightSize {
 		frame, frameErr := s.marshalOpenAIWSOutgoingFrame(bodyRaw, payload, account)
 		if frameErr == nil {
@@ -545,6 +556,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			return nil, frameErr
 		}
 		payloadBytes = len(frame)
+		frameBytes = frame
 	}
 
 	var prewarmResult *openAIWSPrewarmResult
@@ -591,6 +603,8 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			previousResponseID = decision.PreviousResponse
 			previousResponseIDKind = ClassifyOpenAIPreviousResponseIDKind(previousResponseID)
 			deltaApplied = true
+			frameBytes = nil // The preflight frame still contains the complete input.
+			payloadBytes = -1
 			if c != nil {
 				c.Set("openai_ws_auto_incremental", true)
 				c.Set("openai_ws_auto_incremental_attempted", true)
@@ -609,8 +623,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 
 	// codex lane 按官方 ResponseCreateWsRequest serde 序输出帧字节；未改写字段
 	// 透传原始请求体字节，保持与真实客户端逐字节一致。其余账号走通用 marshal。
-	var frameBytes []byte
-	if account.UsesOpenAICodexProtocol() && s.isOpenAIWSExactFidelityEnabled() {
+	if len(frameBytes) == 0 && account.UsesOpenAICodexProtocol() && s.isOpenAIWSExactFidelityEnabled() {
 		if encoded, marshalErr := marshalCodexWSCreateFrame(bodyRaw, payload, s.codexMapOrderJitterEnabled()); marshalErr == nil {
 			frameBytes = encoded
 		} else {
@@ -634,6 +647,16 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		}
 		payloadBytes = len(frameBytes)
 	}
+	observeDelta := account.UsesOpenAICodexProtocol() && CodexLongSessionObserved(ctx)
+	if observeDelta && len(frameBytes) == 0 {
+		// Supply the exact serialized JSON to the socket and count it once.
+		// Do not estimate bytes from the inbound body or its Content-Length.
+		frameBytes, err = json.Marshal(payload)
+		if err != nil {
+			cleanExit = true
+			return nil, err
+		}
+	}
 	var writeErr error
 	if len(frameBytes) > 0 {
 		writeErr = lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(frameBytes), s.openAIWSWriteTimeout())
@@ -649,7 +672,25 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			truncateOpenAIWSLogValue(writeErr.Error(), openAIWSLogValueMaxLen),
 			resolvePayloadBytes(),
 		)
+		if protectContinuation {
+			RecordCodexDelta(ctx, "failed", 0, 0) // Partial writes have no known byte count.
+			return nil, codexWSDeliveryUnknown(c)
+		}
 		return nil, wrapOpenAIWSFallback("write_request", writeErr)
+	}
+	deltaOutcome := "failed"
+	if observeDelta {
+		// Count the application WS message, excluding WS framing and TLS.
+		// A prewarm already carried the full history, so it saves no history
+		// traffic for this turn. Never credit savings for rejected attempts.
+		after := int64(len(frameBytes))
+		defer func() {
+			before := after
+			if deltaOutcome == "hit" {
+				before = int64(len(bodyRaw))
+			}
+			RecordCodexDelta(ctx, deltaOutcome, before, after)
+		}()
 	}
 	if debugEnabled {
 		logOpenAIWSModeDebug(
@@ -930,6 +971,9 @@ readLoop:
 				return incompleteAfterProgress(errors.New("upstream websocket returned malformed Responses event JSON"))
 			}
 			if !wroteDownstream {
+				if protectContinuation {
+					return nil, codexWSDeliveryUnknown(c)
+				}
 				return nil, wrapOpenAIWSFallback("invalid_event_json", errors.New("upstream websocket returned malformed Responses event JSON"))
 			}
 			return nil, errors.New("upstream websocket returned malformed Responses event JSON after downstream output")
@@ -981,6 +1025,9 @@ readLoop:
 				return incompleteAfterProgress(readErr)
 			}
 			if !wroteDownstream {
+				if protectContinuation {
+					return nil, codexWSDeliveryUnknown(c)
+				}
 				return nil, wrapOpenAIWSFallback(classifyOpenAIWSReadFallbackReason(readErr), readErr)
 			}
 			setOpsUpstreamError(c, 0, sanitizeUpstreamErrorMessage(readErr.Error()), "")
@@ -1140,9 +1187,12 @@ readLoop:
 			}
 			rejection := gjson.GetBytes(message, path)
 			reason, _ := classifyOpenAIWSErrorEventFromRaw(rejection.Get("code").String(), rejection.Get("type").String(), rejection.Get("message").String())
-			if reason == "previous_response_not_found" || openAIWSCanReplayMissingToolOutput(rejection, reqBody) {
+			missingAnchor := reason == "previous_response_not_found" && (!protectContinuation || rejection.Get("code").String() == "previous_response_not_found")
+			if (!protectContinuation || codexWSDeltaRejected(message, rejection)) &&
+				(missingAnchor || openAIWSCanReplayMissingToolOutput(rejection, reqBody)) {
 				lease.MarkBroken()
 				stateStore.DeleteSessionDeltaChain(groupID, sessionHash)
+				deltaOutcome = "fallback"
 				if c != nil {
 					c.Set("openai_ws_auto_incremental_replay", true)
 				}
@@ -1210,6 +1260,9 @@ readLoop:
 				return nil, failoverErr
 			}
 			if !replayUnsafe() && canFallback {
+				if protectContinuation && (fallbackReason == "upstream_error_event" || fallbackReason == "event_error" || fallbackReason == "error_event") {
+					return nil, codexWSDeliveryUnknown(c)
+				}
 				return nil, wrapOpenAIWSFallback(fallbackReason, errors.New(errMsg))
 			}
 			statusCode := openAIWSErrorHTTPStatusFromRaw(errCodeRaw, errTypeRaw)
@@ -1345,6 +1398,9 @@ readLoop:
 				return incompleteAfterProgress(errors.New("no terminal response payload"))
 			}
 			if !wroteDownstream {
+				if protectContinuation {
+					return nil, codexWSDeliveryUnknown(c)
+				}
 				return nil, wrapOpenAIWSFallback("missing_final_response", errors.New("no terminal response payload"))
 			}
 			return nil, errors.New("ws finished without final response")
@@ -1372,7 +1428,9 @@ readLoop:
 	if stateStore != nil && sessionHash != "" {
 		stateStore.BindSessionConn(groupID, sessionHash, lease.ConnID(), s.openAIWSSessionStickyTTL())
 	}
-	if deltaRecorder != nil && stateStore != nil && sessionHash != "" && cleanExit && !clientDisconnected {
+	modelMatches := !responseModelObserver.Conflict() && (responseModelObserver.Model() == "" || responseModelObserver.Model() == mappedModel)
+	if deltaRecorder != nil && stateStore != nil && sessionHash != "" && cleanExit && !clientDisconnected &&
+		(!protectContinuation || (modelMatches && ctx.Err() == nil && deltaFieldsFP != "" && len(deltaLogicalHashes) > 0)) {
 		if next, ok := deltaRecorder.finalize(account.ID, deltaFieldsFP, deltaLogicalHashes, nil); ok {
 			if next == nil {
 				stateStore.DeleteSessionDeltaChain(groupID, sessionHash)
@@ -1392,6 +1450,12 @@ readLoop:
 	}
 	if c != nil && deltaApplied && deltaSucceeded && cleanExit && !clientDisconnected {
 		c.Set("openai_ws_auto_incremental_succeeded", true)
+	}
+	if cleanExit && !clientDisconnected && upstreamTerminalEvent == "response.completed" {
+		deltaOutcome = "skip"
+		if deltaApplied && deltaSucceeded && prewarmResult == nil {
+			deltaOutcome = "hit"
+		}
 	}
 	firstTokenMsValue := -1
 	if firstTokenMs != nil {

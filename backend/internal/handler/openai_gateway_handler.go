@@ -1200,6 +1200,20 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						)
 						return
 					}
+					if failoverErr.IsOpenAIRequestBodyTooLarge() {
+						service.RecordCodexUpstream413(c.Request.Context())
+					}
+					if service.CodexLongSessionActive(c.Request.Context()) && (failoverErr.IsOpenAIRequestBodyTooLarge() || failoverErr.StatusCode == http.StatusUnsupportedMediaType) {
+						h.handleFailoverExhausted(c, failoverErr, streamStarted || c.Writer.Written())
+						return
+					}
+					if service.CodexUnsafeReplay(c.Request.Context()) {
+						submitResponsesUsage(result)
+						if !service.IsResponseCommitted(c) {
+							h.handleStreamingAwareErrorWithCode(c, http.StatusConflict, "invalid_request_error", "delivery_unknown", "Upstream execution may have started. Check the previous turn before resubmitting.", streamStarted || c.Writer.Written(), false)
+						}
+						return
+					}
 					if !openAIForwardMayFailover(c, writerSizeBeforeForward, failoverErr) {
 						h.gatewayService.ObserveOpenAIAccountHealthFailure(c.Request.Context(), account, err)
 						h.handleFailoverExhausted(c, failoverErr, true)
@@ -1333,6 +1347,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 
 		// 使用量记录通过有界 worker 池提交，避免请求热路径创建无界 goroutine。
 		submitResponsesUsage(result)
+		if err == nil && result != nil && !result.ClientDisconnect && !result.ClientInterrupted && result.SucceededForScheduling() {
+			service.MarkCodexHTTPSuccess(c)
+		}
 		reqLog.Debug("openai.request_completed",
 			zap.Int64("account_id", account.ID),
 			zap.Int("switch_count", switchCount),
@@ -3260,6 +3277,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, fmt.Sprintf("response.create payload declares field %.64q more than once", field))
 		return
 	}
+	wsPolicy := service.CodexPolicyFromContext(ctx)
+	const wsSizeAdvice = "Request too large. Use HTTP /compact with a supported client or start a new session."
+	if !service.CodexWSBodyAllowed(wsPolicy, firstMessage, reqModel) {
+		closeOpenAIClientWS(wsConn, coderws.StatusMessageTooBig, wsSizeAdvice)
+		return
+	}
 	// Keep the client model in the frame for admission, response identity and usage.
 	// Apply the resolved upstream model through MapRequestModel on every turn.
 	wsRouteModel := reqModel
@@ -3845,6 +3868,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					middleware2.MarkIngressRejected(c, middleware2.IngressRejectConflictingRequestFields)
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("websocket request payload declares field %.64q more than once", field), nil)
 				}
+				if !service.CodexWSBodyAllowed(wsPolicy, payload, model) {
+					return service.NewOpenAIWSClientCloseError(coderws.StatusMessageTooBig, wsSizeAdvice, nil)
+				}
 				if decision := h.checkContentModerationStage(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, model, payload, "subsequent_turn"); decision != nil && !decision.Allowed {
 					writeContentModerationGateWSError(ctx, wsConn, decision)
 					return service.NewOpenAIWSClientCloseError(contentModerationWSCloseStatus(decision), contentModerationWSCloseReason(decision), nil)
@@ -4426,6 +4452,10 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 			return
 		}
 		service.SetOpsUpstreamError(c, http.StatusRequestEntityTooLarge, service.OpenAIRequestBodyTooLargeClientMessage, "")
+		if c.Request != nil && service.CodexLongSessionActive(c.Request.Context()) {
+			h.handleStreamingAwareErrorWithCode(c, http.StatusRequestEntityTooLarge, "invalid_request_error", "request_too_large", "Upstream rejected the payload size. Use /compact if supported, reduce local history, or start a new session. Do not resend the same body.", streamStarted, false)
+			return
+		}
 		switch {
 		case inboundIsResponses(c) && !streamStarted:
 			service.WriteOpenAIResponsesContextLengthExceeded(c, "")

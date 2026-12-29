@@ -1,0 +1,118 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import CodexLongSessionSettings from './CodexLongSessionSettings.vue'
+
+const { get, put, getAll } = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), getAll: vi.fn() }))
+vi.mock('@/api/client', () => ({ apiClient: { get, put } }))
+vi.mock('@/api', async () => ({
+  adminAPI: { settings: (await import('@/api/admin/settings')).settingsAPI, groups: { getAll } }
+}))
+vi.mock('vue-i18n', async () => ({
+  ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'),
+  useI18n: () => ({ t: (key: string) => key })
+}))
+
+const url = '/admin/settings/codex-long-session'
+const defaults = { mode: 'off', stats_mib: 10, soft_mib: 20, hard_mib: 50, recovery_mib: 96 }
+let wrapper: VueWrapper
+const el = (id: string) => wrapper.get('[data-testid="' + id + '"]')
+const globalField = (key: string) => el('policy-global').get('[data-testid="' + key + '"]')
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  get.mockResolvedValue({ data: { global: { ...defaults }, groups: {} } })
+  getAll.mockResolvedValue([{ id: 8, name: 'OpenAI #8', platform: 'openai' }, { id: 7, name: 'Other', platform: 'gemini' }])
+  put.mockImplementation(async (_url, body) => ({ data: JSON.parse(JSON.stringify(body)) }))
+})
+afterEach(() => wrapper?.unmount())
+
+describe('Codex long session settings', () => {
+  it('saves a separate group policy and removes it to restore inheritance', async () => {
+    wrapper = mount(CodexLongSessionSettings)
+    await flushPromises()
+    expect(get).toHaveBeenCalledWith(url)
+    expect(getAll).toHaveBeenCalledWith('openai')
+    expect(el('group-select').text()).not.toContain('Other')
+    expect(el('save-policy').attributes('type')).toBe('button')
+    expect(el('save-policy').attributes('disabled')).toBeDefined()
+    await globalField('mode').setValue('observe')
+    await el('group-select').setValue('8')
+    await el('add-group').trigger('click')
+    expect(el('group-select').text()).not.toContain('OpenAI #8')
+    await el('policy-8').get('[data-testid="mode"]').setValue('smart')
+    await el('policy-8').get('[data-testid="hard_mib"]').setValue('45')
+    await el('save-policy').trigger('click')
+    await flushPromises()
+    expect(put).toHaveBeenCalledWith(url, {
+      global: { ...defaults, mode: 'observe' },
+      groups: { '8': { ...defaults, mode: 'smart', hard_mib: 45 } }
+    })
+    expect(wrapper.get('[role="status"]').exists()).toBe(true)
+    await el('restore-default').trigger('click')
+    await el('save-policy').trigger('click')
+    await flushPromises()
+    expect(put).toHaveBeenLastCalledWith(url, { global: { ...defaults, mode: 'observe' }, groups: {} })
+  })
+
+  it('validates integer bounds, rejects inverted thresholds and accepts equality', async () => {
+    wrapper = mount(CodexLongSessionSettings)
+    await flushPromises()
+    for (const [field, value] of [
+      ['stats_mib', '0'], ['soft_mib', '9'], ['hard_mib', '19'], ['recovery_mib', '49'],
+      ['recovery_mib', '97'], ['hard_mib', '42.5'], ['soft_mib', '']
+    ] as const) {
+      await globalField(field).setValue(value)
+      expect(wrapper.get('[role="alert"]').exists()).toBe(true)
+      expect(el('save-policy').attributes('disabled')).toBeDefined()
+      await globalField(field).setValue(String(defaults[field]))
+    }
+    await globalField('soft_mib').setValue('50')
+    await el('save-policy').trigger('click')
+    await flushPromises()
+    expect(put).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not overwrite failed reads, preserves unavailable groups and allows retrying a failed save', async () => {
+    get.mockRejectedValueOnce(new Error('offline'))
+    wrapper = mount(CodexLongSessionSettings)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="save-policy"]').exists()).toBe(false)
+    get.mockResolvedValueOnce({ data: { global: { ...defaults }, groups: { '99': { ...defaults } } } })
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(el('policy-99').text()).toContain('#99')
+    await globalField('mode').setValue('smart')
+    put.mockRejectedValueOnce(new Error('save failed'))
+    await el('save-policy').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').exists()).toBe(true)
+    await el('save-policy').trigger('click')
+    await flushPromises()
+    expect(put).toHaveBeenLastCalledWith(url, { global: { ...defaults, mode: 'smart' }, groups: { '99': defaults } })
+  })
+
+  it('only loads metrics on demand and does not misreport unavailable size comparisons', async () => {
+    wrapper = mount(CodexLongSessionSettings)
+    await flushPromises()
+    expect(get).toHaveBeenCalledTimes(1)
+    get.mockResolvedValueOnce({ data: {
+      compact_success: 3, compact_failed: 1, compact_attempts: 5, compact_pairs: 0,
+      compact_after_bytes: 0, raw_bytes: 1048576, avg_first_ms: 223.7, first_samples: 2,
+      avg_queue_ms: 0, queue_samples: 0, failures: { canceled: 1 }
+    } })
+    const details = el('codex-metrics')
+    ;(details.element as HTMLDetailsElement).open = true
+    await details.trigger('toggle')
+    await flushPromises()
+    expect(get).toHaveBeenLastCalledWith(url + '/metrics')
+    expect(el('raw_bytes').text()).toBe('1 MB')
+    expect(el('avg_first_ms').text()).toBe('223.7 ms · n=2')
+    expect(el('avg_queue_ms').text()).toBe('—')
+    expect(el('compact_rate').text()).toBe('75.0%')
+    expect(el('compact_after_bytes').text()).toBe('—')
+    expect(details.text()).toContain('admin.settings.codexLongSession.reasons.canceled')
+    await details.trigger('toggle')
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(put).not.toHaveBeenCalled()
+  })
+})

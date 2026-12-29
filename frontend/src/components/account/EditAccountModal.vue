@@ -2873,6 +2873,11 @@
         </div>
       </div>
 
+      <CodexLongSessionCompression
+        v-if="account?.platform === 'openai' && !geminiCompatible && ['oauth', 'setup-token', 'apikey'].includes(account.type)"
+        v-model="longSessionCompression"
+      />
+
       <!-- Codex 指纹收敛模式（仅 OpenAI OAuth） -->
       <div
         v-if="account?.platform === 'openai' && account?.type === 'oauth'"
@@ -3700,6 +3705,7 @@ import type {
   Group,
   CheckMixedChannelResponse,
   OpenAICompactMode,
+  CodexLongSessionCompressionMode,
   OpenAIResponsesMode,
   OpenAIEndpointCapability,
   OllamaCloudUsageState,
@@ -3713,6 +3719,7 @@ import type {
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
+import CodexLongSessionCompression from './CodexLongSessionCompression.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
 import OpenAIRequestTimezoneField from '@/components/account/OpenAIRequestTimezoneField.vue'
@@ -4529,6 +4536,7 @@ const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OF
 const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAppServerEnabled = ref(false)
 const codexRequestCompressionEnabled = ref(false)
+const longSessionCompression = ref<CodexLongSessionCompressionMode>('inherit')
 type CodexFingerprintMode = 'off' | 'device' | 'session' | 'full'
 const codexFingerprintMode = ref<CodexFingerprintMode>('full')
 const codexFingerprintConvergence = ref(true)
@@ -5169,6 +5177,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   codexCLIOnlyEnabled.value = false
   codexCLIOnlyAppServerEnabled.value = false
   codexRequestCompressionEnabled.value = false
+  longSessionCompression.value = 'inherit'
   codexFingerprintMode.value = 'full'
   codexFingerprintConvergence.value = true
   codexImageToolMode.value = 'inherit'
@@ -5190,6 +5199,10 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       ? readPlanType(newAccount.credentials as Record<string, unknown> | undefined)
       : ''
     openAICompactMode.value = (extra?.openai_compact_mode as OpenAICompactMode) || 'auto'
+    const encoding = extra?.codex_long_session_compression
+    if (encoding === 'off' || encoding === 'auto' || encoding === 'zstd' || encoding === 'gzip') {
+      longSessionCompression.value = encoding
+    }
     if (newAccount.type === 'apikey') {
       openAIResponsesMode.value = normalizeOpenAIResponsesMode(extra?.openai_responses_mode)
       openAIEndpointCapabilities.value = readOpenAIEndpointCapabilities(
@@ -6836,6 +6849,11 @@ const handleSubmit = async () => {
         newExtra[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY] = true
       } else {
         delete newExtra[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY]
+      }
+      if (longSessionCompression.value === 'inherit' || geminiCompatible.value) {
+        delete newExtra.codex_long_session_compression
+      } else {
+        newExtra.codex_long_session_compression = longSessionCompression.value
       }
       if (openAICompactMode.value === 'auto') {
         delete newExtra.openai_compact_mode

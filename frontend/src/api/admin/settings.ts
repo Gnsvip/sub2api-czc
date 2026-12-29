@@ -1759,6 +1759,9 @@ export async function resetWebSearchUsage(payload: {
 }
 
 export const settingsAPI = {
+  getCodexLongSession,
+  updateCodexLongSession,
+  getCodexLongSessionMetrics,
   getAstraAutoGroupSettings,
   updateAstraAutoGroupSettings,
   getSettings,
@@ -1801,6 +1804,51 @@ export const settingsAPI = {
 };
 
 export default settingsAPI;
+
+export interface CodexLongSessionPolicy {
+  mode: "off" | "observe" | "smart";
+  stats_mib: number;
+  soft_mib: number;
+  hard_mib: number;
+  recovery_mib: number;
+}
+
+export interface CodexLongSessionSettings {
+  global: CodexLongSessionPolicy;
+  groups: Record<string, CodexLongSessionPolicy>;
+}
+
+export type CodexLongSessionMetric =
+  | "requests" | "large_requests" | "soft_candidates" | "soft_hints"
+  | "rejected_413" | "upstream_413" | "duplicates" | "busy" | "ws_rejected" | "ws_message_bytes"
+  | "raw_bytes" | "decoded_bytes" | "history_image_bytes" | "forwarded_bytes"
+  | "transfer_before_bytes" | "transfer_saved_bytes" | "transfer_compressed" | "transfer_415"
+  | "delta_hit" | "delta_skip" | "delta_fallback" | "delta_failed" | "delta_saved_bytes"
+  | "compact_attempts" | "compact_success" | "compact_failed"
+  | "compact_before_bytes" | "compact_after_bytes" | "compact_pairs"
+  | "avg_read_ms" | "avg_decode_ms" | "avg_queue_ms" | "avg_upload_ms" | "avg_first_ms" | "avg_compress_ms";
+
+export type CodexLongSessionMetrics = Record<CodexLongSessionMetric, number> &
+  Record<"read_samples" | "decode_samples" | "queue_samples" | "upload_samples" | "first_samples" | "compress_samples", number> & {
+  failures: Record<string, number>;
+};
+
+const codexLongSessionURL = "/admin/settings/codex-long-session";
+
+export async function getCodexLongSession() {
+  const { data } = await apiClient.get<CodexLongSessionSettings>(codexLongSessionURL);
+  return data;
+}
+
+export async function updateCodexLongSession(settings: CodexLongSessionSettings) {
+  const { data } = await apiClient.put<CodexLongSessionSettings>(codexLongSessionURL, settings);
+  return data;
+}
+
+export async function getCodexLongSessionMetrics() {
+  const { data } = await apiClient.get<CodexLongSessionMetrics>(codexLongSessionURL + "/metrics");
+  return data;
+}
 
 export interface AstraAutoGroupSettings {
   enabled: boolean;

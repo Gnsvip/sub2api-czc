@@ -625,6 +625,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			}
 			grokProgress.ObserveEvent(eventType, dataBytes)
 			observer.ObserveOpenAI(dataBytes, eventType)
+			if eventType == "response.output_item.done" || eventType == "response.completed" {
+				observeCodexCompactEvent(c, eventType, dataBytes)
+			}
 			appendOpenAIStreamedBillingDelta(eventType, dataBytes, &streamedBilling)
 			// 初始上游 data 的 type 只解析一次：原始值保持终止事件的精确匹配，规范化值供后续分支复用。
 			if openAIStreamEventIsTerminalWithType(data, eventType) {
@@ -2047,6 +2050,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 	}
 
 	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
+		observeCodexCompactEvent(c, "json", body)
 		c.Data(resp.StatusCode, contentType, body)
 	}
 
@@ -2175,6 +2179,7 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 		// 上游的 Content-Type（text/event-stream）已复制到响应头，而 c.Data
 		// 不会覆盖已存在的 Content-Type，这里需显式设置为聚合后的类型。
 		c.Writer.Header().Set("Content-Type", contentType)
+		observeCodexCompactEvent(c, "json", body)
 		c.Data(resp.StatusCode, contentType, body)
 	}
 

@@ -140,7 +140,6 @@ func (s *OpenAIGatewayService) performOpenAIWSGeneratePrewarm(
 	}
 	// 预热帧的 input 就是将要发送的逻辑项——记录下来作为增量链 baseline。
 	prewarmSentItems := openAIWSDeltaWireItems(bodyRaw, prewarmPayload["input"])
-	prewarmPayloadJSON := payloadAsJSONBytes(prewarmPayload)
 	var prewarmFrame []byte
 	if account.UsesOpenAICodexProtocol() && s.isOpenAIWSExactFidelityEnabled() {
 		if encoded, marshalErr := marshalCodexWSCreateFrame(bodyRaw, prewarmPayload, s.codexMapOrderJitterEnabled()); marshalErr == nil {
@@ -164,6 +163,17 @@ func (s *OpenAIGatewayService) performOpenAIWSGeneratePrewarm(
 		return nil, nil
 	}
 
+	prewarmSize := len(prewarmFrame)
+	if prewarmSize == 0 {
+		raw, err := json.Marshal(prewarmPayload)
+		if err != nil {
+			return nil, err
+		}
+		prewarmSize = len(raw)
+		if CodexLongSessionObserved(ctx) {
+			prewarmFrame = raw
+		}
+	}
 	var prewarmWriteErr error
 	if len(prewarmFrame) > 0 {
 		prewarmWriteErr = lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(prewarmFrame), s.openAIWSWriteTimeout())
@@ -180,7 +190,7 @@ func (s *OpenAIGatewayService) performOpenAIWSGeneratePrewarm(
 		)
 		return nil, wrapOpenAIWSFallback("prewarm_write", prewarmWriteErr)
 	}
-	logOpenAIWSModeInfo("prewarm_write_sent account_id=%d conn_id=%s payload_bytes=%d", account.ID, connID, len(prewarmPayloadJSON))
+	logOpenAIWSModeInfo("prewarm_write_sent account_id=%d conn_id=%s payload_bytes=%d", account.ID, connID, prewarmSize)
 
 	result := &openAIWSPrewarmResult{SentItems: prewarmSentItems}
 	var prewarmOutput openAIWSContinuationOutputCollector

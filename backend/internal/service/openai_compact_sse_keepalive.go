@@ -94,6 +94,7 @@ func (s *OpenAIGatewayService) doOpenAIResponsesUpstream(c *gin.Context, request
 	if timedRequest.GetBody == nil {
 		request.GetBody = nil
 	}
+	markCodexHTTPAttempt(request.Context(), response, err)
 	timing.markResponse(response, err)
 	return response, err
 }

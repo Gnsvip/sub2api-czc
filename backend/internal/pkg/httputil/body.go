@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -98,6 +99,41 @@ func (b *requestBodyBuffer) release(ctx context.Context) {
 }
 
 func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
+	return readBodyLimited(req, nil)
+}
+
+// BodyReadLimits applies only to this read. Neither the existing raw body
+// limiter nor the request-scoped memory reservation can be bypassed.
+type BodyReadLimits struct {
+	MaxDecoded             int64
+	Admit                  func(bytes int64) error
+	RawBytes, DecodedBytes int64
+	Read, Decode           time.Duration
+}
+
+func ReadBodyLimited(req *http.Request, limits *BodyReadLimits) ([]byte, error) {
+	b, err := readBodyLimited(req, limits)
+	return b.data, err
+}
+
+type countedBodyReader struct {
+	r     io.Reader
+	size  *int64
+	admit func(int64) error
+}
+
+func (r countedBodyReader) Read(b []byte) (int, error) {
+	n, err := r.r.Read(b)
+	*r.size += int64(n)
+	if n > 0 && r.admit != nil && (err == nil || err == io.EOF) {
+		if gate := r.admit(*r.size); gate != nil {
+			return n, gate
+		}
+	}
+	return n, err
+}
+
+func readBodyLimited(req *http.Request, limits *BodyReadLimits) (requestBodyBuffer, error) {
 	if req == nil || req.Body == nil {
 		return requestBodyBuffer{}, nil
 	}
@@ -105,6 +141,18 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 		return requestBodyBuffer{}, err
 	}
 	if preread, ok := req.Body.(*PrereadBody); ok {
+		if limits != nil {
+			limits.RawBytes = int64(len(preread.Bytes()))
+			limits.DecodedBytes = limits.RawBytes
+			if limits.MaxDecoded > 0 && limits.DecodedBytes > limits.MaxDecoded {
+				return requestBodyBuffer{}, &http.MaxBytesError{Limit: limits.MaxDecoded}
+			}
+			if limits.Admit != nil {
+				if err := limits.Admit(limits.DecodedBytes); err != nil {
+					return requestBodyBuffer{}, err
+				}
+			}
+		}
 		return requestBodyBuffer{data: preread.Bytes()}, nil
 	}
 
@@ -120,18 +168,40 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 		}
 	}
 
-	raw, err := readRequestBodyChunksWithBudget(req.Context(), req.Body, capHint, req.ContentLength)
+	var reader io.Reader = req.Body
+	var started time.Time
+	if limits != nil {
+		started = time.Now()
+		reader = countedBodyReader{reader, &limits.RawBytes, limits.Admit}
+	}
+	raw, err := readRequestBodyChunksWithBudget(req.Context(), reader, capHint, req.ContentLength)
+	if limits != nil {
+		limits.Read = time.Since(started)
+	}
 	if err != nil {
 		return requestBodyBuffer{}, err
 	}
 
 	enc := strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Encoding")))
 	if enc == "" || enc == "identity" {
+		if limits != nil {
+			limits.DecodedBytes = limits.RawBytes
+			if limits.MaxDecoded > 0 && limits.DecodedBytes > limits.MaxDecoded {
+				raw.release(req.Context())
+				return requestBodyBuffer{}, &http.MaxBytesError{Limit: limits.MaxDecoded}
+			}
+		}
 		return raw, nil
 	}
 
 	defer raw.release(req.Context())
-	decoded, err := decompressRequestBodyWithBudget(req.Context(), enc, raw.data)
+	if limits != nil {
+		started = time.Now()
+	}
+	decoded, err := decompressBodyLimited(req.Context(), enc, raw.data, limits)
+	if limits != nil {
+		limits.Decode = time.Since(started)
+	}
 	if err != nil {
 		return requestBodyBuffer{}, fmt.Errorf("decode Content-Encoding %q: %w", enc, err)
 	}
@@ -262,6 +332,14 @@ func decompressRequestBody(encoding string, raw []byte) ([]byte, error) {
 }
 
 func decompressRequestBodyWithBudget(ctx context.Context, encoding string, raw []byte) (requestBodyBuffer, error) {
+	return decompressBodyLimited(ctx, encoding, raw, nil)
+}
+
+func decompressBodyLimited(ctx context.Context, encoding string, raw []byte, limits *BodyReadLimits) (requestBodyBuffer, error) {
+	maxDecoded := int64(maxDecompressedBodySize)
+	if limits != nil && limits.MaxDecoded > 0 && limits.MaxDecoded <= 96<<20 {
+		maxDecoded = limits.MaxDecoded
+	}
 	var reader io.Reader
 	switch encoding {
 	case "zstd":
@@ -272,7 +350,7 @@ func decompressRequestBodyWithBudget(ctx context.Context, encoding string, raw [
 		dec, err := zstd.NewReader(bytes.NewReader(raw),
 			zstd.WithDecoderConcurrency(1),
 			zstd.WithDecoderMaxWindow(maxRequestZstdWindowSize),
-			zstd.WithDecoderMaxMemory(maxDecompressedBodySize))
+			zstd.WithDecoderMaxMemory(uint64(max(maxDecoded, maxRequestZstdWindowSize))))
 		if err != nil {
 			return requestBodyBuffer{}, err
 		}
@@ -295,13 +373,16 @@ func decompressRequestBodyWithBudget(ctx context.Context, encoding string, raw [
 	default:
 		return requestBodyBuffer{}, errors.New("unsupported Content-Encoding")
 	}
-	decoded, err := readRequestBodyChunksWithBudget(ctx, io.LimitReader(reader, maxDecompressedBodySize+1), requestBodyReadInitCap, -1)
+	if limits != nil {
+		reader = countedBodyReader{reader, &limits.DecodedBytes, limits.Admit}
+	}
+	decoded, err := readRequestBodyChunksWithBudget(ctx, io.LimitReader(reader, maxDecoded+1), requestBodyReadInitCap, -1)
 	if err != nil {
 		return requestBodyBuffer{}, err
 	}
-	if len(decoded.data) > maxDecompressedBodySize {
+	if int64(len(decoded.data)) > maxDecoded {
 		decoded.release(ctx)
-		return requestBodyBuffer{}, &http.MaxBytesError{Limit: maxDecompressedBodySize}
+		return requestBodyBuffer{}, &http.MaxBytesError{Limit: maxDecoded}
 	}
 	return decoded, nil
 }
@@ -329,6 +410,9 @@ func normalizeLenientJSONRequestBody(ctx context.Context, body []byte, maxNormal
 		return requestBodyBuffer{}, &http.MaxBytesError{Limit: maxNormalizedBytes}
 	}
 
+	if len(body) >= 64<<10 && !mayContainJSONControl(body) {
+		return requestBodyBuffer{data: body}, nil
+	}
 	normalizedSize := int64(len(body))
 	inString := false
 	escaped := false
@@ -392,6 +476,30 @@ func trimUTF8BOM(body []byte) []byte {
 		return body[jsonUTF8BOMLen:]
 	}
 	return body
+}
+
+// Quickly rule out control bytes in compact JSON (notably tool output and
+// Base64). Each byte lane is biased before subtraction to avoid borrowing.
+// A possible DEL or whitespace falls back to the existing string-aware scan.
+func mayContainJSONControl(b []byte) bool {
+	const high uint64 = 0x8080808080808080
+	for len(b) >= 8 {
+		word := binary.LittleEndian.Uint64(b)
+		if (((word|high)-0x2020202020202020)|word)&high != high {
+			return true
+		}
+		diff := word ^ 0x7f7f7f7f7f7f7f7f
+		if (diff-0x0101010101010101)&^diff&high != 0 {
+			return true
+		}
+		b = b[8:]
+	}
+	for _, c := range b {
+		if isJSONControlByte(c) {
+			return true
+		}
+	}
+	return false
 }
 
 func isJSONControlByte(b byte) bool {

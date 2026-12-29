@@ -1,14 +1,25 @@
 package repository
 
 import (
+	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/rand"
+	"crypto/x509"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/klauspost/compress/zstd"
+	"github.com/stretchr/testify/require"
 )
 
 func newGzipTestService(hosts ...string) *httpUpstreamService {
@@ -172,4 +183,220 @@ func TestUpstreamGzipHostAllowed(t *testing.T) {
 			t.Errorf("upstreamGzipHostAllowed(%q) = %v, want %v", tt.host, got, tt.want)
 		}
 	}
+}
+
+func codexLongSessionRequestJSON() string {
+	return `{"model":"gpt-5.4","input":[{"type":"message","role":"user","content":"` +
+		strings.Repeat("Synthetic long conversation. ", 1800) + `"}],"stream":true}`
+}
+
+func TestCodexLongSessionCompressionHTTP415(t *testing.T) {
+	body := codexLongSessionRequestJSON()
+	observed := make(chan []byte, 8)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		observed <- data
+		w.Header().Set("X-Received-Encoding", r.Header.Get("Content-Encoding"))
+		if r.Header.Get("Content-Encoding") == "gzip" {
+			w.WriteHeader(http.StatusUnsupportedMediaType)
+			_, _ = io.WriteString(w, "rejected")
+		}
+	}))
+	t.Cleanup(server.Close)
+	svc := newGzipTestService("127.0.0.1")
+	metrics := service.CodexLongSessionMetrics()
+	var sent int64
+	for _, tc := range []struct {
+		id         int64
+		mode, want string
+		status     int
+	}{
+		{41, "gzip", "gzip", 415},
+		{41, "gzip", "", 200}, // cooldown overrides the legacy gzip allowlist
+		{42, "gzip", "gzip", 415},
+		{41, "zstd", "zstd", 200},
+		{41, "identity", "", 200},
+		{41, "", "gzip", 415}, // inherit leaves the allowlist intact
+	} {
+		ctx := service.WithCodexLongSession(context.Background(), service.CodexLongSessionPolicy{Mode: "smart"})
+		ctx = service.WithCodexHTTPState(ctx, false, false)
+		ctx = service.WithCodexHTTPTransfer(ctx, service.CodexHTTPTransfer{
+			AccountID: tc.id, Encoding: tc.mode, OriginalBytes: int64(len(body)),
+		})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/v1/responses", strings.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		client := svc.httpClientWithRequestCompression(server.Client(), req)
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		reply, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, tc.status, resp.StatusCode)
+		if tc.status == http.StatusUnsupportedMediaType {
+			require.Equal(t, "rejected", string(reply))
+		}
+		require.Equal(t, tc.want, resp.Header.Get("X-Received-Encoding"))
+		require.Len(t, observed, 1, "no transparent replay")
+		raw := <-observed
+		sent += int64(len(raw))
+		switch tc.want {
+		case "gzip":
+			require.Equal(t, body, gunzipTestBody(t, io.NopCloser(bytes.NewReader(raw))))
+		case "zstd":
+			decoder, err := zstd.NewReader(nil)
+			require.NoError(t, err)
+			decoded, err := decoder.DecodeAll(raw, nil)
+			decoder.Close()
+			require.NoError(t, err)
+			require.Equal(t, body, string(decoded))
+		default:
+			require.Equal(t, body, string(raw))
+		}
+		require.Empty(t, req.Header.Get("Content-Encoding"))
+	}
+	got := service.CodexLongSessionMetrics()
+	for key, expected := range map[string]int64{"forwarded_bytes": sent, "transfer_415": 3} {
+		before, ok := metrics[key].(int64)
+		require.True(t, ok)
+		after, ok := got[key].(int64)
+		require.True(t, ok)
+		require.Equal(t, expected, after-before)
+	}
+	key := codexCompressionTarget{accountID: 41, origin: server.URL, path: "/v1/responses", encoding: "gzip"}
+	now := time.Now()
+	require.True(t, svc.codexCompressionCooldowns.blocked(key, now.Add(9*time.Minute)))
+	require.False(t, svc.codexCompressionCooldowns.blocked(key, now.Add(10*time.Minute)))
+}
+
+func TestCodexLongSessionCompressionNative(t *testing.T) {
+	for _, lane := range []string{"openssl36", "rustls-h2"} {
+		t.Run(lane, func(t *testing.T) {
+			body := codexLongSessionRequestJSON()
+			received := make(chan []byte, 1)
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				data, err := io.ReadAll(r.Body)
+				if err != nil || int64(len(data)) != r.ContentLength || r.Header.Get("Content-Encoding") != "zstd" {
+					t.Errorf("bad native upload, err=%v length=%d actual=%d encoding=%s", err, r.ContentLength, len(data), r.Header.Get("Content-Encoding"))
+				}
+				received <- data
+				_, _ = io.WriteString(w, "ok")
+			}))
+			srv.EnableHTTP2 = true
+			srv.StartTLS()
+			t.Cleanup(srv.Close)
+			profile := *tlsfingerprint.BuiltinProfile(lane)
+			profile.RootCAs = x509.NewCertPool()
+			profile.RootCAs.AddCert(srv.Certificate())
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			ctx = service.WithCodexLongSession(ctx, service.CodexLongSessionPolicy{Mode: "smart"})
+			ctx = service.WithCodexHTTPState(ctx, false, false)
+			ctx = service.WithCodexHTTPTransfer(ctx, service.CodexHTTPTransfer{AccountID: 41, Encoding: "zstd", OriginalBytes: int64(len(body))})
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/backend-api/codex/responses", strings.NewReader(body))
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", "application/json")
+			upstream := &httpUpstreamService{}
+			defer upstream.codexH2().CloseAll()
+			resp, err := upstream.DoWithTLS(req, "", 41, 1, &profile)
+			require.NoError(t, err)
+			_, err = io.Copy(io.Discard, resp.Body)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			require.Same(t, req, resp.Request)
+			decoder, err := zstd.NewReader(nil)
+			require.NoError(t, err)
+			defer decoder.Close()
+			decoded, err := decoder.DecodeAll(<-received, nil)
+			require.NoError(t, err)
+			require.Equal(t, body, string(decoded))
+		})
+	}
+}
+
+func TestCodexLongSessionCompressionBoundaries(t *testing.T) {
+	for _, mib := range []int{5, 10, 20, 30, 50, 60, 90} {
+		t.Run(strconv.Itoa(mib)+"MiB", func(t *testing.T) {
+			// Stream synthetic tool output through the same GetBody path without
+			// requiring a second 90 MiB fixture in memory.
+			body := bytes.Repeat([]byte("a"), mib<<20)
+			copy(body, `{"model":"gpt-5.4","input":[{"type":"function_call","call_id":"call1","name":"search","arguments":"{}"},{"type":"function_call_output","call_id":"call1","output":"`)
+			copy(body[len(body)-4:], `"}]}`)
+			req, err := http.NewRequest(http.MethodPost, "https://relay.invalid/v1/responses/compact", bytes.NewReader(body))
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", "application/json")
+			require.True(t, codexBodyCompressible(req))
+			start := time.Now()
+			wire, release := compressCodexUpload(req, "zstd")
+			require.NotNil(t, wire)
+			defer release()
+			t.Logf("synthetic repetitive tool output: plain=%d zstd=%d elapsed=%s", req.ContentLength, wire.ContentLength, time.Since(start))
+			require.LessOrEqual(t, wire.ContentLength, req.ContentLength*9/10)
+			replay, err := wire.GetBody()
+			require.NoError(t, err)
+			raw, err := httputil.ReadReplayBody(replay)
+			require.NoError(t, err)
+			require.Equal(t, wire.ContentLength, int64(len(raw)))
+			decoder, err := zstd.NewReader(bytes.NewReader(raw), zstd.WithDecoderConcurrency(1))
+			require.NoError(t, err)
+			defer decoder.Close()
+			buf := make([]byte, 64<<10)
+			for offset := 0; offset < len(body); offset += len(buf) {
+				_, err := io.ReadFull(decoder, buf)
+				require.NoError(t, err)
+				require.True(t, bytes.Equal(body[offset:offset+len(buf)], buf))
+			}
+			_, err = decoder.Read(buf)
+			require.ErrorIs(t, err, io.EOF)
+		})
+	}
+}
+
+func TestCodexLongSessionCompressionSafeSkips(t *testing.T) {
+	svc := newGzipTestService("relay.invalid")
+	body := codexLongSessionRequestJSON()
+	for name, change := range map[string]func(*http.Request){
+		"small":        func(r *http.Request) { r.ContentLength = 128 },
+		"oversized":    func(r *http.Request) { r.ContentLength = codexMaxCompressionBytes + 1 },
+		"one shot":     func(r *http.Request) { r.GetBody = nil },
+		"signature":    func(r *http.Request) { r.Header["signature"] = []string{"signed"} },
+		"signed query": func(r *http.Request) { r.URL.RawQuery = "signature=synthetic" },
+		"file":         func(r *http.Request) { r.Header.Set("Content-Type", "multipart/form-data") },
+		"encoded":      func(r *http.Request) { r.Header["content-encoding"] = []string{"br"} },
+		"stale":        func(r *http.Request) { r.ContentLength-- },
+		"redirect":     func(r *http.Request) { r.Response = &http.Response{} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := newGzipJSONRequest(t, "relay.invalid", body)
+			req.URL.Path = "/v1/responses"
+			change(req)
+			transfer := &service.CodexHTTPTransfer{Encoding: "zstd"}
+			_, err := svc.sendCodexHTTP(req, transfer, true, func(wire *http.Request) (*http.Response, error) {
+				require.Equal(t, req.Header, wire.Header)
+				data, err := io.ReadAll(wire.Body)
+				require.NoError(t, err)
+				require.Equal(t, body, string(data))
+				return nil, nil
+			})
+			require.NoError(t, err)
+		})
+	}
+	ctx, closeScope := httputil.WithRequestBodyMemoryBudget(context.Background(), httputil.NewBodyMemoryBudget(1024))
+	defer closeScope()
+	req := newGzipJSONRequest(t, "relay.invalid", body).WithContext(ctx)
+	out, _ := compressCodexUpload(req, "gzip")
+	require.Nil(t, out)
+	require.NoError(t, httputil.ReserveRequestBodyMemory(ctx, 1024))
+	random := make([]byte, 64<<10)
+	_, err := rand.Read(random)
+	require.NoError(t, err)
+	req = newGzipJSONRequest(t, "relay.invalid", string(random))
+	out, _ = compressCodexUpload(req, "zstd")
+	require.Nil(t, out)
+	data, err := io.ReadAll(req.Body)
+	require.NoError(t, err)
+	require.Equal(t, random, data)
 }

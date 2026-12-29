@@ -1074,6 +1074,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		Account: account,
 		WSURL:   wsURL,
 		Headers: wsHeaders,
+		pinCredential: CodexLongSessionActive(ctx) && account.UsesOpenAICodexProtocol() && !cookieWS && !account.IsOpenAIAgentIdentity(),
 		HeadersFactory: func(factoryCtx context.Context, headers http.Header) (http.Header, error) {
 			return s.refreshOpenAIWSAuthHeaders(factoryCtx, account, headers)
 		},
@@ -1563,6 +1564,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					allowPrevResponseRecovery &&
 					turnPreviousResponseID != "" &&
 					!wroteDownstream
+				if recoverablePrevNotFound && CodexLongSessionActive(ctx) && account.IsOpenAI() {
+					recoverablePrevNotFound = errCodeRaw == "previous_response_not_found" &&
+						codexWSDeltaRejected(upstreamMessage, parseRawJSONView(upstreamMessage).Get("error")) &&
+						!openAIUsageHasTokens(&usage) && imageCounter.Count() == 0
+				}
 				if recoverablePrevNotFound {
 					// 可恢复场景使用非 error 关键字日志，避免被 LegacyPrintf 误判为 ERROR 级别。
 					logOpenAIWSModeInfo(
@@ -2155,7 +2161,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					truncateOpenAIWSLogValue(expectedPrev, openAIWSIDValueMaxLen),
 					hasFunctionCallOutput,
 				)
-			} else if !shouldKeepPreviousResponseID && !lastTurnReplayInputComplete {
+			} else if !shouldKeepPreviousResponseID && (!lastTurnReplayInputComplete || (CodexLongSessionActive(ctx) && !currentTurnReplayInputComplete)) {
 				logOpenAIWSModeInfo(
 					"ingress_ws_prev_response_strict_eval account_id=%d turn=%d conn_id=%s action=keep_previous_response_id reason=%s drop_reason=incomplete_replay_history previous_response_id=%s expected_previous_response_id=%s has_function_call_output=%v",
 					account.ID,
@@ -2414,6 +2420,17 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			)
 		}
 
+		nativeScope := ""
+		if storeDisabled && CodexLongSessionActive(ctx) && account.IsOpenAI() && IsCodexTextBody(currentOriginalModel, currentClientPayload) {
+			nativeScope = codexWSDeltaScope(c, currentIdentitySourceRaw, sessionHash, true)
+			if currentPreviousResponseID != "" && !sessionLease.conn.ownsCodexWSAnchor(nativeScope, currentPreviousResponseID) {
+				// Never send an unowned tail to the upstream. The client retains
+				// the full input and can restart the chain without the stale ID.
+				const reason = "Previous response unavailable. Reconnect with complete input and no previous_response_id."
+				_ = writeClientMessage([]byte(`{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"previous_response_not_found","message":"`+reason+`"}}`))
+				return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, reason, nil)
+			}
+		}
 		allowPrevResponseRecovery := !turnPrevRecoveryTried &&
 			s.openAIWSIngressPreviousResponseRecoveryEnabled() &&
 			currentPreviousResponseID != "" &&
@@ -2435,6 +2452,16 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			if recoverIngressPrevResponseNotFound(relayErr, turn, connID, currentTurnReplayInputComplete) {
 				continue
+			}
+			// Neither a write failure nor EOF proves the upstream discarded the
+			// turn. Do not retry it on a fresh socket or through HTTP failover.
+			if CodexLongSessionActive(ctx) && account.IsOpenAI() && isOpenAIWSIngressTurnRetryable(relayErr) && IsCodexTextBody(currentOriginalModel, currentClientPayload) {
+				sessionLease.MarkBroken()
+				failure := NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "Upstream delivery uncertain. Check the previous turn before resubmitting.", nil)
+				if hooks != nil && hooks.AfterTurn != nil {
+					hooks.AfterTurn(turn, nil, failure)
+				}
+				return failure
 			}
 			if retryIngressTurn(relayErr, turn, connID) {
 				continue
@@ -2476,6 +2503,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			return turnInterruptFailure
 		}
 		responseID := strings.TrimSpace(result.RequestID)
+		if nativeScope != "" && result.UpstreamTerminalEvent == "response.completed" && !result.ClientDisconnect &&
+			!result.UpstreamResponseModelConflict && (turnInterrupt == nil || !turnInterrupt.requested) {
+			sessionLease.conn.bindCodexWSAnchor(nativeScope, responseID)
+		}
 		if turnInterrupt != nil && turnInterrupt.requested {
 			responseID = ""
 			lastTurnReplayInput = nil

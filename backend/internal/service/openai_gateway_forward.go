@@ -1213,6 +1213,11 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 			return nil, err
 		}
 		_, hasPreviousResponseID := wsReqBody["previous_response_id"]
+		protectContinuation := CodexLongSessionActive(ctx) && account.UsesOpenAICodexProtocol()
+		if protectContinuation && s.isOpenAIWSDeltaContextEnabled() {
+			scope := codexWSDeltaScope(c, canonicalImageIntentBody, wsExecutionScope, false)
+			ctx = context.WithValue(ctx, codexWSDeltaScopeKey{}, scope)
+		}
 		logOpenAIWSModeDebug(
 			"forward_start account_id=%d account_type=%s model=%s stream=%v has_previous_response_id=%v",
 			account.ID,
@@ -1367,8 +1372,17 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 				wsLastFailureReason = reason
 			}
 			if reason == "auto_continuation_miss" && !wsPrevResponseRecoveryTried && attempt < maxAttempts {
+				if protectContinuation && (ctx.Err() != nil || (retryBudget > 0 && time.Since(retryStartedAt) >= retryBudget)) {
+					break
+				}
 				wsPrevResponseRecoveryTried = true
 				continue // Original full request; no further inferred-anchor retry.
+			}
+			// Never turn a client-owned tail into a fresh turn, or discard an
+			// encrypted history item. A proven full replay is handled above.
+			if protectContinuation && (strings.TrimPrefix(reason, "prewarm_") == "previous_response_not_found" ||
+				strings.TrimPrefix(reason, "prewarm_") == "invalid_encrypted_content") {
+				break
 			}
 			// previous_response_not_found 说明续链锚点不可用：
 			// 对非 function_call_output 场景，允许一次“去掉 previous_response_id 后重放”。
@@ -1482,7 +1496,7 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 			if action.markDisable {
 				s.markOpenAIWSSessionDisabled(wsSessionScope, action.reason)
 			}
-			if action.fallbackHTTP && !openAIStreamClientOutputStarted(c, false) {
+			if action.fallbackHTTP && (!protectContinuation || openAIWSPayloadString(wsReqBody, "previous_response_id") == "") && !openAIStreamClientOutputStarted(c, false) {
 				if marshaled, marshalErr := marshalOpenAIUpstreamJSON(wsReqBody); marshalErr == nil {
 					if account.UsesOpenAICodexProtocol() {
 						// 全 map 重编码会按字母序重排顶层键；还原为官方声明序。

@@ -331,6 +331,9 @@ describe('user KeysView column settings', () => {
         const recommended = 'keys.ccsClientSelect.recommended'
         expect(getButtonByText(wrapper, 'keys.ccsClientSelect.codexHttp').text()).toContain(recommended)
         expect(getButtonByText(wrapper, 'keys.ccsClientSelect.codexWebSocket').text()).not.toContain(recommended)
+        expect(wrapper.get<HTMLInputElement>('[data-test="codex-long-session"]').element.checked).toBe(false)
+      } else {
+        expect(wrapper.find('[data-test="codex-long-session"]').exists()).toBe(false)
       }
       await getButtonByText(wrapper, `keys.ccsClientSelect.${choice}`).trigger('click')
       expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
@@ -348,7 +351,45 @@ describe('user KeysView column settings', () => {
         expect(provider).toContain(`\nsupports_websockets = ${webSocket}\n`)
         expect(provider).toContain(`base_url = "${window.location.origin}"`)
         expect(provider).toContain('experimental_bearer_token = "sk-test-key"')
+        expect(config).not.toContain('remote_compaction')
+        expect(config).not.toContain('model_auto_compact_token_limit')
       }
+    } finally {
+      open.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
+  it('applies the long-session checkbox only to HTTP and forgets it on close or import', async () => {
+    listKeys.mockResolvedValueOnce({
+      items: [{ ...createApiKey(), group_id: 1, group: { id: 1, name: 'Test group', platform: 'openai' } }],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    const wrapper = await mountView()
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    try {
+      for (const choice of ['close', 'codexHttp', 'codexWebSocket']) {
+        await getButtonByText(wrapper, 'keys.importToCcSwitch').trigger('click')
+        const checkbox = wrapper.get<HTMLInputElement>('[data-test="codex-long-session"]')
+        expect(checkbox.element.checked).toBe(false)
+        await checkbox.setValue(true)
+        if (choice === 'close') {
+          await wrapper.get('[data-test="close-dialog"]').trigger('click')
+          expect(open).not.toHaveBeenCalled()
+          continue
+        }
+        await getButtonByText(wrapper, `keys.ccsClientSelect.${choice}`).trigger('click')
+        const params = new URL(open.mock.calls[open.mock.calls.length - 1][0] as string).searchParams
+        const { config } = JSON.parse(atob(params.get('config') || '')) as { config: string }
+        expect(config.includes('model_auto_compact_token_limit = 18000')).toBe(choice === 'codexHttp')
+        expect(config.includes('capabilities.remote_compaction = "v2"')).toBe(choice === 'codexHttp')
+        expect(config.includes('request_max_retries = 0')).toBe(choice === 'codexHttp')
+        expect(config.includes('stream_max_retries = 0')).toBe(choice === 'codexHttp')
+      }
+      expect(open).toHaveBeenCalledTimes(2)
     } finally {
       open.mockRestore()
       wrapper.unmount()
@@ -380,6 +421,7 @@ describe('user KeysView column settings', () => {
       expect(dialogText).toContain('keys.ccsClientSelect.geminiCli')
       expect(dialogText).not.toContain('keys.ccsClientSelect.codexWebSocket')
       expect(dialogText).not.toContain('keys.ccsClientSelect.recommended')
+      expect(wrapper.find('[data-test="codex-long-session"]').exists()).toBe(false)
 
       await getButtonByText(wrapper, `keys.ccsClientSelect.${choice}`).trigger('click')
       expect(wrapper.find('[role="dialog"]').exists()).toBe(false)

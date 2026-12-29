@@ -1140,6 +1140,25 @@
             }}</span>
           </button>
         </div>
+        <label
+          v-if="selectingCodexTransport"
+          class="flex cursor-pointer items-start gap-2 rounded-lg bg-gray-50 p-3 dark:bg-dark-700"
+        >
+          <input
+            v-model="codexLongSession"
+            data-test="codex-long-session"
+            type="checkbox"
+            class="mt-0.5 h-4 w-4 shrink-0 rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-500"
+          />
+          <span>
+            <span class="block text-sm font-medium text-gray-900 dark:text-white">
+              {{ t('keys.ccsClientSelect.longSession') }}
+            </span>
+            <span class="mt-1 block text-xs leading-5 text-gray-600 dark:text-gray-400">
+              {{ t('keys.ccsClientSelect.longSessionHint') }}
+            </span>
+          </span>
+        </label>
       </div>
       <template #footer>
         <div class="flex justify-end">
@@ -1431,6 +1450,7 @@ const showResetRateLimitDialog = ref(false)
 const showUseKeyModal = ref(false)
 const showColumnDropdown = ref(false)
 const pendingCcsRow = ref<ApiKey | null>(null)
+const codexLongSession = ref(false)
 const selectingCodexTransport = computed(() => pendingCcsRow.value?.group?.platform === 'openai')
 const ccsClientOptions = computed(() => {
   if (selectingCodexTransport.value) {
@@ -2094,7 +2114,7 @@ const importToCcswitch = (row: ApiKey) => {
   executeCcsImport(row, platform === 'gemini' ? 'gemini' : 'claude')
 }
 
-const executeCcsImport = (row: ApiKey, clientType: CcSwitchClientType) => {
+const executeCcsImport = (row: ApiKey, clientType: CcSwitchClientType, longSession = false) => {
   const baseUrl = displayApiEndpoint.value || window.location.origin
   const platform = row.group?.platform || 'anthropic'
 
@@ -2106,6 +2126,7 @@ const executeCcsImport = (row: ApiKey, clientType: CcSwitchClientType) => {
     clientType,
     providerName,
     apiKey: row.key,
+    codexLongSession: longSession,
     usageScript
   })
 
@@ -2126,12 +2147,14 @@ const executeCcsImport = (row: ApiKey, clientType: CcSwitchClientType) => {
 
 const handleCcsClientSelect = (clientType: CcSwitchClientType) => {
   const row = pendingCcsRow.value
+  const longSession = codexLongSession.value && clientType === 'codex-http'
   closeCcsClientSelect()
-  if (row) executeCcsImport(row, clientType)
+  if (row) executeCcsImport(row, clientType, longSession)
 }
 
 const closeCcsClientSelect = () => {
   pendingCcsRow.value = null
+  codexLongSession.value = false
 }
 
 function formatResetTime(resetAt: string | null): string {

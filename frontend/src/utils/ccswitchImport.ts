@@ -19,6 +19,7 @@ export interface CcSwitchImportDeeplinkInput {
   providerName: string
   apiKey: string
   usageScript: string
+  codexLongSession?: boolean
 }
 
 /**
@@ -138,15 +139,21 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
     const transport = input.clientType === 'codex-http' || input.clientType === 'codex-websocket'
       ? `supports_websockets = ${input.clientType === 'codex-websocket'}\n`
       : ''
+    // Codex treats custom providers as local summarizers unless they opt in to V2.
+    const longSession = input.codexLongSession && input.platform === 'openai' && input.clientType === 'codex-http'
+    const recovery = longSession ? `capabilities.remote_compaction = "v2"
+request_max_retries = 0
+stream_max_retries = 0
+` : ''
     const codexConfig = `model_provider = "sub2api"
 model = ${JSON.stringify(config.model)}
 web_search = "live"
-
+${longSession ? 'model_auto_compact_token_limit = 18000\n' : ''}
 [model_providers.sub2api]
 name = "Sub2API"
 base_url = ${JSON.stringify(config.endpoint)}
 wire_api = "responses"
-${transport}${buildCodexApiKeyAuthConfig(input.apiKey)}
+${transport}${recovery}${buildCodexApiKeyAuthConfig(input.apiKey)}
 `
     const payload = JSON.stringify({ config: codexConfig })
     const bytes = new TextEncoder().encode(payload)

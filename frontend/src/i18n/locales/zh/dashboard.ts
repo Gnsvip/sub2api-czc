@@ -287,6 +287,8 @@ export default {
       recommended: '推荐',
       codexHttp: 'Codex CLI (HTTP)',
       codexHttpDesc: '使用 HTTP 流式传输',
+      longSession: '截图较多的长会话（仅 HTTP）',
+      longSessionHint: '建议使用 Codex 0.179.0+，需上游支持 V2 远程压缩。按 18,000 个 token 触发，图片仍可能超过上传大小限制（MiB）。压缩可能额外计费。此 HTTP 配置关闭请求和断流自动重试，网络波动时需手动重试。WebSocket 不变。',
       codexWebSocket: 'Codex CLI (WebSocket)',
       codexWebSocketDesc: '需要网关及所用反向代理支持 WebSocket',
       claudeCode: 'Claude Code',

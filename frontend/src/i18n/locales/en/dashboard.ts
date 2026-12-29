@@ -282,6 +282,8 @@ export default {
       recommended: 'Recommended',
       codexHttp: 'Codex CLI (HTTP)',
       codexHttpDesc: 'Use HTTP streaming',
+      longSession: 'Long chats with many screenshots (HTTP only)',
+      longSessionHint: 'Use Codex 0.179.0+ with remote V2 compaction support. Compaction at 18,000 tokens may cost extra. Images can still exceed the upload limit in MiB. This HTTP profile disables automatic retries for requests and interrupted streams, including network failures. WebSocket settings stay unchanged.',
       codexWebSocket: 'Codex CLI (WebSocket)',
       codexWebSocketDesc: 'Requires WebSocket support on the gateway and any reverse proxy',
       claudeCode: 'Claude Code',

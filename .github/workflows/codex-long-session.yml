@@ -20,9 +20,14 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 9.15.9
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
       - uses: actions/setup-go@v6
         with:
           go-version-file: backend/go.mod
@@ -35,6 +40,14 @@ jobs:
           fi
           npm install --prefix "$RUNNER_TEMP/client" --ignore-scripts @openai/codex@0.179.0
           echo "$RUNNER_TEMP/client/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Extract the actual HTTP template from the CC Switch import link
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          export CODEX_CC_TEST_CONFIG="$RUNNER_TEMP/codex-http.toml"
+          pnpm exec vitest run --maxWorkers=2 --minWorkers=1 ccswitchImport.spec.ts KeysView.spec.ts
+          test -s "$CODEX_CC_TEST_CONFIG"
+          echo "CODEX_CC_TEST_CONFIG=$CODEX_CC_TEST_CONFIG" >> "$GITHUB_ENV"
       - name: Reproduce 413, compact and continue in the same Codex thread
         working-directory: backend
         env:

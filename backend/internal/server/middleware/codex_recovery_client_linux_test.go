@@ -31,13 +31,17 @@ func TestCodexLongSessionRealClient(t *testing.T) {
 		t.Skip("requires Linux, Nginx and the pinned Codex CLI")
 	}
 	dir := t.TempDir()
+	var listeners []net.Listener
 	port := func() int {
 		l, err := net.Listen("tcp4", "127.0.0.1:0")
 		require.NoError(t, err)
-		defer l.Close()
+		listeners = append(listeners, l)
 		return l.Addr().(*net.TCPAddr).Port
 	}
 	legacy, guarded, inner, model := port(), port(), port(), port()
+	for _, l := range listeners {
+		require.NoError(t, l.Close())
+	}
 	addr := func(port int) string { return fmt.Sprintf("http://127.0.0.1:%d", port) }
 	policy := service.CodexLongSessionPolicy{Mode: "smart", StatsMiB: 10, SoftMiB: 20, HardMiB: 50, RecoveryMiB: 96}
 	var edgeCalls, innerCalls atomic.Int32
@@ -64,7 +68,7 @@ func TestCodexLongSessionRealClient(t *testing.T) {
 error_log stderr error;
 events {}
 http {
-log_format size '$uri $status bytes=$http_content_length forwarded=$upstream_status';
+log_format size '$server_port $uri $status bytes=$http_content_length forwarded=$upstream_status';
 access_log %s/requests.log size;
 underscores_in_headers on;
 client_body_temp_path %s/body;
@@ -98,11 +102,11 @@ server { listen 127.0.0.1:%d; location / { proxy_pass %s; } }
 		_ = conn.Close()
 		return true
 	}, 5*time.Second, 50*time.Millisecond)
-	args := []string{"../../../../tools/codex_recovery_client.py", "--legacy", addr(legacy), "--guarded", addr(guarded), "--upstream-port", fmt.Sprint(model)}
+	args := []string{"../../../../tools/codex_recovery_client.py", "--legacy", addr(legacy), "--guarded", addr(guarded), "--upstream-port", fmt.Sprint(model), "--ingress-log", filepath.Join(dir, "requests.log")}
 	if template := os.Getenv("CODEX_CC_TEST_CONFIG"); template != "" {
 		args = append(args, "--config", template)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "python3", args...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
@@ -113,6 +117,6 @@ server { listen 127.0.0.1:%d; location / { proxy_pass %s; } }
 	require.NoError(t, err)
 	require.NoError(t, readErr)
 	require.GreaterOrEqual(t, strings.Count(string(raw), " 413 "), 2)
-	require.EqualValues(t, 4, edgeCalls.Load())
-	require.EqualValues(t, 4, innerCalls.Load())
+	require.EqualValues(t, 6, edgeCalls.Load())
+	require.EqualValues(t, 6, innerCalls.Load())
 }

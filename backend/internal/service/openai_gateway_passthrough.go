@@ -373,6 +373,11 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	upstreamPassthroughModel := ""
 	imageCount := 0
 	var imageOutputSizes []string
+	effort := firstTokenEffort(body, reqModel)
+	if reasoningEffort != nil {
+		effort = *reasoningEffort
+	}
+	policy := s.httpFirstTokenPolicy(ctx, c, account, reqStream, true, effort).limit(ctx, startTime)
 	diagnosticUpstreamAttempt := 0
 	for {
 		if normalized, changed, normalizeErr := normalizeOpenAIOAuthHTTPReasoningReplay(body, account); normalizeErr != nil {
@@ -398,10 +403,13 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		diagnosticUpstreamAttempt++
 		traceOpenAIUpstream(ctx, c, account, diagnosticUpstreamAttempt, upstreamReq)
 		upstreamStart := time.Now()
-		resp, err = s.doOpenAIResponsesUpstream(c, upstreamReq, proxyURL, account, reqStream)
+		resp, err = s.sendResponsesWithDeadline(ctx, c, upstreamReq, proxyURL, account, reqStream, startTime, policy, reqModel, effort)
 		traceOpenAIUpstreamResult(c, account, diagnosticUpstreamAttempt, resp, err)
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		if err != nil {
+			if _, timeout := err.(*UpstreamFailoverError); timeout {
+				return nil, err
+			}
 			// Transport-level failure (proxy/DNS/TCP/TLS — no HTTP response). Convert to
 			// a failover so the handler switches to a healthy account.
 			return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, true)
@@ -409,7 +417,11 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		if resp.StatusCode >= 400 {
 			// Peek only to identify an invalid task. Restore the body so the existing
 			// passthrough error handling sees the same response after recovery fails.
+			endErrorRead := watchFirstTokenBody(resp.Body, startTime, policy.timeout)
 			probeBody := s.readUpstreamErrorBody(resp)
+			if endErrorRead() && ctx.Err() == nil {
+				return nil, s.httpFirstTokenTimeoutError(ctx, c, account, startTime, reqModel, effort, policy, "error_body", resp, "")
+			}
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(probeBody))
 			if resp.StatusCode == http.StatusUnsupportedMediaType && CodexLongSessionActive(ctx) {
@@ -474,7 +486,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 
 		if reqStream {
 			stashOpenAIUsageEstimateRequestBody(c, body)
-			result, handleErr := s.handleStreamingResponsePassthrough(ctx, resp, c, account, startTime, reqModel, actualModel)
+			result, handleErr := s.handleStreamingResponsePassthroughWithPolicy(ctx, resp, c, account, startTime, reqModel, actualModel, policy)
 			if handleErr != nil {
 				if retryBody, _, retry := s.applyOpenAIPassthroughCompactFallbackFromSignal(
 					c, account, requestedModel, body, handleErr, compactModelFallbackRetried, resp,
@@ -2341,20 +2353,38 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	originalModel string,
 	mappedModel string,
 ) (*openaiStreamingResultPassthrough, error) {
+	return s.handleStreamingResponsePassthroughWithPolicy(ctx, resp, c, account, startTime, originalModel, mappedModel, s.httpFirstTokenPolicy(ctx, c, account, true, true, ""))
+}
+
+func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithPolicy(
+	ctx context.Context, resp *http.Response, c *gin.Context, account *Account,
+	startTime time.Time, originalModel, mappedModel string, policy openAIHTTPFirstTokenPolicy,
+) (*openaiStreamingResultPassthrough, error) {
 	timing := openAIForwardTimingFromContext(c)
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
 	}
-	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-
-	// SSE headers
-	c.Header("Content-Type", "text/event-stream")
-	c.Header("Cache-Control", "no-cache")
-	c.Header("Connection", "keep-alive")
-	c.Header("X-Accel-Buffering", "no")
-	if v := resp.Header.Get("x-request-id"); v != "" {
-		c.Header("x-request-id", v)
+	// Until the winning account produces output a heartbeat may commit
+	// the response. Do not publish a failed attempt's request ID or turn state.
+	headersPending := policy.retry && policy.timeout > 0
+	setStreamHeaders := func() {
+		c.Header("Content-Type", "text/event-stream")
+		c.Header("Cache-Control", "no-cache")
+		c.Header("Connection", "keep-alive")
+		c.Header("X-Accel-Buffering", "no")
+	}
+	applyAttemptHeaders := func() {
+		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+		if v := resp.Header.Get("x-request-id"); v != "" {
+			c.Header("x-request-id", v)
+		}
+		setStreamHeaders()
+	}
+	if headersPending {
+		setStreamHeaders()
+	} else {
+		applyAttemptHeaders()
 	}
 
 	usage := &OpenAIUsage{}
@@ -2515,6 +2545,12 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		}
 	}
 
+	stopDeadline := watchFirstTokenBody(resp.Body, startTime, policy.timeout)
+	defer stopDeadline()
+	timeoutError := func() error {
+		stopKeepalive()
+		return s.httpFirstTokenTimeoutError(ctx, c, account, startTime, originalModel, policy.effort, policy, "semantic_output", resp, responseID)
+	}
 	for documentScanner.Scan() {
 		line := documentScanner.Text()
 		timing.MarkSSEComment(line)
@@ -2563,6 +2599,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				}
 			}
 			eventType := effectiveOpenAISSEEventType(dataBytes, rawEventType)
+			observeFirstTokenTerminal(ctx, eventType, dataBytes)
 			if eventType == "response.output_item.done" || eventType == "response.completed" {
 				observeCodexCompactEvent(c, eventType, dataBytes)
 			}
@@ -2611,6 +2648,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				// 再打 cyber 标记，否则 mark 记到的是解析前的 0，导致流式 cyber 按 0 token 计费
 				// 而漏记真实用量。对齐 WS V2 / Chat 流式路径（均先解析 usage 再 Mark）。
 				s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
+				observeFirstTokenFailure(ctx, usage, dataBytes)
 				if hit, code, msg := detectOpenAICyberPolicy(dataBytes); hit {
 					cyberHit = true
 					MarkOpsCyberPolicy(c, CyberPolicyMark{
@@ -2703,8 +2741,12 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			}
 			lineStartsClientOutput = forceFlushFailedEvent || openAIStreamDataStartsClientOutput(trimmedData, eventType)
 			lineHasSemanticOutput = lineStartsClientOutput && eventType != "error" && !openAIStreamEventIsTerminalWithType(trimmedData, eventType)
+			if lineStartsClientOutput && !clientOutputStarted && stopDeadline() {
+				return resultWithUsage(), timeoutError()
+			}
 			if lineStartsClientOutput && trimmedData != "[DONE]" && !openAIStreamEventTypeIsTerminal(eventType) {
 				semanticOutputSeen = true
+				observeFirstToken(ctx)
 			}
 			// OpenAI Responses streams that terminate with an empty
 			// response.completed (no output, no usage, no error, nothing sent
@@ -2745,6 +2787,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			// 建立 happens-before —— 之后 ResponseWriter 由本循环独占。
 			if !clientOutputStarted {
 				stopKeepalive()
+				if headersPending && !c.Writer.Written() {
+					applyAttemptHeaders()
+				}
 			}
 			if !clientOutputStarted && len(pendingLines) > 0 {
 				if !writePendingLines() {
@@ -2776,6 +2821,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			break
 		}
 	}
+	if stopDeadline() && !sawBareError && !sawFailedEvent {
+		return resultWithUsage(), timeoutError()
+	}
 	ensureResponseFailedTerminal()
 	if err := documentScanner.Err(); err != nil {
 		if (sawDone || sawTerminalEvent) && !sawFailedEvent {
@@ -2796,6 +2844,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			return resultWithUsage(), err
 		}
 		if !openAIStreamClientOutputStarted(c, clientOutputStarted) {
+			if a := tokenSend(ctx); a != nil {
+				a.uncertain = true
+			}
 			msg := "OpenAI stream disconnected before completion"
 			if errText := strings.TrimSpace(err.Error()); errText != "" {
 				msg += ": " + errText
@@ -2822,6 +2873,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		return resultWithUsage(), fmt.Errorf("upstream response failed: %s", failedMessage)
 	}
 	if !clientDisconnected && !sawDone && !sawTerminalEvent && ctx.Err() == nil {
+		if a := tokenSend(ctx); a != nil {
+			a.uncertain = true
+		}
 		logger.FromContext(ctx).With(
 			zap.String("component", "service.openai_gateway"),
 			zap.Int64("account_id", account.ID),

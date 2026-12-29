@@ -1268,6 +1268,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	var turnInterrupt *openAIWSInterruptState
 	var turnInterruptFailure error
 	var rejectedFieldRetryState *openAIResponsesRejectedFieldRetryState
+	var deadlineTurn int
+	var guard openAIWSFirstTokenGuard
 	sendAndRelay := func(turn int, lease *openAIWSConnLease, payload []byte, payloadBytes int, originalModel string, imageBillingModel string, imageSizeTier string, imageInputSize string, requestedReasoningEffort *string, allowPrevResponseRecovery bool) (*OpenAIForwardResult, error) {
 		responseModelObserver := &upstreamResponseModelObserver{}
 		responseModelObserver.adoptOpenAICodexTicketWatch(c)
@@ -1317,12 +1319,40 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				upstreamPayload = listPayload
 			}
 		}
-		if err := lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(upstreamPayload), s.openAIWSWriteTimeout()); err != nil {
-			return nil, wrapOpenAIWSIngressTurnError(
-				"write_upstream",
-				fmt.Errorf("write upstream websocket request: %w", err),
-				false,
-			)
+		if deadlineTurn != turn {
+			effort := firstTokenEffort(payload, originalModel)
+			if requestedReasoningEffort != nil {
+				effort = *requestedReasoningEffort
+			}
+			guard = s.wsFirstTokenGuard(ctx, c, account, turnStart, originalModel, effort)
+			guard.upstreamModel = strings.TrimSpace(gjson.GetBytes(upstreamPayload, "model").String())
+			deadlineTurn = turn
+		}
+		timeoutTurn := func(sent bool) error {
+			s.wsFirstTokenTimeout(ctx, c, account, lease, guard, turnInterrupt, sent)
+			return wrapOpenAIWSIngressTurnError("first_token_timeout", NewOpenAIWSClientCloseError(coderws.StatusGoingAway, "upstream produced no semantic output; please reconnect", nil), wroteDownstream)
+		}
+		transportFailure := func(stage string, cause error) error {
+			if !guard.deadline.IsZero() && !guard.progress && !turnInterrupt.requested {
+				// No response does not prove that response.create was undelivered.
+				// Preserve the real downstream state without allowing a replay.
+				if ctx.Err() == nil {
+					s.recordWSFirstTokenException(ctx, c, account, guard, turnInterrupt.responseID, true, false)
+				}
+				stage = "delivery_unknown"
+			}
+			return wrapOpenAIWSIngressTurnError(stage, cause, wroteDownstream || turnInterrupt.requested || guard.progress)
+		}
+		writeTimeout := guard.limit(s.openAIWSWriteTimeout())
+		if writeTimeout <= 0 {
+			return nil, timeoutTurn(false)
+		}
+		beginFirstTokenSend(ctx)
+		if err := lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(upstreamPayload), writeTimeout); err != nil {
+			if ctx.Err() == nil && guard.expired() {
+				return nil, timeoutTurn(true)
+			}
+			return nil, transportFailure("write_upstream", fmt.Errorf("write upstream websocket request: %w", err))
 		}
 		if debugEnabled {
 			logOpenAIWSModeDebug(
@@ -1388,6 +1418,12 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if !interruptStarted.IsZero() {
 				timeout = min(timeout, time.Until(interruptStarted.Add(s.openAIWSReadTimeout())))
 			}
+			if !clientDisconnected && !turnInterrupt.requested {
+				timeout = guard.limit(timeout)
+				if timeout <= 0 && ctx.Err() == nil {
+					return nil, timeoutTurn(true)
+				}
+			}
 			if timeout <= 0 {
 				turnInterruptFailure = NewOpenAIWSClientCloseError(coderws.StatusProtocolError, "websocket interruption did not complete", context.DeadlineExceeded)
 				lease.MarkBroken()
@@ -1431,6 +1467,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				continue
 			}
 			if readErr != nil {
+				if ctx.Err() == nil && !clientDisconnected && !turnInterrupt.requested && guard.expired() {
+					return nil, timeoutTurn(true)
+				}
 				if !clientDisconnected && interruptClient.closed.Err() != nil {
 					clientDisconnected = true
 					if turnInterrupt.responseID == "" {
@@ -1450,13 +1489,14 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					turnInterruptFailure = NewOpenAIWSClientCloseError(coderws.StatusProtocolError, "websocket interruption acknowledgement missing", readErr)
 					return settledTerminal(), nil
 				}
-				return nil, wrapOpenAIWSIngressTurnError("read_upstream", fmt.Errorf("read upstream websocket event: %w", readErr), wroteDownstream || turnInterrupt.requested)
+				return nil, transportFailure("read_upstream", fmt.Errorf("read upstream websocket event: %w", readErr))
 			}
 			if normalized, changed := normalizeCompletedImageGenerationStatus(upstreamMessage); changed {
 				upstreamMessage = normalized
 			}
 
 			eventType, eventResponseID, _ := parseOpenAIWSEventEnvelope(upstreamMessage)
+			guard.observe(ctx, eventType, upstreamMessage)
 			ack, interruptErr := turnInterrupt.observe(upstreamMessage, eventType, eventResponseID)
 			if interruptErr != nil {
 				turnInterruptFailure = NewOpenAIWSClientCloseError(coderws.StatusProtocolError, "invalid websocket interruption acknowledgement", interruptErr)

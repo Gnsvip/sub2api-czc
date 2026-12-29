@@ -53,6 +53,7 @@ func TestEveryGatewayPOSTRouteIsClassifiedForContentModerationCoverage(t *testin
 		"/x_search":                 {"gateway_web_search.go"},
 	}
 	excluded := map[string]string{
+		"/sub2api/first-token":   "authenticated signed status/timeout control with an empty body, no model submission",
 		"/messages/count_tokens": "tokenization only; it does not execute a model request",
 		"/stt":                   "speech transcription is not a text-generation prompt",
 		"/custom-voices":         "voice profile management has no model prompt",

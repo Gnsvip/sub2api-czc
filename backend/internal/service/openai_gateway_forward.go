@@ -1356,7 +1356,11 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 				wsLastFailureReason,
 				&agentTaskRecoveryTried,
 			)
-			if wsErr == nil {
+			var firstTokenFailure *UpstreamFailoverError
+			if errors.As(wsErr, &firstTokenFailure) && firstTokenFailure.Reason == OpenAIHTTPFirstTokenTimeoutReason {
+				return wsResult, wsErr
+			}
+			if wsErr == nil || firstTokenUnsafeReplay(ctx) {
 				break
 			}
 			if c != nil && c.Writer != nil && c.Writer.Written() {
@@ -1496,7 +1500,9 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 			if action.markDisable {
 				s.markOpenAIWSSessionDisabled(wsSessionScope, action.reason)
 			}
-			if action.fallbackHTTP && (!protectContinuation || openAIWSPayloadString(wsReqBody, "previous_response_id") == "") && !openAIStreamClientOutputStarted(c, false) {
+			if action.fallbackHTTP && !firstTokenUnsafeReplay(ctx) &&
+				(!protectContinuation || openAIWSPayloadString(wsReqBody, "previous_response_id") == "") &&
+				!openAIStreamClientOutputStarted(c, false) {
 				if marshaled, marshalErr := marshalOpenAIUpstreamJSON(wsReqBody); marshalErr == nil {
 					if account.UsesOpenAICodexProtocol() {
 						// 全 map 重编码会按字母序重排顶层键；还原为官方声明序。
@@ -1587,10 +1593,7 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 	if reasoningEffort != nil {
 		reasoningEffortValue = *reasoningEffort
 	}
-	firstOutputTimeout := time.Duration(0)
-	if reqStream && account.Platform == PlatformOpenAI {
-		firstOutputTimeout = s.openAIFirstOutputTimeout(reasoningEffortValue)
-	}
+	policy := s.httpFirstTokenPolicy(ctx, c, account, reqStream, false, reasoningEffortValue).limit(ctx, startTime)
 
 	httpInvalidEncryptedContentRetryTried := false
 	compactModelFallbackRetried := false
@@ -1611,24 +1614,13 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 		}
 		// Build upstream request
 		upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
-		if account.IsCancelUpstreamOnClientDisconnectEnabled() {
+		if policy.disconnect == "always" || ((policy.disconnect == "legacy" || policy.disconnect == "") && account.IsCancelUpstreamOnClientDisconnectEnabled()) {
 			upstreamCtx = ctx
-		}
-		var headerGuard *openAIFirstOutputHeaderGuard
-		if firstOutputTimeout > 0 {
-			upstreamCtx, headerGuard = newOpenAIFirstOutputHeaderGuard(
-				upstreamCtx, releaseUpstreamCtx, startTime.Add(firstOutputTimeout),
-			)
 		}
 		syncOpenAIResponsesInstructionsEchoRaw(c, requestView.HasInstructions, requestView.InstructionsRaw)
 		upstreamReq, err := s.buildUpstreamRequest(upstreamCtx, c, account, body, token, reqStream, promptCacheKey, isCodexCLI)
-		if headerGuard == nil {
-			releaseUpstreamCtx()
-		}
+		releaseUpstreamCtx()
 		if err != nil {
-			if headerGuard != nil {
-				headerGuard.close()
-			}
 			return nil, err
 		}
 
@@ -1646,32 +1638,21 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 		// retry below can prove this attempt wrote nothing (keepalive comments are
 		// excluded, matching the first-output failover accounting).
 		attemptOutputSizeBefore := OpenAICompactKeepaliveAdjustedWrittenSize(c)
-		resp, err := s.doOpenAIResponsesUpstream(c, upstreamReq, proxyURL, account, reqStream)
+		resp, err := s.sendResponsesWithDeadline(ctx, c, upstreamReq, proxyURL, account, reqStream, startTime, policy, originalModel, reasoningEffortValue)
 		traceOpenAIUpstreamResult(c, account, diagnosticUpstreamAttempt, resp, err)
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
-		if headerGuard != nil && headerGuard.stopHeaderWait() {
-			if resp != nil && resp.Body != nil {
-				_ = resp.Body.Close()
-			}
-			headerGuard.close()
-			return nil, s.newOpenAIFirstOutputTimeoutError(
-				ctx, c, account, opsUpstreamProxyID(account), opsUpstreamProxyName(account),
-				startTime, originalModel, reasoningEffortValue,
-				firstOutputTimeout, "response_headers", nil,
-			)
-		}
 		if err != nil {
+			if _, timeout := err.(*UpstreamFailoverError); timeout {
+				return nil, err
+			}
 			if resp != nil && resp.Body != nil {
 				_ = resp.Body.Close()
-			}
-			if headerGuard != nil {
-				headerGuard.close()
 			}
 			// #8933: a reset/EOF on the established upstream connection failed this
 			// request before the first client byte. The same account is still healthy
 			// (the shared connection died), so replay once on a fresh connection
 			// instead of turning the incident into an account failure / 502.
-			if !connectionResetRetryUsed && !openAIUpstreamRequestMayHaveReachedUpstreamViaPlugin(err) && openAIUpstreamResetRetryAllowed(
+			if tokenSend(ctx) == nil && !connectionResetRetryUsed && !openAIUpstreamRequestMayHaveReachedUpstreamViaPlugin(err) && openAIUpstreamResetRetryAllowed(
 				c, upstreamReq, ctx, attemptOutputSizeBefore, isOpenAIUpstreamConnectionResetError(err),
 			) {
 				connectionResetRetryUsed = true
@@ -1684,18 +1665,16 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 			return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
 		}
 		if resp == nil {
-			if headerGuard != nil {
-				headerGuard.close()
-			}
 			return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, errors.New("empty upstream response"), false)
-		}
-		if headerGuard != nil {
-			resp.Body = &openAIRequestContextReadCloser{ReadCloser: resp.Body, cleanup: headerGuard.close}
 		}
 
 		// Handle error response
 		if resp.StatusCode >= 400 {
+			endErrorRead := watchFirstTokenBody(resp.Body, startTime, policy.timeout)
 			respBody := s.readUpstreamErrorBody(resp)
+			if endErrorRead() && ctx.Err() == nil {
+				return nil, s.httpFirstTokenTimeoutError(ctx, c, account, startTime, originalModel, reasoningEffortValue, policy, "error_body", resp, "")
+			}
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
 			if resp.StatusCode == http.StatusUnsupportedMediaType && CodexLongSessionActive(ctx) {
@@ -1835,14 +1814,17 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 		var imageOutputSizes []string
 		if reqStream {
 			stashOpenAIUsageEstimateRequestBody(c, body)
-			streamResult, err := s.handleStreamingResponseWithReasoning(ctx, resp, c, account, startTime, originalModel, upstreamModel, reasoningEffortValue)
+			streamResult, err := s.handleStreamingResponseWithReasoning(ctx, resp, c, account, startTime, originalModel, upstreamModel, reasoningEffortValue, policy)
 			if err != nil {
 				// #8933: the upstream stream was reset after the connection was
 				// established but before any byte reached the client. Replay once on
 				// the same account; the reset is a transport incident, not an account
 				// failure, so no failover/health bookkeeping is involved.
 				var resetFailoverErr *UpstreamFailoverError
-				if !connectionResetRetryUsed && errors.As(err, &resetFailoverErr) && openAIUpstreamResetRetryAllowed(
+				if a := tokenSend(ctx); a != nil && errors.As(err, &resetFailoverErr) && resetFailoverErr.ConnectionResetBeforeOutput {
+					a.uncertain = true
+				}
+				if tokenSend(ctx) == nil && !connectionResetRetryUsed && errors.As(err, &resetFailoverErr) && openAIUpstreamResetRetryAllowed(
 					c, upstreamReq, ctx, attemptOutputSizeBefore, resetFailoverErr.ConnectionResetBeforeOutput,
 				) {
 					connectionResetRetryUsed = true

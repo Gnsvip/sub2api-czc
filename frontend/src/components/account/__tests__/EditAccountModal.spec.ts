@@ -1235,6 +1235,29 @@ describe('EditAccountModal', () => {
     )
   })
 
+  it('loads a legacy disconnect override and returns to group inheritance without dropping unrelated settings', async () => {
+    const account = buildAccount()
+    account.type = 'apikey'
+    account.extra = { cancel_upstream_on_client_disconnect: true, openai_compact_mode: 'force_on', codex_long_session_compression: 'gzip' }
+    updateAccountMock.mockReset()
+    checkMixedChannelRiskMock.mockReset()
+    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
+    updateAccountMock.mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    const field = wrapper.get('[data-testid="account-first-token-disconnect"]')
+    expect((field.element as HTMLSelectElement).value).toBe('always')
+    await field.setValue('')
+    await wrapper.get('[data-testid="account-first-token-relay"]').setValue(true)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    const extra = updateAccountMock.mock.calls[0]?.[1]?.extra
+    expect(extra).not.toHaveProperty('cancel_upstream_on_client_disconnect')
+    expect(extra).not.toHaveProperty('first_token_disconnect_policy')
+    expect(extra?.first_token_relay_enabled).toBe(true)
+    expect(extra?.openai_compact_mode).toBe('force_on')
+    expect(extra?.codex_long_session_compression).toBe('gzip')
+    wrapper.unmount()
+  })
+
   it('loads the Codex request compression toggle and writes false when it is cleared', async () => {
     const account = buildAccount()
     account.type = 'oauth'
@@ -1302,6 +1325,7 @@ describe('EditAccountModal', () => {
 
   it('saves an explicit API key encoding and hides this control for Gemini-compatible accounts', async () => {
     const account = buildAccount()
+    account.extra = { first_token_disconnect_policy: 'before_first', first_token_relay_enabled: true }
     updateAccountMock.mockReset().mockResolvedValue(account)
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
     const wrapper = mountModal(account)
@@ -1309,7 +1333,11 @@ describe('EditAccountModal', () => {
     await wrapper.get(selector).setValue('gzip')
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
     await flushPromises()
-    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.codex_long_session_compression).toBe('gzip')
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra).toMatchObject({
+      codex_long_session_compression: 'gzip',
+      first_token_disconnect_policy: 'before_first',
+      first_token_relay_enabled: true
+    })
     wrapper.unmount()
     const gemini = mountModal({ ...account, extra: { openai_display_provider: 'gemini' } })
     expect(gemini.find(selector).exists()).toBe(false)

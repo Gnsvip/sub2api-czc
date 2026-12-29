@@ -1149,12 +1149,15 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
   it('shows the Codex request compression toggle only for OpenAI OAuth accounts', async () => {
     const wrapper = mountModal()
     await selectButtonByText(wrapper, 'OpenAI')
+    expect(wrapper.find('[data-testid="account-first-token-relay"]').exists()).toBe(false)
+    expect((wrapper.get('[data-testid="account-first-token-disconnect"]').element as HTMLSelectElement).value).toBe('')
 
     expect(wrapper.find('[data-testid="create-codex-request-compression-toggle"]').exists()).toBe(
       true
     )
 
     await selectButtonByText(wrapper, 'API Key')
+    expect((wrapper.get('[data-testid="account-first-token-relay"]').element as HTMLInputElement).checked).toBe(false)
     expect(wrapper.find('[data-testid="create-codex-request-compression-toggle"]').exists()).toBe(
       false
     )
@@ -1191,12 +1194,18 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     await selectButtonByText(wrapper, 'API Key')
     expect(wrapper.get<HTMLSelectElement>(selector).element.value).toBe('inherit')
     await wrapper.get(selector).setValue('gzip')
+    await wrapper.get('[data-testid="account-first-token-disconnect"]').setValue('before_first')
+    await wrapper.get('[data-testid="account-first-token-relay"]').setValue(true)
     expect(wrapper.text()).toContain('admin.accounts.openai.longSessionEncodingWarning')
     await wrapper.get('form#create-account-form input[type="text"]').setValue('compatible')
     await wrapper.get('form#create-account-form input[type="password"]').setValue('test-key')
     await wrapper.get('form#create-account-form').trigger('submit.prevent')
     await flushPromises()
-    expect(createAccountMock.mock.calls[0]?.[0]?.extra?.codex_long_session_compression).toBe('gzip')
+    expect(createAccountMock.mock.calls[0]?.[0]?.extra).toMatchObject({
+      codex_long_session_compression: 'gzip',
+      first_token_disconnect_policy: 'before_first',
+      first_token_relay_enabled: true
+    })
     expect(createAccountMock.mock.calls[0]?.[0]?.extra).not.toHaveProperty('codex_request_compression')
     wrapper.unmount()
   })

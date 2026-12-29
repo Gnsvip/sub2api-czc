@@ -27,6 +27,23 @@ beforeEach(() => {
 afterEach(() => wrapper?.unmount())
 
 describe('Codex long session settings', () => {
+  it('keeps the pending long session policy separate from first-token updates', async () => {
+    const { settingsAPI } = await import('@/api/admin/settings')
+    wrapper = mount(CodexLongSessionSettings)
+    await flushPromises()
+    await globalField('mode').setValue('observe')
+    const timeout = {
+      enabled: true, action: 'none' as const, temp_unsched_minutes: 5, threshold_count: 3,
+      threshold_window_minutes: 10, first_token: { timeout_seconds: 80, group_timeout_seconds: {}, retry_enabled: false }
+    }
+    await settingsAPI.updateStreamTimeoutSettings(timeout)
+    expect(put).toHaveBeenNthCalledWith(1, '/admin/settings/stream-timeout', timeout)
+    await el('save-policy').trigger('click')
+    await flushPromises()
+    expect(put).toHaveBeenNthCalledWith(2, url, { global: { ...defaults, mode: 'observe' }, groups: {} })
+    expect(put).toHaveBeenCalledTimes(2)
+  })
+
   it('saves a separate group policy and removes it to restore inheritance', async () => {
     wrapper = mount(CodexLongSessionSettings)
     await flushPromises()

@@ -2481,7 +2481,20 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 	useUpstreamTokenCost bool,
 ) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
 	ctx = WithPublicModelSupportMiss404(ctx)
+	var preferred map[int64]struct{}
+	if platform == PlatformOpenAI && previousResponseID == "" && !requireCompact && requiredImageCapability == "" && useUpstreamTokenCost &&
+		(requiredCapability == "" || requiredCapability == OpenAIEndpointCapabilityResponses || requiredCapability == OpenAIEndpointCapabilityChatCompletions) {
+		preferred = firstTokenPreferredExclusions(ctx, groupID, sessionHash, requestedModel, excludedIDs)
+	}
 	selectBySize := func(passCtx context.Context) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+		// Prefer a different account within each eligible proxy/429 tier.
+		// Never relax an existing gate or discard a valid slot/wait plan.
+		if preferred != nil {
+			selected, decision, err := s.selectAccountWithSchedulerBySize(passCtx, groupID, previousResponseID, sessionHash, requestedModel, preferred, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
+			if selected != nil || passCtx.Err() != nil || !openAISelectionPoolExhausted(err) {
+				return selected, decision, err
+			}
+		}
 		return s.selectAccountWithSchedulerBySize(passCtx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
 	}
 	if NormalizeOpenAICompatiblePlatform(platform) != PlatformOpenAI {

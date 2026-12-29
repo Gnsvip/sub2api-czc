@@ -657,13 +657,41 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			return nil, err
 		}
 	}
+	// Serialization and any prewarm consume the same deadline. Only begin an
+	// attempt once the final (possibly incremental) frame is ready to send.
+	guard := s.wsFirstTokenGuard(ctx, c, account, startTime, originalModel, firstTokenEffort(bodyRaw, originalModel))
+	guard.upstreamModel = mappedModel
+	writeTimeout := guard.limit(s.openAIWSWriteTimeout())
+	if writeTimeout <= 0 {
+		cleanExit = true
+		return nil, s.wsFirstTokenTimeout(ctx, c, account, lease, guard, nil, false)
+	}
+	beginFirstTokenSend(ctx)
+	if a := tokenSend(ctx); a != nil {
+		a.event.Transport = "ws"
+		a.event.UpstreamModel = truncateUTF8(mappedModel, 256)
+	}
 	var writeErr error
 	if len(frameBytes) > 0 {
-		writeErr = lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(frameBytes), s.openAIWSWriteTimeout())
+		writeErr = lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(frameBytes), writeTimeout)
 	} else {
-		writeErr = lease.WriteJSONWithContextTimeout(ctx, payload, s.openAIWSWriteTimeout())
+		writeErr = lease.WriteJSONWithContextTimeout(ctx, payload, writeTimeout)
 	}
 	if writeErr != nil {
+		if protectContinuation {
+			// A partial write may have been accepted. Keep the downstream
+			// idempotency reservation even if the deadline won the race.
+			if st := codexHTTP(ctx); st != nil {
+				st.submitted.Store(true)
+			}
+		}
+		if observeDelta {
+			RecordCodexDelta(ctx, "failed", 0, 0) // Unknown partial length.
+		}
+		if ctx.Err() == nil && guard.expired() {
+			return nil, s.wsFirstTokenTimeout(ctx, c, account, lease, guard, nil, true)
+		}
+		firstTokenWSDeliveryUncertain(ctx)
 		lease.MarkBroken()
 		logOpenAIWSModeInfo(
 			"write_request_fail account_id=%d conn_id=%s cause=%s payload_bytes=%d",
@@ -673,7 +701,6 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			resolvePayloadBytes(),
 		)
 		if protectContinuation {
-			RecordCodexDelta(ctx, "failed", 0, 0) // Partial writes have no known byte count.
 			return nil, codexWSDeliveryUnknown(c)
 		}
 		return nil, wrapOpenAIWSFallback("write_request", writeErr)
@@ -712,6 +739,8 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	upstreamOutputStarted := false
 	responseID := ""
 	interruptState := &openAIWSInterruptState{}
+	interrupted := false
+	defer func() { recordFirstTokenWSInterrupt(ctx, interruptState, interrupted) }()
 	interruptReader := &openAIWSInterruptReader{lease: lease}
 	defer interruptReader.close()
 	var finalResponse []byte
@@ -752,11 +781,13 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			upstreamReadCtx = context.WithoutCancel(ctx)
 			upstreamReadDetached = true
 		}
-		if raw := interruptState.automaticRequest(); len(raw) > 0 {
-			interruptReader.deadline = time.Time{}
-			if err := lease.WriteJSONWithContextTimeout(context.WithoutCancel(ctx), json.RawMessage(raw), s.openAIWSWriteTimeout()); err != nil {
-				interruptState.failure = err
-				lease.MarkBroken()
+		if guard.interruptOnDisconnect() {
+			if raw := interruptState.automaticRequest(); len(raw) > 0 {
+				interruptReader.deadline = time.Time{}
+				if err := lease.WriteJSONWithContextTimeout(context.WithoutCancel(ctx), json.RawMessage(raw), s.openAIWSWriteTimeout()); err != nil {
+					interruptState.failure = err
+					lease.MarkBroken()
+				}
 			}
 		}
 		logOpenAIWSModeInfo(
@@ -936,7 +967,16 @@ readLoop:
 					currentReadTimeout = remaining
 				}
 			}
+			if !clientDisconnected && !interruptState.requested {
+				currentReadTimeout = guard.limit(currentReadTimeout)
+				if currentReadTimeout <= 0 && ctx.Err() == nil {
+					return nil, s.wsFirstTokenTimeout(ctx, c, account, lease, guard, interruptState, true)
+				}
+			}
 			message, _, readErr = interruptReader.read(upstreamReadCtx, currentReadTimeout, nil)
+			if readErr != nil && ctx.Err() == nil && !clientDisconnected && !interruptState.requested && guard.expired() {
+				return nil, s.wsFirstTokenTimeout(ctx, c, account, lease, guard, interruptState, true)
+			}
 			if readErr == nil {
 				if documents, repaired := splitOpenAIConcatenatedJSONDocuments(message); repaired {
 					logOpenAIWSModeInfo(
@@ -953,6 +993,7 @@ readLoop:
 		}
 		markClientRequestCanceled()
 		if readErr == nil && !json.Valid(message) {
+			firstTokenWSDeliveryUncertain(ctx)
 			eventType, _, _ := parseOpenAIWSEventEnvelope(message)
 			if eventType == "" {
 				eventType = "unknown"
@@ -981,6 +1022,7 @@ readLoop:
 			if clientDisconnected && !readUsedDetachedContext && errors.Is(readErr, context.Canceled) && clientRequestCanceled() && responseID != "" {
 				continue
 			}
+			firstTokenWSDeliveryUncertain(ctx)
 			lease.MarkBroken()
 			closeStatus, closeReason := summarizeOpenAIWSReadCloseError(readErr)
 			logOpenAIWSModeInfo(
@@ -1064,7 +1106,10 @@ readLoop:
 			}
 			continue
 		}
-		if clientDisconnected && !interruptState.requested && interruptState.responseID != "" {
+		if interruptState.requested && interruptErr == nil && eventType == "response.incomplete" && gjson.GetBytes(message, "response.incomplete_details.reason").String() == "interrupted" {
+			interrupted = true
+		}
+		if clientDisconnected && guard.interruptOnDisconnect() && !interruptState.requested && interruptState.responseID != "" {
 			if raw := interruptState.automaticRequest(); len(raw) > 0 {
 				interruptReader.deadline = time.Time{}
 				if err := lease.WriteJSONWithContextTimeout(context.WithoutCancel(ctx), json.RawMessage(raw), s.openAIWSWriteTimeout()); err != nil {
@@ -1076,6 +1121,8 @@ readLoop:
 		if eventType == "" {
 			continue
 		}
+		guard.observe(ctx, eventType, message)
+		observeFirstTokenTerminal(ctx, eventType, message)
 		if deltaApplied && eventType == "response.completed" {
 			status := gjson.GetBytes(message, "response.status").String()
 			deltaSucceeded = (status == "" || status == "completed") && gjson.GetBytes(message, "response.error").Type != gjson.JSON && gjson.GetBytes(message, "error").Type != gjson.JSON
@@ -1263,7 +1310,11 @@ readLoop:
 			}
 			if !replayUnsafe() && canFallback {
 				if protectContinuation && !codexWSProtocolRejected(message) && fallbackReason != "previous_response_not_found" && fallbackReason != "invalid_encrypted_content" {
+					firstTokenWSDeliveryUncertain(ctx)
 					return nil, codexWSDeliveryUnknown(c)
+				}
+				if fallbackReason == "upstream_error_event" {
+					firstTokenWSDeliveryUncertain(ctx)
 				}
 				return nil, wrapOpenAIWSFallback(fallbackReason, errors.New(errMsg))
 			}
@@ -1400,6 +1451,7 @@ readLoop:
 				return incompleteAfterProgress(errors.New("no terminal response payload"))
 			}
 			if !wroteDownstream {
+				firstTokenWSDeliveryUncertain(ctx)
 				if protectContinuation {
 					return nil, codexWSDeliveryUnknown(c)
 				}

@@ -5,11 +5,15 @@ package handler
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -54,6 +58,11 @@ func (u *openAIResponsesFailoverCancelUpstream) calls() []int64 {
 }
 
 func newOpenAIResponsesFailoverTestHandler(t *testing.T, upstream service.HTTPUpstream) *OpenAIGatewayHandler {
+	t.Helper()
+	return newResponsesHandlerWithTimeoutSettings(t, upstream, nil)
+}
+
+func newResponsesHandlerWithTimeoutSettings(t *testing.T, upstream service.HTTPUpstream, settings *service.SettingService) *OpenAIGatewayHandler {
 	t.Helper()
 	accounts := []service.Account{
 		{
@@ -104,7 +113,7 @@ func newOpenAIResponsesFailoverTestHandler(t *testing.T, upstream service.HTTPUp
 		nil,
 		nil,
 		nil,
-		nil,
+		settings,
 		nil,
 	)
 	gatewayService.DisableOpenAITiboRouteForTest()
@@ -376,4 +385,215 @@ func TestCodexLongSessionResponsesDNSAfterWriteDoesNotReplay(t *testing.T) {
 	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 	require.Equal(t, "delivery_unknown", gjson.GetBytes(rec.Body.Bytes(), "error.code").String())
 	require.NotContains(t, rec.Body.String(), "redirect.invalid")
+}
+
+func TestCodexLongSessionFirstTokenDialAfterWrite(t *testing.T) {
+	for _, guarded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("guarded_%t", guarded), func(t *testing.T) {
+			upstream := &imageDialUpstream{attempt: func(req *http.Request, id int64) (*http.Response, error) {
+				if id != 1 {
+					return astra200(), nil
+				}
+				trace := httptrace.ContextClientTrace(req.Context())
+				require.NotNil(t, trace)
+				require.NotNil(t, trace.WroteRequest)
+				trace.WroteRequest(httptrace.WroteRequestInfo{})
+				return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Name: "redirect.invalid", Err: "no such host", IsNotFound: true}}
+			}}
+			h := newOpenAIResponsesFailoverTestHandler(t, upstream)
+			h.cfg.Gateway.DisableOpenAITransportErrorCooldown = true
+			c, rec, _ := newOpenAIPassthroughKeepaliveContext(t)
+			if guarded {
+				ctx := service.WithCodexLongSession(c.Request.Context(), service.CodexLongSessionPolicy{Mode: "smart"})
+				c.Request = c.Request.WithContext(service.WithCodexHTTPState(ctx, false, true))
+			}
+			h.Responses(c)
+			require.Equal(t, []int64{1}, upstream.calls, rec.Body.String())
+			require.NotContains(t, rec.Body.String(), "redirect.invalid")
+			if guarded {
+				require.True(t, service.CodexUnsafeReplay(c.Request.Context()))
+				require.Contains(t, rec.Body.String(), "delivery_unknown")
+			}
+		})
+	}
+}
+
+// Exercise the real handler, scheduler and HTTP cancellation against a local
+// upstream. A preamble and heartbeats do not constitute generated content.
+func TestOpenAIResponsesFirstTokenTimeoutIntegration(t *testing.T) {
+	for _, tc := range []struct {
+		name                        string
+		retry, waitHeaders, guarded bool
+	}{
+		{"default_no_replay", false, false, false},
+		{"cancel_header_wait", false, true, false},
+		{"no_replay_when_execution_unknown", true, false, false},
+		{"guarded_long_session_after_heartbeat", true, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			canceled := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !tc.waitHeaders {
+					w.Header().Set("Content-Type", "text/event-stream")
+					w.Header().Set("X-Request-Id", "timeout-attempt-A")
+					_, _ = io.WriteString(w, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_private\"}}\n\n")
+					w.(http.Flusher).Flush()
+				}
+				select {
+				case <-r.Context().Done():
+					close(canceled)
+				case <-time.After(6 * time.Second):
+				}
+			}))
+			defer server.Close()
+			target := server.URL
+			if os.Getenv("SUB2API_TEST_FIRST_TOKEN_NGINX") == "1" {
+				target = firstTokenProxyChain(t, target)
+			}
+			upstream := &imageDialUpstream{}
+			var first context.Context
+			upstream.attempt = func(req *http.Request, id int64) (*http.Response, error) {
+				if id == 1 {
+					first = req.Context()
+					local, err := http.NewRequestWithContext(first, http.MethodPost, target, nil)
+					require.NoError(t, err)
+					return server.Client().Do(local)
+				}
+				require.ErrorIs(t, first.Err(), context.Canceled, "cancel before dispatching a second account")
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}, "X-Request-Id": {"success-B"}}, Body: io.NopCloser(bytes.NewBufferString(openAIPassthroughKeepaliveSuccessSSE))}, nil
+			}
+			policy := `{"first_token":{"timeout_seconds":0,"group_timeout_seconds":{"3135":2},"retry_enabled":false}}`
+			if tc.retry {
+				policy = `{"first_token":{"timeout_seconds":0,"group_timeout_seconds":{"3135":2},"retry_enabled":true}}`
+			}
+			settings := service.NewSettingService(&staticHandlerSettingRepo{values: map[string]string{service.SettingKeyStreamTimeoutSettings: policy}}, &config.Config{})
+			h := newResponsesHandlerWithTimeoutSettings(t, upstream, settings)
+			h.cfg.Gateway.StreamKeepaliveInterval = 1
+			h.cfg.Gateway.StreamDataIntervalTimeout = 1
+			c, rec, _ := newOpenAIPassthroughKeepaliveContext(t)
+			if tc.guarded {
+				ctx := service.WithCodexLongSession(c.Request.Context(), service.CodexLongSessionPolicy{Mode: "smart"})
+				c.Request = c.Request.WithContext(service.WithCodexHTTPState(ctx, false, true))
+			}
+			h.Responses(c)
+			if tc.guarded {
+				require.True(t, service.CodexHTTPSubmitted(c.Request.Context()))
+				require.True(t, service.CodexUnsafeReplay(c.Request.Context()))
+				require.False(t, service.CodexHTTPCompleted(c.Request.Context()))
+				require.Equal(t, 1, strings.Count(rec.Body.String(), "event: response.failed\n"))
+				require.Contains(t, rec.Body.String(), "delivery_unknown")
+			}
+			select {
+			case <-canceled:
+			case <-time.After(2 * time.Second):
+				t.Fatal("upstream HTTP handler did not observe cancellation")
+			}
+			events := c.MustGet(service.OpsUpstreamErrorsKey).([]*service.OpsUpstreamErrorEvent)
+			require.NotEmpty(t, events)
+			require.Equal(t, "first_output_timeout", events[0].Kind)
+			require.Regexp(t, "timeout_ms=(1[0-9]{3}|2000) ", events[0].Detail)
+			require.Contains(t, events[0].Detail, "cancel_requested=true")
+			if !tc.waitHeaders {
+				require.Equal(t, "timeout-attempt-A", events[0].UpstreamRequestID)
+			}
+			body := rec.Body.String()
+			require.True(t, bytes.HasPrefix(rec.Body.Bytes(), []byte(":")), body)
+			require.NotContains(t, body, "resp_private")
+			require.Equal(t, []int64{1}, upstream.calls, "a closed local connection does not prove non-execution")
+			require.Contains(t, body, "response.failed")
+			require.NotContains(t, body, "response.completed")
+		})
+	}
+}
+
+// Exercise two independent reverse-proxy hops using only unique loopback
+// ports and a disposable prefix. No system nginx configuration is read.
+func firstTokenProxyChain(t *testing.T, upstream string) string {
+	t.Helper()
+	root := t.TempDir()
+	nginx, err := exec.LookPath("nginx")
+	require.NoError(t, err)
+	sockA, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer sockA.Close()
+	sockB, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer sockB.Close()
+	outer, inner := sockA.Addr().String(), sockB.Addr().String()
+	settings := fmt.Sprintf(`
+ daemon off;
+ master_process off;
+ error_log stderr;
+ pid nginx.pid;
+ events {}
+ http {
+ access_log off;
+ proxy_http_version 1.1;
+ proxy_ignore_client_abort off;
+ proxy_buffering off;
+ proxy_next_upstream off;
+ proxy_read_timeout 5s;
+ server { listen %s; location / { proxy_pass http://%s; } }
+ server { listen %s; location / { proxy_pass %s; } }
+ }
+ `, outer, inner, inner, upstream)
+	path := filepath.Join(root, "test.conf")
+	require.NoError(t, os.WriteFile(path, []byte(settings), 0600))
+	require.NoError(t, sockA.Close())
+	require.NoError(t, sockB.Close())
+	server := exec.CommandContext(t.Context(), nginx, "-p", root+"/", "-c", path)
+	server.Stderr = os.Stderr
+	require.NoError(t, server.Start())
+	t.Cleanup(func() { _ = server.Process.Kill(); _ = server.Wait() })
+	require.Eventually(t, func() bool {
+		conn, err := net.DialTimeout("tcp", outer, 100*time.Millisecond)
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+		return true
+	}, 3*time.Second, 20*time.Millisecond)
+	return "http://" + outer + "/v1/responses"
+}
+
+func TestOpenAIResponsesFirstTokenUnknownExecutionStopsReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code int
+		body string
+	}{
+		{"relay_timeout", 504, `{"error":{"message":"deadline exceeded"}}`},
+		{"unknown_server_failure", 502, `{"error":{"message":"upstream failed"}}`},
+		{"missing_terminal", 200, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_accepted\"}}\n\n"},
+		{"metered_rejection", 200, "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"server_error\",\"message\":\"Overloaded\"},\"usage\":{\"input_tokens\":2,\"output_tokens\":0}}}\n\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := &imageDialUpstream{}
+			upstream.attempt = func(req *http.Request, id int64) (*http.Response, error) {
+				header := http.Header{}
+				if tc.code == 200 {
+					header.Set("Content-Type", "text/event-stream")
+				}
+				return &http.Response{StatusCode: tc.code, Header: header, Body: io.NopCloser(bytes.NewBufferString(tc.body))}, nil
+			}
+			settings := service.NewSettingService(&staticHandlerSettingRepo{values: map[string]string{service.SettingKeyStreamTimeoutSettings: `{"first_token":{"timeout_seconds":3,"budget_seconds":8,"retry_enabled":true}}`}}, &config.Config{})
+			h := newResponsesHandlerWithTimeoutSettings(t, upstream, settings)
+			c, _, _ := newOpenAIPassthroughKeepaliveContext(t)
+			h.Responses(c)
+			require.Equal(t, []int64{1}, upstream.calls)
+		})
+	}
+}
+
+func TestOpenAIResponsesFirstTokenRelayNeverAcceptsUserContent(t *testing.T) {
+	for _, body := range []string{"", "{}"} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/sub2api/first-token", bytes.NewBufferString(body))
+		h := &OpenAIGatewayHandler{}
+		if body != "" {
+			c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{ID: 1})
+		}
+		h.FirstTokenRelayControl(c)
+		require.Equal(t, http.StatusNotFound, c.Writer.Status())
+	}
 }

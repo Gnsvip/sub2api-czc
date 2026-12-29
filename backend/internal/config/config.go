@@ -1094,10 +1094,12 @@ type GatewayConfig struct {
 	// the 300s global cap without disabling idle failover for other platforms.
 	// After a client disconnect the drain window is capped at 120s.
 	GrokStreamDataIntervalTimeout int `mapstructure:"grok_stream_data_interval_timeout"`
-	// OpenAIFirstOutputTimeoutSeconds: native HTTP Responses 首个语义输出超时（秒），0表示禁用。
+	// OpenAIFirstOutputTimeoutSeconds: 非透传 Responses 首个语义输出超时覆盖值（秒），0 表示继承。
 	OpenAIFirstOutputTimeoutSeconds int `mapstructure:"openai_first_output_timeout_seconds"`
-	// StreamFirstTokenTimeout: HTTP 语义首字超时（秒）。0 表示关闭。WebSocket 不使用该值。
+	// StreamFirstTokenTimeout: HTTP/SSE 和 WebSocket 共用的语义首字超时（秒）。0 表示关闭。
 	StreamFirstTokenTimeout int `mapstructure:"stream_first_token_timeout"`
+	// StreamHighEffortFirstTokenTimeout: HTTP/SSE 和 WebSocket 高推理首字超时（秒）。
+	StreamHighEffortFirstTokenTimeout *int `mapstructure:"stream_high_effort_first_token_timeout"`
 	// OpenAINearLimitMaxConcurrency caps effective concurrency/load-factor for 95% near-limit OpenAI accounts.
 	OpenAINearLimitMaxConcurrency int `mapstructure:"openai_near_limit_max_concurrency"`
 	// OpenAINearLimit429ProbeBackoffSeconds is the in-process 429 probe backoff for near-limit accounts.
@@ -1107,7 +1109,7 @@ type GatewayConfig struct {
 	// OpenAINearLimitTTFTBackoffSeconds is the in-process TTFT backoff after a slow first token.
 	OpenAINearLimitTTFTBackoffSeconds int `mapstructure:"openai_near_limit_ttft_backoff_seconds"`
 	// OpenAIHighEffortFirstOutputTimeoutSeconds: high/xhigh/max 推理的首个语义输出超时（秒）。
-	// 0 表示回退到 OpenAIFirstOutputTimeoutSeconds。
+	// 0 表示沿用当前通道的默认首字超时。
 	OpenAIHighEffortFirstOutputTimeoutSeconds int `mapstructure:"openai_high_effort_first_output_timeout_seconds"`
 	// 请求体最大字节数，用于网关请求体大小限制
 	MaxBodySize int64 `mapstructure:"max_body_size"`
@@ -2173,6 +2175,12 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 	if err := viper.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("unmarshal config error: %w", err)
 	}
+	// Preserve a deployment's explicit single deadline (including zero) for
+	// both effort levels unless it opts into a separate high-effort value.
+	if (viper.InConfig("gateway.stream_first_token_timeout") || os.Getenv("GATEWAY_STREAM_FIRST_TOKEN_TIMEOUT") != "") &&
+		!viper.InConfig("gateway.stream_high_effort_first_token_timeout") && os.Getenv("GATEWAY_STREAM_HIGH_EFFORT_FIRST_TOKEN_TIMEOUT") == "" {
+		cfg.Gateway.StreamHighEffortFirstTokenTimeout = nil
+	}
 	if trustedProxiesEnvConfigured {
 		cfg.Server.TrustedProxies = normalizeStringSlice(strings.Split(trustedProxiesEnv, ","))
 	}
@@ -2740,6 +2748,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.openai_first_output_timeout_seconds", 0)
 	viper.SetDefault("gateway.openai_high_effort_first_output_timeout_seconds", 0)
 	viper.SetDefault("gateway.stream_first_token_timeout", 60)
+	viper.SetDefault("gateway.stream_high_effort_first_token_timeout", 120)
 	viper.SetDefault("gateway.openai_near_limit_max_concurrency", 20)
 	viper.SetDefault("gateway.openai_near_limit_429_probe_backoff_seconds", 2)
 	viper.SetDefault("gateway.openai_near_limit_ttft_threshold_ms", 15000)
@@ -3735,6 +3744,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.StreamFirstTokenTimeout < 0 || c.Gateway.StreamFirstTokenTimeout > 600 {
 		return fmt.Errorf("gateway.stream_first_token_timeout must be between 0-600 seconds")
+	}
+	if v := c.Gateway.StreamHighEffortFirstTokenTimeout; v != nil && (*v < 0 || *v > 600) {
+		return fmt.Errorf("gateway.stream_high_effort_first_token_timeout must be between 0-600 seconds")
 	}
 	if c.Gateway.OpenAINearLimitMaxConcurrency < 0 {
 		return fmt.Errorf("gateway.openai_near_limit_max_concurrency must be non-negative")

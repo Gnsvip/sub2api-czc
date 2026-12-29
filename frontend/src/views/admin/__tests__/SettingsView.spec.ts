@@ -24,6 +24,8 @@ const {
   getPanelRateLimitSettings,
   updatePanelRateLimitSettings,
   getStreamTimeoutSettings,
+  getFirstTokenMetrics,
+  updateStreamTimeoutSettings,
   getRectifierSettings,
   getBetaPolicySettings,
   getUpstreamBillingProbeSettings,
@@ -60,6 +62,8 @@ const {
   }),
   updatePanelRateLimitSettings: vi.fn().mockImplementation(async (payload) => payload),
   getStreamTimeoutSettings: vi.fn(),
+  getFirstTokenMetrics: vi.fn(),
+  updateStreamTimeoutSettings: vi.fn(),
   getRectifierSettings: vi.fn(),
   getBetaPolicySettings: vi.fn(),
   getUpstreamBillingProbeSettings: vi.fn().mockResolvedValue({
@@ -119,6 +123,8 @@ vi.mock("@/api", () => ({
       getPanelRateLimitSettings,
       updatePanelRateLimitSettings,
       getStreamTimeoutSettings,
+      getFirstTokenMetrics,
+      updateStreamTimeoutSettings,
       getRectifierSettings,
       getBetaPolicySettings,
       getRegistrationEmailBlacklist: vi.fn().mockResolvedValue({ emails: [], max: 20000 }),
@@ -1617,6 +1623,80 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(summary.text()).toContain("过滤");
     expect(summary.text()).not.toContain("其他模型");
     expect(summary.text()).not.toContain("透传");
+  });
+
+  it("saves an explicit group zero, inherits empty values and validates the deadline", async () => {
+    updateStreamTimeoutSettings.mockReset().mockImplementation(async (value) => value);
+    getGroups.mockResolvedValue([{ id: 9, name: "Group 9", platform: "openai" }]);
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    const global = wrapper.get('[data-testid="first-token-global"]');
+    const save = wrapper.get('[data-testid="stream-timeout-save"]');
+    await global.setValue(601);
+    await save.trigger("click");
+    expect(updateStreamTimeoutSettings).not.toHaveBeenCalled();
+    await global.setValue(150);
+    await wrapper.get('[data-testid="first-token-global-high"]').setValue(225);
+    await wrapper.get('[data-testid="first-token-global-budget"]').setValue(245);
+    await wrapper.get('[data-testid="first-token-disconnect-global"]').setValue("before_first");
+    await wrapper.get('[data-testid="first-token-relay"]').setValue(true);
+    await wrapper.get('[data-testid="first-token-group"]').setValue("9");
+    await wrapper.get('[data-testid="first-token-group-9"]').setValue(0);
+    await wrapper.get('[data-testid="first-token-group-9-highBudget"]').setValue(250);
+    await wrapper.get('[data-testid="first-token-disconnect-9"]').setValue("never");
+    await wrapper.get('[data-testid="first-token-retry"]').setValue(true);
+    await save.trigger("click");
+    await flushPromises();
+    expect(updateStreamTimeoutSettings).toHaveBeenCalledWith(expect.objectContaining({
+      first_token: expect.objectContaining({
+        split_by_effort: true, timeout_seconds: 150, high_effort_timeout_seconds: 225,
+        retry_enabled: true, relay_enabled: true, group_timeout_seconds: { "9": 0 },
+        group_high_effort_timeout_seconds: {}, budget_seconds: 245, high_effort_budget_seconds: null,
+        group_high_effort_budget_seconds: { "9": 250 }, disconnect_policy: "before_first",
+        group_disconnect_policy: { "9": "never" },
+      }),
+    }));
+    await global.setValue("");
+    await wrapper.get('[data-testid="first-token-group-9"]').setValue("");
+    await save.trigger("click");
+    await flushPromises();
+    expect(updateStreamTimeoutSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+      first_token: expect.objectContaining({ timeout_seconds: null, high_effort_timeout_seconds: 225, retry_enabled: true, group_timeout_seconds: {} }),
+    }));
+    wrapper.unmount();
+  });
+
+  it("reads first-token costs on demand and keeps unknown amounts distinct from zero", async () => {
+    getFirstTokenMetrics.mockReset().mockResolvedValue({
+      window_hours: 24,
+      breakdown: [
+        { account_id: 17, transport: "http", requested_model: "direct", upstream_model: "direct", effort: "high" },
+        { account_id: 18, transport: "http", model: "routed", upstream_model: "" },
+      ],
+      recent: [{ attempt_id: "attempt-1", account_id: 19, transport: "ws", requested_model: "alias", upstream_model: "actual", timed_out: true, upstream_completed_after_timeout: true, created_at: "2026-12-20T08:00:00Z" }],
+      summary: { attempts: 20, timeouts: 1, upstream_cost: "0.01350000", local_cost: "0.00000000", retry_cost: null, upstream_unbilled_cost: "0.01350000", upstream_completed_after_timeout: 1, p95_ms: 991 },
+    });
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    expect(getFirstTokenMetrics).not.toHaveBeenCalled();
+    const details = wrapper.get('[data-testid="first-token-metrics"]');
+    (details.element as HTMLDetailsElement).open = true;
+    await details.trigger("toggle");
+    await flushPromises();
+    expect(getFirstTokenMetrics).toHaveBeenCalledTimes(1);
+    expect(wrapper.get('[data-testid="first-token-timeoutRate"]').text()).toBe("5.0%");
+    expect(wrapper.get('[data-testid="first-token-retry_cost"]').text()).not.toContain("$");
+    expect(wrapper.get('[data-testid="first-token-upstream_unbilled_cost"]').text()).toBe("$0.01350000");
+    expect(wrapper.get('[data-testid="first-token-upstream_completed_after_timeout"]').text()).toBe("1");
+    expect(details.text()).toContain("completedAfterTimeout");
+    expect(details.text()).toContain("#17 · HTTP · direct · high");
+    expect(details.text()).toContain("#18 · HTTP · routed → —");
+    expect(details.text()).toContain("#19 · WebSocket · alias → actual");
+    expect(wrapper.get('[data-testid="first-token-local_cost"]').text()).toBe("$0.00000000");
+    expect(wrapper.get('[data-testid="first-token-p95_ms"]').text()).toBe("991 ms");
+    wrapper.unmount();
   });
 
   it("loads and saves upstream billing probe settings from the gateway tab", async () => {

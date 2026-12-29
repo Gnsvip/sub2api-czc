@@ -92,7 +92,8 @@ func (s *OpenAIGatewayService) doOpenAIResponsesUpstream(c *gin.Context, request
 	// A reconnect or redirect may fail DNS after the first POST was sent.
 	// Keep evidence across the whole RoundTrip, even for non-streaming requests.
 	var handed atomic.Bool
-	if CodexReplayProtected(request.Context()) {
+	attempt := tokenSend(request.Context())
+	if CodexReplayProtected(request.Context()) || (attempt != nil && timing == nil) {
 		mark := func() { handed.Store(true) }
 		trace := &httptrace.ClientTrace{
 			GotConn:              func(httptrace.GotConnInfo) { mark() },
@@ -109,7 +110,13 @@ func (s *OpenAIGatewayService) doOpenAIResponsesUpstream(c *gin.Context, request
 	if timedRequest.GetBody == nil {
 		request.GetBody = nil
 	}
-	markCodexHTTPAttempt(request.Context(), response, err, handed.Load())
+	// A final dial error cannot undo evidence from a prior connection.
+	// Reuse the timing trace on ordinary streams to avoid a second trace.
+	reached := handed.Load() || (timing != nil && (timing.connection.Load() != 0 || timing.written.Load() != 0 || timing.firstResponseByte.Load() != 0))
+	if err != nil && attempt != nil && reached {
+		attempt.uncertain = true
+	}
+	markCodexHTTPAttempt(request.Context(), response, err, reached)
 	timing.markResponse(response, err)
 	return response, err
 }

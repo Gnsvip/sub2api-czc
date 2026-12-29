@@ -1092,12 +1092,32 @@ func (s *SettingService) SetStreamTimeoutSettings(ctx context.Context, settings 
 		return fmt.Errorf("invalid action: %s", settings.Action)
 	}
 
+	s.firstTokenMu.Lock()
+	defer s.firstTokenMu.Unlock()
+	// An older admin client knows only the penalty fields. Its PUT must not
+	// erase a live policy. Sending an empty object explicitly resets the policy.
+	if settings.FirstToken == nil {
+		previous, err := s.GetStreamTimeoutSettings(ctx)
+		if err != nil {
+			return err
+		}
+		merged := *settings
+		merged.FirstToken = previous.FirstToken
+		settings = &merged
+	}
+	if err := settings.FirstToken.validate(); err != nil {
+		return err
+	}
 	data, err := json.Marshal(settings)
 	if err != nil {
 		return fmt.Errorf("marshal stream timeout settings: %w", err)
 	}
 
-	return s.settingRepo.Set(ctx, SettingKeyStreamTimeoutSettings, string(data))
+	if err := s.settingRepo.Set(ctx, SettingKeyStreamTimeoutSettings, string(data)); err != nil {
+		return err
+	}
+	s.firstTokenCache.Store(nil)
+	return nil
 }
 
 // GetDefaultPlatformQuotas 读取系统全局 platform quota JSON key，返回全部允许平台 x 3 window 的设置。

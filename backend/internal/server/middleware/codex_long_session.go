@@ -17,6 +17,7 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+const smallCodexTurnKey = "codex_small_turn_policy"
 const codexInputStatsKey = "codex_input_stats"
 const recoveryGuard = "X-Sub2api-Recovery-Guard"
 const recoveryMessage = "Request too large. Use /compact over HTTP if supported. If compaction also exceeds the limit, reopen a smaller local history or start a new session. Do not retry the same payload."
@@ -167,6 +168,50 @@ func CodexLongSession(settings *service.SettingService, gatewayMax int64) gin.Ha
 	}
 }
 
+// ActivateSmallCodexTurn reuses the handler's model, image and video
+// decisions. No size or replay protection is deferred: explicit compact,
+// V2, encoded and large requests always go through full admission.
+func ActivateSmallCodexTurn(c *gin.Context, model string) {
+	raw, ok := c.Get(smallCodexTurnKey)
+	if !ok || !service.IsCodexTextModel(model) {
+		return
+	}
+	p, ok := raw.(service.CodexLongSessionPolicy)
+	if !ok {
+		return
+	}
+	ctx := service.WithCodexLongSession(c.Request.Context(), p)
+	c.Request = c.Request.WithContext(service.WithCodexHTTPState(ctx, false, false))
+}
+
+func (a *codexAdmission) pendingPair(c *gin.Context, key *service.APIKey) bool {
+	a.mu.Lock()
+	empty := len(a.windows) == 0
+	a.mu.Unlock()
+	if empty {
+		return false
+	}
+	id := codexTurnSession(c)
+	if id == "" {
+		return false
+	}
+	digest := codexDigest(key, "compact-pair", id, "")
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.windows[digest] != nil
+}
+
+func codexTurnSession(c *gin.Context) string {
+	id := service.ExtractClientSessionID(c)
+	if id == "" {
+		id = strings.TrimSpace(c.GetHeader("x-codex-session-id"))
+	}
+	if len(id) > 256 {
+		return ""
+	}
+	return id
+}
+
 // Only protected, length-delimited uploads can use this best-effort path.
 // Refuse without decoding or allocating a second request body. Separate small
 // discard slots let a busy recovery report 429 without waiting for inference.
@@ -306,6 +351,17 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 	// endpoint or structural trigger still identifies the operation.
 	trigger := !explicit && service.HasCompactionTriggerInInput(doc)
 	sample.Compact = explicit || trigger
+	// A post-compact turn must consume its pair at admission, not after
+	// potentially minutes of streaming or a concurrent compaction.
+	small := !sample.Compact && limits.Decode == 0 && n < p.StatsMiB<<20 && n <= threshold && limits.RawBytes <= threshold && !reserved
+	if small && (!official || !a.pendingPair(c, key)) {
+		if official {
+			c.Set(smallCodexTurnKey, p)
+		}
+		c.Next()
+		observed = official && service.CodexLongSessionObserved(c.Request.Context())
+		return
+	}
 	text := (official || sample.Compact) && service.IsCodexTextBody(gjson.GetBytes(doc, "model").Str, doc)
 	extended := smart && (n > threshold || limits.RawBytes > threshold)
 	if guarded && (n > 50<<20 || limits.RawBytes > 50<<20) && !text {
@@ -332,13 +388,7 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 		defer func() { sample.HistoryImages = stats.HistoryImageBytes }()
 	}
 	sample.Soft = n >= p.SoftMiB<<20 && !sample.Compact && n <= p.HardMiB<<20 && !service.CodexCompactionHint(doc)
-	session = service.ExtractClientSessionID(c)
-	if session == "" {
-		session = strings.TrimSpace(r.Header.Get("x-codex-session-id"))
-	}
-	if len(session) > 256 {
-		session = ""
-	}
+	session = codexTurnSession(c)
 	if extended && (n > p.RecoveryMiB<<20 || limits.RawBytes > p.RecoveryMiB<<20 || !sample.Compact || !service.IsCodexRecoveryEnvelope(doc, explicit)) {
 		sample.Rejected = true
 		rejectCodexSize(c)

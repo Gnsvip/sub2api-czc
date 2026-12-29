@@ -242,3 +242,32 @@ func TestCodexLongSessionInFlightKeys(t *testing.T) {
 	_, duplicate = a.claim(key)
 	require.True(t, duplicate)
 }
+
+func TestCodexLongSessionSmallTurnClassification(t *testing.T) {
+	r, _ := sessionRouter(t, sessionPolicy("smart"), 128<<20, func(c *gin.Context) {
+		if service.CodexReplayProtected(c.Request.Context()) {
+			c.Status(202)
+			return
+		}
+		require.False(t, service.CodexLongSessionActive(c.Request.Context()))
+		ActivateSmallCodexTurn(c, c.GetHeader("Test-Classified-Model"))
+		if service.CodexLongSessionActive(c.Request.Context()) {
+			c.Status(200)
+			return
+		}
+		c.Status(204)
+	})
+	for _, tc := range []struct {
+		model string
+		v2    bool
+		want  int
+	}{
+		{"gpt-5.4", false, 200}, {"gpt-image-2", false, 204}, {"gemini-3", false, 204}, {"gpt-5.4", true, 202},
+	} {
+		req := codexUpload("/v1/responses", bytes.Replace(sessionBody(1024, tc.v2), []byte("gpt-5.4"), []byte(tc.model), 1))
+		req.Header.Set("Test-Classified-Model", tc.model)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, tc.want, w.Code)
+	}
+}

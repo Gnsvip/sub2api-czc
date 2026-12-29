@@ -27,16 +27,22 @@ func CodexCompactionHint(body []byte) bool {
 		strings.EqualFold(parseRawJSONView(body).Get("request_kind").Str, "compaction")
 }
 
-func IsCodexTextBody(model string, body []byte) bool {
+// IsCodexTextModel is used after the handler has independently excluded
+// image tools and video references on a small, ordinary turn.
+func IsCodexTextModel(model string) bool {
 	name := strings.ToLower(strings.TrimSpace(model))
-	if !(strings.HasPrefix(name, "gpt-") || strings.HasPrefix(name, "codex-") || name == "codex" || name == "o3" || name == "o4-mini") {
+	return (strings.HasPrefix(name, "gpt-") || strings.HasPrefix(name, "codex-") || name == "codex" || name == "o3" || name == "o4-mini") && !isOpenAIImageGenerationModel(name)
+}
+
+func IsCodexTextBody(model string, body []byte) bool {
+	if !IsCodexTextModel(model) {
 		return false
 	}
 	// The model is already parsed. A historical input_image alone is not a
 	// declaration of image generation. Without tools or tool_choice there
 	// is no reason to walk every item of a large history a second time.
 	possibleTools := bytes.Contains(body, []byte(`"tools"`)) || bytes.Contains(body, []byte(`"tool_choice"`)) || bytes.Contains(body, jsonUnicodeEscapeBytes)
-	if isOpenAIImageGenerationModel(name) || (possibleTools && IsExplicitImageGenerationIntentValidated("/v1/responses", name, body)) {
+	if possibleTools && IsExplicitImageGenerationIntentValidated("/v1/responses", model, body) {
 		return false
 	}
 	if openaivideo.MayContainVideoReference(body) {

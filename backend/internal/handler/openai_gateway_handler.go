@@ -679,6 +679,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	if videoHandled {
 		return
 	}
+	if !imageIntent && !videoRead && !legacyCompact && !nativeV2 {
+		middleware2.ActivateSmallCodexTurn(c, reqModel)
+	}
 
 	service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(requestStart).Milliseconds())
 	routingStart := time.Now()

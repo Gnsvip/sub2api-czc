@@ -263,6 +263,12 @@ func TestCodexLongSessionSmallRequests(t *testing.T) {
 					c.Status(500)
 					return
 				}
+				// Reuse the already classified model just as Responses does.
+				ActivateSmallCodexTurn(c, "gpt-5.4")
+				if service.CodexLongSessionActive(c.Request.Context()) != (mode == "smart") {
+					c.Status(500)
+					return
+				}
 				c.Data(200, "text/plain", []byte("OK"))
 			})
 		}

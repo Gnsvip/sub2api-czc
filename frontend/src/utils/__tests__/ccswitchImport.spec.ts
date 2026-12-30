@@ -139,6 +139,8 @@ describe('ccswitchImport utils', () => {
     const [root, provider] = config.split('[model_providers.sub2api]\n')
     expect(params.get('model')).toBe(OPENAI_CC_SWITCH_CODEX_MODEL)
     expect(root).toContain(`model = "${OPENAI_CC_SWITCH_CODEX_MODEL}"`)
+    expect(root).toContain('\nmodel_reasoning_effort = "medium"\n')
+    expect(provider).not.toContain('model_reasoning_effort')
     expect(root).toContain('model_auto_compact_token_limit = 18000\n')
     if (mode === 'tools') {
       expect(provider).toContain('capabilities.remote_compaction = "v2"\n')
@@ -174,6 +176,7 @@ describe('ccswitchImport utils', () => {
     const { config } = JSON.parse(atob(params.get('config') || '')) as { config: string }
     expect(params.get('model')).toBe(OPENAI_CC_SWITCH_CODEX_MODEL)
     expect(config).toContain(`model = "${OPENAI_CC_SWITCH_CODEX_MODEL}"`)
+    expect(config.split('[model_providers.')[0]).toContain('\nmodel_reasoning_effort = "medium"\n')
     expect(config).not.toContain('model_auto_compact_token_limit')
     expect(config).not.toContain('remote_compaction')
     expect(config).not.toContain('request_max_retries')

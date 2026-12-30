@@ -171,6 +171,11 @@ export default {
   consoleGuide: {
     quick: 'Connect with CC Switch',
     install: 'Install and open CC Switch on your computer.',
+    codexEnableHint: 'In CC Switch 4.0.64 or later, enable Codex under Apps before importing.',
+    showExample: 'Show screenshot',
+    hideExample: 'Hide screenshot',
+    openApps: 'Click Apps at the bottom left.',
+    enableCodex: 'Turn on the switch next to Codex.',
     system: 'Select your computer OS',
     download: 'Download installer',
     githubDownload: 'Download from GitHub',

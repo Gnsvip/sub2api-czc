@@ -81,6 +81,7 @@
               </div>
               <p>{{ t('consoleGuide.chromeProtection') }}</p>
             </div>
+            <CcSwitchCodexHint v-if="canImport" class="mt-1.5" />
           </li>
           <li v-if="canImport">{{ t('consoleGuide.select', { action: t('keys.importToCcSwitch') }) }}</li>
           <li v-if="canImport">{{ t('consoleGuide.restart') }}</li>
@@ -106,6 +107,7 @@ import { useRouter } from 'vue-router'
 import GitHubMark from '@/components/auth/GitHubMark.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
+import CcSwitchCodexHint from '@/components/keys/CcSwitchCodexHint.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { useAppStore } from '@/stores'
 import { resolveApiEndpointFromSettings } from '@/utils/apiEndpoint'

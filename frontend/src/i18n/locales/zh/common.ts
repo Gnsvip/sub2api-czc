@@ -171,6 +171,11 @@ export default {
   consoleGuide: {
     quick: '用 CC Switch 一键接入',
     install: '在电脑上安装并打开 CC Switch。',
+    codexEnableHint: '使用 CC Switch 4.0.64 及以上版本，请先在「应用」中启用 Codex。',
+    showExample: '查看示意图',
+    hideExample: '收起示意图',
+    openApps: '点击左下角的「应用」',
+    enableCodex: '打开 Codex 右侧的开关',
     system: '选择电脑系统',
     download: '下载安装包',
     githubDownload: '从 GitHub 下载',

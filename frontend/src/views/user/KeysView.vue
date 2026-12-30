@@ -1140,6 +1140,7 @@
             }}</span>
           </button>
         </div>
+        <CcSwitchCodexHint v-if="selectingCodexTransport || pendingCcsRow?.group?.platform === 'composite'" />
       </div>
       <template #footer>
         <div class="flex justify-end">
@@ -1237,6 +1238,7 @@ import { keysAPI, authAPI, usageAPI, userGroupsAPI } from '@/api'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
+import CcSwitchCodexHint from '@/components/keys/CcSwitchCodexHint.vue'
 	import DataTable from '@/components/common/DataTable.vue'
 	import Pagination from '@/components/common/Pagination.vue'
 	import BaseDialog from '@/components/common/BaseDialog.vue'

@@ -927,7 +927,12 @@ export default {
         compactHome: '简洁首页',
         compactHomeHint: '未设置自定义首页内容时，展示简洁的站点信息页面。',
         hideCcsImportButton: '隐藏 CCS 导入按钮',
-        hideCcsImportButtonHint: '启用后将在 API Keys 页面隐藏"导入 CCS"按钮'
+        hideCcsImportButtonHint: '开启后，「API 密钥」页将隐藏「导入到 CCS」按钮。',
+        ccSwitchDownload: '显示 CC Switch 下载',
+        ccSwitchDownloadHint: '在「接入教程」中显示下载入口，不影响一键导入。',
+        ccSwitchDownloadUrl: '自定义下载地址（可选）',
+        ccSwitchDownloadUrlHint: '留空时自动获取官网最新版，并提供 GitHub 备用下载。填写后，所有系统共用这个地址。',
+        ccSwitchDownloadUrlInvalid: '请输入有效的 HTTPS 地址，不能包含用户名、密码、空白字符或反斜杠。'
       },
       purchase: {
         title: '充值/订阅页面',

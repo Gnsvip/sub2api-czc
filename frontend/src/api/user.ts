@@ -199,9 +199,15 @@ export async function getMyPlatformQuotas(): Promise<PlatformQuotasResponse> {
   return data
 }
 
-export interface CcSwitchInstallers {
+export interface CcSwitchRelease {
   version: string
   downloads: Partial<Record<'windows-x64' | 'windows-arm64' | 'macos' | 'linux-x64' | 'linux-arm64', string>>
+}
+
+export interface CcSwitchInstallers extends CcSwitchRelease {
+  github?: CcSwitchRelease
+  disabled?: boolean
+  custom_url?: string
 }
 
 export async function getCcSwitchInstallers(): Promise<CcSwitchInstallers> {

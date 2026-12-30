@@ -693,6 +693,9 @@ func TestAPIContracts(t *testing.T) {
 					service.SettingKeyContactInfo:  "support",
 					service.SettingKeyDocURL:       "https://docs.example.com",
 
+					service.SettingKeyCCSwitchDownloadEnabled: "false",
+					service.SettingKeyCCSwitchDownloadURL:     "https://downloads.example.com/cc-switch",
+
 					service.SettingKeyDefaultConcurrency:   "5",
 					service.SettingKeyDefaultBalance:       "1.25",
 					service.SettingKeyTableDefaultPageSize: "20",
@@ -912,6 +915,8 @@ func TestAPIContracts(t *testing.T) {
 						"invitation_code_enabled": false,
 						"home_content": "",
 					"hide_ccs_import_button": false,
+					"cc_switch_download_enabled": false,
+					"cc_switch_download_url": "https://downloads.example.com/cc-switch",
 					"grok_default_text_model": "grok-4.6",
 					"grok_default_base_url_mode": "cli",
 					"grok_cross_client_model_map_enabled": true,
@@ -1211,6 +1216,8 @@ func TestAPIContracts(t *testing.T) {
 					"doc_url": "",
 					"home_content": "",
 					"hide_ccs_import_button": false,
+					"cc_switch_download_enabled": true,
+					"cc_switch_download_url": "",
 					"grok_default_text_model": "grok-4.6",
 					"grok_default_base_url_mode": "cli",
 					"grok_cross_client_model_map_enabled": true,

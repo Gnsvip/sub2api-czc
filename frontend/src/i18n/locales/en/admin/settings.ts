@@ -932,7 +932,12 @@ export default {
         compactHome: 'Compact Home Page',
         compactHomeHint: 'Show a restrained site identity page when no custom home page content is set.',
         hideCcsImportButton: 'Hide CCS Import Button',
-        hideCcsImportButtonHint: 'When enabled, the "Import to CCS" button will be hidden on the API Keys page'
+        hideCcsImportButtonHint: 'When enabled, the "Import to CCS" button will be hidden on the API Keys page',
+        ccSwitchDownload: 'Show CC Switch download',
+        ccSwitchDownloadHint: 'Show the download in the Connection guide. The import button on the API Keys page has its own setting.',
+        ccSwitchDownloadUrl: 'Custom download URL (optional)',
+        ccSwitchDownloadUrlHint: 'Leave blank to use the latest official release with GitHub as a backup. Enter a URL to show only that link for all operating systems.',
+        ccSwitchDownloadUrlInvalid: 'Enter a valid HTTPS URL without a username, password, whitespace, or backslashes.'
       },
       purchase: {
         title: 'Recharge / Subscription Page',

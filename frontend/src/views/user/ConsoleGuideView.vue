@@ -7,13 +7,14 @@
           <Icon name="arrowLeft" size="sm" />{{ t('common.back') }}
         </button>
       </div>
-      <template v-if="canImport">
-        <h3 class="font-semibold">{{ t('consoleGuide.quick') }}</h3>
-        <ol class="my-4 list-decimal space-y-2 pl-5 leading-7 marker:text-primary-700 dark:marker:text-primary-300">
+      <template v-if="canImport || manifest">
+        <h3 class="font-semibold">{{ canImport ? t('consoleGuide.quick') : 'CC Switch' }}</h3>
+        <ol class="my-4 space-y-2 leading-7 marker:text-primary-700 dark:marker:text-primary-300" :class="canImport ? 'list-decimal pl-5' : 'list-none'">
           <li>
             {{ t('consoleGuide.install') }}
-            <div class="my-1 inline-flex max-w-full flex-wrap items-center gap-2 align-middle sm:ml-2">
+            <div v-if="manifest" class="my-1 inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 align-middle sm:ml-2">
               <select
+                v-if="!manifest.custom_url"
                 v-model="target"
                 class="h-9 rounded-lg border border-gray-200 bg-white px-2 text-sm focus:border-primary-500 dark:border-dark-600 dark:bg-dark-800"
                 :aria-label="t('consoleGuide.system')"
@@ -22,24 +23,67 @@
                 <option v-for="(item, key) in installerTargets" :key="key" :value="key">{{ item.label }}</option>
               </select>
               <a
-                v-if="target && manifest !== undefined"
+                v-if="links"
                 class="btn h-9 rounded-lg bg-primary-50 px-3 py-1 text-primary-700 hover:bg-primary-100 dark:bg-primary-900/40 dark:text-primary-300"
-                :href="installerUrl(target, manifest)"
+                :href="links.primary"
                 download
                 rel="noopener noreferrer"
                 data-testid="cc-switch-download"
               >
                 <Icon name="download" size="sm" />
-                {{ t('consoleGuide.download') }}
+                {{ links.github || manifest.custom_url ? t('consoleGuide.download') : t('consoleGuide.githubDownload') }}
               </a>
               <button v-else type="button" disabled class="btn btn-secondary h-9 rounded-lg px-3 py-1">
                 <Icon name="download" size="sm" />
-                {{ target ? t('common.loading') : t('consoleGuide.download') }}
+                {{ t('consoleGuide.download') }}
               </button>
+              <div class="flex flex-wrap items-center gap-x-4 sm:ml-2">
+                <a
+                  v-if="links?.github"
+                  :href="links.github"
+                  download
+                  rel="noopener noreferrer"
+                  class="inline-flex min-h-9 items-center gap-1.5 text-gray-600 hover:underline dark:text-dark-200"
+                >
+                  <GitHubMark class="h-4 w-4" />
+                  {{ t('consoleGuide.githubBackup') }}
+                </a>
+                <button
+                  type="button"
+                  class="inline-flex min-h-9 items-center gap-1 text-primary-700 hover:underline dark:text-primary-300"
+                  aria-controls="cc-switch-download-help"
+                  :aria-expanded="showDownloadHelp"
+                  @click="showDownloadHelp = !showDownloadHelp"
+                >
+                  {{ t('consoleGuide.downloadHelp') }}
+                  <Icon name="chevronDown" size="sm" :class="{ 'rotate-180': showDownloadHelp }" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+            <div
+              v-if="manifest"
+              v-show="showDownloadHelp"
+              id="cc-switch-download-help"
+              class="my-2 max-w-2xl space-y-2 rounded-xl bg-gray-50 px-4 py-3 leading-6 dark:bg-dark-900"
+            >
+              <p>{{ t('consoleGuide.chromeWarning') }}</p>
+              <div class="flex w-fit max-w-full items-center gap-1 rounded-lg border border-gray-200 bg-white px-2 py-1 dark:border-dark-700 dark:bg-dark-800 sm:gap-3 sm:px-3">
+                <code class="min-w-0 select-all break-all text-xs sm:text-[13px]">{{ chromeSecurityUrl }}</code>
+                <button
+                  type="button"
+                  class="inline-flex min-h-8 min-w-8 shrink-0 items-center justify-center gap-1 text-primary-700 hover:underline dark:text-primary-300"
+                  :title="copied ? t('common.copied') : t('consoleGuide.copyAddress')"
+                  @click="copyToClipboard(chromeSecurityUrl)"
+                >
+                  <Icon :name="copied ? 'check' : 'copy'" size="sm" aria-hidden="true" />
+                  <span class="sr-only sm:not-sr-only">{{ copied ? t('common.copied') : t('consoleGuide.copyAddress') }}</span>
+                </button>
+              </div>
+              <p>{{ t('consoleGuide.chromeProtection') }}</p>
             </div>
           </li>
-          <li>{{ t('consoleGuide.select', { action: t('keys.importToCcSwitch') }) }}</li>
-          <li>{{ t('consoleGuide.restart') }}</li>
+          <li v-if="canImport">{{ t('consoleGuide.select', { action: t('keys.importToCcSwitch') }) }}</li>
+          <li v-if="canImport">{{ t('consoleGuide.restart') }}</li>
         </ol>
       </template>
       <div class="flex flex-wrap items-center gap-4">
@@ -59,13 +103,15 @@
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
+import GitHubMark from '@/components/auth/GitHubMark.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
+import { useClipboard } from '@/composables/useClipboard'
 import { useAppStore } from '@/stores'
 import { resolveApiEndpointFromSettings } from '@/utils/apiEndpoint'
 import { resolveDocumentationUrl } from '@/utils/docUrl'
 import { userAPI, type CcSwitchInstallers } from '@/api/user'
-import { detectInstallerTarget, installerTargets, installerUrl, type InstallerTarget } from '@/utils/ccswitchInstaller'
+import { detectInstallerTarget, installerLinks, installerTargets, isValidCCSwitchDownloadURL, type InstallerTarget } from '@/utils/ccswitchInstaller'
 
 const router = useRouter()
 const app = useAppStore()
@@ -76,14 +122,26 @@ const endpoint = computed(() => {
   const base = resolveApiEndpointFromSettings(app.cachedPublicSettings)
   return base === window.location.origin ? base + '/v1' : base
 })
-const manifest = ref<CcSwitchInstallers | null>()
+const manifest = ref<CcSwitchInstallers | null>(null)
 const target = ref<InstallerTarget | ''>('')
+const links = computed(() => {
+  if (!manifest.value) return null
+  if (manifest.value.custom_url) return { primary: manifest.value.custom_url, github: null }
+  return target.value ? installerLinks(target.value, manifest.value) : null
+})
+const showDownloadHelp = ref(false)
+const chromeSecurityUrl = 'chrome://settings/security'
+const { copied, copyToClipboard } = useClipboard()
+
 onMounted(async () => {
-  if (!canImport.value) return
-  const latest = userAPI.getCcSwitchInstallers().catch(() => null)
+  // Resolve visibility first. An unreachable settings endpoint must not expose
+  // a fallback download when the administrator has turned downloads off.
+  const latest = await userAPI.getCcSwitchInstallers().catch(() => null)
+  if (!latest || latest.disabled || !isValidCCSwitchDownloadURL(latest.custom_url ?? '')) return
+  manifest.value = latest
+  if (latest.custom_url) return
   const detected = await detectInstallerTarget(navigator)
   if (!target.value) target.value = detected
-  manifest.value = await latest
 })
 function back() {
   if (router.options.history.state.back) router.back()

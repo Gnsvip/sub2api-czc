@@ -117,7 +117,7 @@ export default {
         whiteLabelDescription: '用 Markdown 编写本站教程。发布教程和保存站点设置是两个独立操作。',
         whiteLabelPending: '请先保存白标模式的改动，再发布、撤下或恢复教程。',
         whiteLabelModeHint: '白标模式下只展示本站教程。若教程含上游品牌、官方联系方式或内置教程链接，访客将看不到整篇教程。',
-        whiteLabelBlockedDraft: '请移除上游品牌、官方联系方式或内置教程链接，再预览和发布。',
+        whiteLabelBlockedDraft: '请移除上游品牌、官方联系方式或内置教程链接。如果章节锚点含上游品牌，请将正文复制到新章节，再删除旧章节。',
         whiteLabelUnpublished: '站内教程尚未公开',
         whiteLabelNoHistory: '还没有自定义教程的发布记录。',
         unpublish: '撤下站内教程',

@@ -481,10 +481,11 @@ test('white label keeps local contact and guide links isolated across guest and 
   }, site)
   const user = { id: 71, username: 'preview', email: 'preview@example.test', role: 'user', balance: 20, status: 'active' }
   let published = false
+  await page.route('**/setup/status**', route => json(route, { code: 0, data: { needs_setup: false, step: 'complete' } }))
   await page.route('**/api/v1/**', route => {
     const path = new URL(route.request().url()).pathname.slice('/api/v1/'.length)
     const data: Record<string, unknown> = {
-      'setup/status': { needs_setup: false }, 'settings/public': site,
+      'settings/public': site,
       'auth/me': { ...user, run_mode: 'standard' }, 'announcements': [], 'subscriptions/active': [],
       'user/cc-switch/installers': { disabled: true }, 'usage/stats': {}, 'groups/available': [],
       'pelican-tests/visibility': { visible: false }, 'keys': { items: [], total: 0 },

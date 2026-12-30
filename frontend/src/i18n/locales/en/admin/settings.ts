@@ -117,7 +117,7 @@ export default {
         whiteLabelDescription: 'Write your guide in Markdown. Publish it separately from saving site settings.',
         whiteLabelPending: 'Save the change to white label mode before publishing, unpublishing or restoring a guide.',
         whiteLabelModeHint: 'White label mode only shows your own guide. The entire guide stays hidden if it contains upstream branding, official support contacts or bundled guide links.',
-        whiteLabelBlockedDraft: 'Remove upstream branding, official support contacts and bundled guide links before previewing or publishing.',
+        whiteLabelBlockedDraft: 'Remove upstream branding, official support contacts and bundled guide links. For a branded chapter anchor, copy the content to a new chapter and remove the old one.',
         whiteLabelUnpublished: 'The local guide is not public.',
         whiteLabelNoHistory: 'No custom guides have been published yet.',
         unpublish: 'Unpublish local guide',
@@ -890,7 +890,7 @@ export default {
         whiteLabelEnable: 'Save to apply. Review your site details, custom homepage, announcements and guide.',
         whiteLabelDisable: 'After you save, visitors may see the bundled guide and upstream contact details again.',
         whiteLabelContactHint: 'Enter your support contact. Leave blank to hide the contact link on the homepage.',
-        whiteLabelDocHint: 'This URL takes priority over your published local guide. If neither is available, the guide link stays hidden.'
+        whiteLabelDocHint: 'This URL takes priority over your published local guide. If neither is available, the guide link stays hidden.',
         backendMode: 'Backend Mode',
         backendModeDescription:
           'Disables user registration, public site, and self-service features. Only admin can log in and manage the platform.',

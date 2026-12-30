@@ -44,7 +44,7 @@ const customGuide = computed(() => {
   const guide = published.value
   if (!appStore.publicSettingsLoaded || guide?.display_mode !== 'custom' || !guide.has_custom_content) return null
   if (appStore.whiteLabelEnabled && (isUpstreamBrand(guide.content) ||
-    guide.chapters?.some(chapter => isUpstreamBrand(chapter.title) || isUpstreamBrand(chapter.content)))) return null
+    guide.chapters?.some(chapter => isUpstreamBrand(chapter.slug) || isUpstreamBrand(chapter.title) || isUpstreamBrand(chapter.content)))) return null
   return guide
 })
 const externalGuide = computed(() => {

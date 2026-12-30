@@ -510,7 +510,7 @@ const modeHint = computed(() => {
 const resetLabel = computed(() => t(protectGuide.value ? 'admin.settings.guideEditor.unpublish' : 'admin.settings.guideEditor.useBundled'))
 // Preserve the source for corrections, but don't render embedded upstream images in the preview.
 const blockedDraft = computed(() => protectGuide.value && chapters.value.some(
-  (chapter) => isUpstreamBrand(chapter.title) || isUpstreamBrand(chapter.content),
+  (chapter) => isUpstreamBrand(chapter.slug) || isUpstreamBrand(chapter.title) || isUpstreamBrand(chapter.content),
 ))
 const canPublish = computed(() => !loading.value && !loadFailed.value && !props.whiteLabelPending
   && (protectGuide.value || editingCustom.value) && !blockedDraft.value && !saving.value && !uploading.value

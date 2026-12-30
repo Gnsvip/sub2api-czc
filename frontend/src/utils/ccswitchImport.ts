@@ -18,6 +18,7 @@ export interface CcSwitchImportDeeplinkInput {
   platform?: GroupPlatform | null
   clientType: CcSwitchClientType
   providerName: string
+  whiteLabel?: boolean
   apiKey: string
   usageScript: string
   codexLongSession?: CodexLongSessionMode
@@ -153,7 +154,7 @@ model_reasoning_effort = "medium"
 web_search = "live"
 ${longSession ? 'model_auto_compact_token_limit = 18000\n' : ''}
 [model_providers.sub2api]
-name = "Sub2API"
+name = ${JSON.stringify(input.whiteLabel ? input.providerName : 'Sub2API')}
 base_url = ${JSON.stringify(config.endpoint)}
 wire_api = "responses"
 ${transport}${remote}${retries}${buildCodexApiKeyAuthConfig(input.apiKey)}

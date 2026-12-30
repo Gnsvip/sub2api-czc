@@ -26,6 +26,11 @@ INSERT INTO user_subscriptions(id,user_id,group_id,starts_at,expires_at,daily_us
 INSERT INTO payment_orders(id,user_id,amount,pay_amount,expires_at,status,out_trade_no) VALUES(900001,900001,20,20,'2030-01-01','COMPLETED','synthetic-migration-order');
 INSERT INTO usage_logs(id,user_id,api_key_id,account_id,group_id,model,total_cost,actual_cost,input_tokens,output_tokens) VALUES(900001,900001,900001,900001,900001,'synthetic-model',0.5,0.25,100,20);
 INSERT INTO settings(key,value) VALUES('site_name','Synthetic Site'),('site_logo','/favicon.ico?v=existing-brand');
+-- A downstream operator can pre-enable white label before replacing a legacy frontend.
+INSERT INTO settings(key,value) VALUES
+('white_label_enabled','true'),('api_base_url','https://api.tenant.invalid'),
+('contact_info','help@tenant.invalid'),('doc_url','https://docs.tenant.invalid'),
+('guide_display_mode','custom'),('guide_content','## Getting started');
 INSERT INTO settings(key,value) VALUES('fallback_model_gemini','gemini-existing'),('fallback_model_antigravity','ag-existing'),('antigravity_user_agent_version','1.23.2');
 INSERT INTO channel_monitor_request_templates(id,name,provider) VALUES(900002,'AG template','antigravity'),(900003,'Gemini template','gemini');
 INSERT INTO channel_monitors(id,name,provider,endpoint,api_key_encrypted,primary_model,interval_seconds,created_by,template_id,check_mode,account_id) VALUES
@@ -71,6 +76,7 @@ func main() {
         "google_quotas": "SELECT md5(string_agg(row_to_json(t)::text,',' ORDER BY id)) FROM user_platform_quotas t",
         "google_settings": "SELECT md5(string_agg(key || '=' || value,',' ORDER BY key)) FROM settings WHERE key IN ('fallback_model_gemini','fallback_model_antigravity','antigravity_user_agent_version')",
         "branding": "SELECT md5(string_agg(key || '=' || value,',' ORDER BY key)) FROM settings WHERE key IN ('site_name','site_logo')",
+        "white_label": "SELECT md5(string_agg(key || '=' || value,',' ORDER BY key)) FROM settings WHERE key IN ('white_label_enabled','api_base_url','contact_info','doc_url','guide_display_mode','guide_content')",
     }
     before := map[string]string{}
     for name, query := range checks { var v string; must(db.QueryRowContext(ctx,query).Scan(&v)); before[name]=v }

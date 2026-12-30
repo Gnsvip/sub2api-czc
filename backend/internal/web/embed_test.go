@@ -96,7 +96,7 @@ func TestBundledGuideEmbeddedRoute(t *testing.T) {
 	server.overrideDir = ""
 	for name, handler := range map[string]gin.HandlerFunc{
 		"settings-aware": server.Middleware(),
-		"legacy":         ServeEmbeddedFrontend(),
+		"legacy":         ServeEmbeddedFrontend(provider),
 	} {
 		t.Run(name, func(t *testing.T) {
 			router := gin.New()
@@ -122,6 +122,74 @@ func TestBundledGuideEmbeddedRoute(t *testing.T) {
 			assert.Equal(t, "DENY", w.Header().Get("X-Frame-Options"))
 			assert.Contains(t, w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'")
 		})
+	}
+}
+
+func TestBundledGuideWhiteLabel(t *testing.T) {
+	provider := &mockSettingsProvider{whiteLabel: true, settings: map[string]any{"white_label_enabled": true}}
+	server, err := NewFrontendServer(provider)
+	require.NoError(t, err)
+	server.overrideDir = t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(server.overrideDir, "guide-content"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(server.overrideDir, "guide-content", "index.html"), []byte("old tutorial"), 0o600))
+	protected := []string{
+		"/guide-content", "/guide-content/", "/guide-content/index.html?v=1",
+		"/%67uide-content%2Findex.html", "//guide-content//", "/x/../guide-content/index.html",
+		"/guide-content/images/1.webp", "/guide-content/assets/",
+	}
+	for _, pattern := range []string{"guide-*.js", "1-*.webp", "aifxo-config-*.webp", "site-logo-small-*.png"} {
+		files, err := fs.Glob(server.distFS, "guide-content/assets/"+pattern)
+		require.NoError(t, err)
+		require.NotEmpty(t, files, "guide assets must stay isolated: %s", pattern)
+		protected = append(protected, "/"+files[0])
+		exposed, err := fs.Glob(server.distFS, "assets/"+pattern)
+		require.NoError(t, err)
+		require.Empty(t, exposed)
+	}
+	shared, err := fs.Glob(server.distFS, "assets/cc-enable-codex-*.webp")
+	require.NoError(t, err)
+	require.NotEmpty(t, shared)
+	for name, handler := range map[string]gin.HandlerFunc{
+		"settings-aware": server.Middleware(),
+		"fallback":       ServeEmbeddedFrontend(provider),
+		"setup":          ServeEmbeddedFrontend(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			router := gin.New()
+			router.Use(handler)
+			request := func(method, target string) *httptest.ResponseRecorder {
+				w := httptest.NewRecorder()
+				r := httptest.NewRequest(method, target, nil)
+				router.ServeHTTP(w, r)
+				return w
+			}
+			for _, target := range protected {
+				for _, method := range []string{http.MethodGet, http.MethodHead} {
+					w := request(method, target)
+					require.Equal(t, http.StatusNotFound, w.Code, target)
+					require.Contains(t, w.Header().Get("Cache-Control"), "no-store", target)
+					require.Empty(t, w.Body.String(), target)
+				}
+			}
+			for _, target := range []string{"/", "/guide", "/connect", "/keys", "/" + shared[0]} {
+				require.Equal(t, http.StatusOK, request(http.MethodGet, target).Code, target)
+			}
+		})
+	}
+	// The same server instance must follow changes without being reconstructed.
+	router := gin.New()
+	router.Use(server.Middleware())
+	for _, tc := range []struct {
+		enabled bool
+		err     error
+		status  int
+	}{{false, nil, 200}, {true, nil, 404}, {false, context.DeadlineExceeded, 404}, {false, nil, 200}} {
+		provider.whiteLabel, provider.err = tc.enabled, tc.err
+		server.InvalidateCache()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/guide-content/", nil))
+		require.Equal(t, tc.status, w.Code)
+		require.Contains(t, w.Header().Get("Cache-Control"), "no-store")
 	}
 }
 
@@ -308,9 +376,14 @@ func TestNonceHTMLPlaceholder(t *testing.T) {
 
 // mockSettingsProvider implements PublicSettingsProvider for testing
 type mockSettingsProvider struct {
-	settings any
-	err      error
-	called   int
+	settings   any
+	err        error
+	called     int
+	whiteLabel bool
+}
+
+func (m *mockSettingsProvider) IsWhiteLabelEnabled(context.Context) (bool, error) {
+	return m.whiteLabel, m.err
 }
 
 func (m *mockSettingsProvider) GetPublicSettingsForInjection(ctx context.Context) (any, error) {
@@ -1066,6 +1139,15 @@ func TestServeEmbeddedFrontend(t *testing.T) {
 
 // Tests for HTMLCache
 func TestHTMLCache(t *testing.T) {
+	t.Run("a stale render cannot restore pre-white-label settings", func(t *testing.T) {
+		cache := NewHTMLCache()
+		before := cache.generation()
+		cache.Invalidate()
+		cache.Set([]byte("local"), []byte("{}"))
+		require.False(t, cache.setIfCurrent(before, []byte("old branding"), []byte("{}")))
+		require.Equal(t, "local", string(cache.Get().Content))
+	})
+
 	t.Run("new_cache_returns_nil", func(t *testing.T) {
 		cache := NewHTMLCache()
 		assert.Nil(t, cache.Get())

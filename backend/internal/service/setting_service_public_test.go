@@ -103,6 +103,68 @@ func TestSettingService_GetPublicSettings_ExposesCompactHomeEnabled(t *testing.T
 	require.False(t, missingSettings.CompactHomeEnabled)
 }
 
+func TestWhiteLabelPresentationSettings(t *testing.T) {
+	ctx := t.Context()
+	repo := &settingPublicRepoStub{values: map[string]string{
+		SettingKeySiteName:                    "AIFXO",
+		SettingKeySiteSubtitle:                "aifxo.com",
+		SettingKeySiteLogo:                    "https://www.aifxo.com/logo.png",
+		SettingKeyAPIBaseURL:                  "https://api.aifxo.com/v1",
+		SettingKeyDocURL:                      "/guide-content/",
+		SettingKeyHomeContent:                 "<a href='/guide#support'>QQ</a>",
+		SettingKeyContactInfo:                 "QQ 1038539305\n本地客服\nQQ群 806012241\nsupport@aifxo.com",
+		SettingKeyPurchaseSubscriptionURL:     "https://www.aifxo.com/buy",
+		SettingKeyBalanceLowNotifyRechargeURL: "https://www.aifxo.com/pay",
+		SettingKeyCustomMenuItems:             `[{"url":"https://www.aifxo.com"},{"url":"https://docs.example.org"}]`,
+		SettingKeyCustomEndpoints:             `[{"endpoint":"https://api.example.org"},{"endpoint":"https://api.aifxo.com"}]`,
+		SettingKeyCCSwitchDownloadURL:         "https://www.aifxo.com/cc",
+		SettingKeyCCSwitchDownloadEnabled:     "true",
+		SettingPaymentEnabled:                 "true",
+	}}
+	svc := NewSettingService(repo, &config.Config{})
+	enabled, err := svc.IsWhiteLabelEnabled(ctx)
+	require.NoError(t, err)
+	require.False(t, enabled)
+	initial, err := svc.GetPublicSettings(ctx)
+	require.NoError(t, err)
+	require.False(t, initial.WhiteLabelEnabled)
+	require.Equal(t, "AIFXO", initial.SiteName)
+	require.Equal(t, repo.values[SettingKeyContactInfo], initial.ContactInfo)
+
+	repo.values[SettingKeyWhiteLabelEnabled] = "true"
+	enabled, err = svc.IsWhiteLabelEnabled(ctx)
+	require.NoError(t, err)
+	require.True(t, enabled)
+	public, err := svc.GetPublicSettings(ctx)
+	require.NoError(t, err)
+	require.True(t, public.WhiteLabelEnabled)
+	require.False(t, public.WhiteLabelCustomGuide)
+	require.True(t, public.PaymentEnabled)
+	require.Equal(t, "Sub2API", public.SiteName)
+	require.Equal(t, "本地客服", public.ContactInfo)
+	require.Empty(t, public.SiteLogo)
+	require.Empty(t, public.SiteSubtitle)
+	require.Empty(t, public.DocURL)
+	require.Empty(t, public.HomeContent)
+	require.Empty(t, public.APIBaseURL)
+	require.Empty(t, public.PurchaseSubscriptionURL)
+	require.Empty(t, public.BalanceLowNotifyRechargeURL)
+	require.JSONEq(t, `[{"endpoint":"https://api.example.org"}]`, public.CustomEndpoints)
+	require.JSONEq(t, `[{"url":"https://docs.example.org"}]`, public.CustomMenuItems)
+	show, address, err := svc.GetCCSwitchDownloadSettings(ctx)
+	require.NoError(t, err)
+	require.False(t, show)
+	require.Empty(t, address)
+
+	repo.values[SettingKeyWhiteLabelEnabled] = "false"
+	restored, err := svc.GetPublicSettings(ctx)
+	require.NoError(t, err)
+	require.Equal(t, initial, restored)
+	repo.err = fmt.Errorf("database unavailable")
+	_, err = svc.IsWhiteLabelEnabled(ctx)
+	require.ErrorIs(t, err, repo.err)
+}
+
 func TestSettingService_ChannelMonitorHideThroughputDefaultsToPrivate(t *testing.T) {
 	missing := NewSettingService(&settingPublicRepoStub{values: map[string]string{}}, &config.Config{}).GetChannelMonitorRuntime(context.Background())
 	require.True(t, missing.HideThroughput)

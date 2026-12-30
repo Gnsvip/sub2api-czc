@@ -863,6 +863,53 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
+  it("defaults legacy sites to normal mode and preserves local branding when enabling white label", async () => {
+    const localBrand = {
+      site_name: "Sample",
+      contact_info: "help@example.org",
+      doc_url: "https://docs.example.org/",
+      api_base_url: "https://api.example.org",
+    };
+    getSettings.mockResolvedValue({ ...baseSettingsResponse, ...localBrand });
+    const wrapper = mountView();
+    await flushPromises();
+    const toggle = wrapper.get<HTMLInputElement>("#white-label-toggle");
+    expect(toggle.element.checked).toBe(false);
+    await toggle.setValue(true);
+    expect(wrapper.text()).toContain("admin.settings.site.whiteLabelEnable");
+    expect(wrapper.text()).toContain("admin.settings.site.whiteLabelDocHint");
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      ...localBrand,
+      white_label_enabled: true,
+    }));
+    expect(fetchPublicSettings).toHaveBeenCalledWith(true);
+    expect(wrapper.text()).not.toContain("admin.settings.site.whiteLabelEnable");
+    expect(toggle.element.checked).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("loads white label from the server and only submits it on an explicit change", async () => {
+    getSettings.mockResolvedValue({ ...baseSettingsResponse, white_label_enabled: true });
+    const wrapper = mountView();
+    await flushPromises();
+    const toggle = wrapper.get<HTMLInputElement>("#white-label-toggle");
+    expect(toggle.element.checked).toBe(true);
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings.mock.calls[0][0]).not.toHaveProperty("white_label_enabled");
+    await toggle.setValue(false);
+    expect(wrapper.text()).toContain("admin.settings.site.whiteLabelDisable");
+    expect(wrapper.text()).toContain("admin.settings.guideEditor.whiteLabelSectionHint");
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ white_label_enabled: false }));
+    expect(wrapper.text()).toContain("admin.settings.guideEditor.sectionHint");
+    expect(toggle.element.checked).toBe(false);
+    wrapper.unmount();
+  });
+
   it("submits the compact home page toggle", async () => {
     const wrapper = mountView();
     await flushPromises();

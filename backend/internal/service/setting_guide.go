@@ -20,6 +20,7 @@ const (
 	GuideRevisionLimit          = 20
 	GuideDisplayModeBundled     = "bundled"
 	GuideDisplayModeCustom      = "custom"
+	GuideDisplayModeDisabled    = "disabled" // Public view only. Not a stored editing mode.
 )
 
 var guideChapterSlugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
@@ -86,6 +87,45 @@ func (s *SettingService) GetGuideSettings(ctx context.Context) (*GuideSettings, 
 	defer s.guideMu.Unlock()
 
 	return s.loadGuideSettings(ctx)
+}
+
+// GetPublicGuideSettings reads the publishing policy and current document in
+// one snapshot, without loading administrator revisions. It can also run from
+// a settings invalidation callback while the editor holds guideMu.
+func (s *SettingService) GetPublicGuideSettings(ctx context.Context) (*GuideSettings, error) {
+	values, err := s.settingRepo.GetMultiple(ctx, []string{
+		SettingKeyWhiteLabelEnabled, SettingKeyGuideDisplayMode, SettingKeyGuideContent,
+		SettingKeyGuideChapters, SettingKeyGuideVersion, SettingKeyGuideUpdatedAt,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("get public guide: %w", err)
+	}
+	guide, err := parseGuideSettings(values)
+	if err != nil {
+		return nil, err
+	}
+	guide.Revisions = nil
+	if isTrueSettingValue(values[SettingKeyWhiteLabelEnabled]) {
+		if guide.DisplayMode != GuideDisplayModeCustom || !guide.safeForWhiteLabel() {
+			guide.DisplayMode = GuideDisplayModeDisabled
+		}
+	}
+	if guide.DisplayMode != GuideDisplayModeCustom {
+		guide.Content, guide.Chapters, guide.HasCustomContent = "", []GuideChapter{}, false
+	}
+	return guide, nil
+}
+
+func (guide *GuideSettings) safeForWhiteLabel() bool {
+	if strings.TrimSpace(guide.Content) == "" || hasBundledBrand(guide.Content) {
+		return false
+	}
+	for _, ch := range guide.Chapters {
+		if hasBundledBrand(ch.Slug) || hasBundledBrand(ch.Title) || hasBundledBrand(ch.Content) {
+			return false
+		}
+	}
+	return true
 }
 
 // SaveGuideSettings publishes a chapter list as a new guide version.
@@ -188,7 +228,10 @@ func (s *SettingService) loadGuideSettings(ctx context.Context) (*GuideSettings,
 	if err != nil {
 		return nil, fmt.Errorf("get guide settings: %w", err)
 	}
+	return parseGuideSettings(values)
+}
 
+func parseGuideSettings(values map[string]string) (*GuideSettings, error) {
 	version := 0
 	if raw := strings.TrimSpace(values[SettingKeyGuideVersion]); raw != "" {
 		parsed, parseErr := strconv.Atoi(raw)

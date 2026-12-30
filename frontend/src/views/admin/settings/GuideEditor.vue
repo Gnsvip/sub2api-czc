@@ -7,10 +7,11 @@
             {{ t('admin.settings.guideEditor.title') }}
           </h2>
           <p class="mt-1 max-w-3xl text-sm text-gray-500 dark:text-gray-400">
-            {{ t('admin.settings.guideEditor.description') }}
+            {{ t(protectGuide ? 'admin.settings.guideEditor.whiteLabelDescription' : 'admin.settings.guideEditor.description') }}
           </p>
         </div>
         <a
+          v-if="!protectGuide || (!whiteLabelPending && publicCustomGuide)"
           href="/guide"
           target="_blank"
           rel="noopener noreferrer"
@@ -26,13 +27,17 @@
         {{ t('common.loading') }}
       </div>
 
+      <p v-else-if="loadFailed" class="p-6 text-sm text-amber-700 dark:text-amber-300">
+        {{ t('admin.settings.guideEditor.loadFailed') }}
+      </p>
+
       <div v-else class="space-y-5 p-6">
         <div class="flex flex-wrap items-center gap-x-5 gap-y-2 border-y border-gray-200 py-3 text-sm dark:border-dark-700">
           <span class="font-medium text-gray-800 dark:text-gray-200">
             {{ t('admin.settings.guideEditor.currentVersion', { version }) }}
           </span>
-          <span data-test="guide-display-mode" :class="displayMode === 'custom' ? 'text-emerald-700 dark:text-emerald-300' : 'text-gray-500 dark:text-gray-400'">
-            {{ displayMode === 'custom' ? t('admin.settings.guideEditor.databaseContent') : t('admin.settings.guideEditor.bundledContent') }}
+          <span data-test="guide-display-mode" :class="publicCustomGuide ? 'text-emerald-700 dark:text-emerald-300' : 'text-gray-500 dark:text-gray-400'">
+            {{ modeLabel }}
           </span>
           <span v-if="updatedAt" class="text-gray-500 dark:text-gray-400">
             {{ t('admin.settings.guideEditor.updatedAt', { date: formatDate(updatedAt) }) }}
@@ -40,10 +45,10 @@
         </div>
 
         <p class="rounded-lg bg-blue-50 px-4 py-3 text-sm text-blue-900 dark:bg-blue-950/40 dark:text-blue-200" data-test="guide-mode-hint">
-          {{ t(displayMode === 'bundled' ? 'admin.settings.guideEditor.bundledModeHint' : 'admin.settings.guideEditor.customModeHint') }}
+          {{ modeHint }}
         </p>
 
-        <section v-if="!editingCustom" class="space-y-4" data-test="guide-bundled-view">
+        <section v-if="!protectGuide && !editingCustom" class="space-y-4" data-test="guide-bundled-view">
           <iframe
             src="/guide-content/"
             :title="t('admin.settings.guideEditor.bundledPreviewTitle')"
@@ -276,7 +281,11 @@
               {{ t('admin.settings.guideEditor.sanitizedPreview') }}
             </span>
           </div>
+          <p v-if="blockedDraft" class="text-sm text-amber-700 dark:text-amber-300" data-test="guide-blocked-draft">
+            {{ t('admin.settings.guideEditor.whiteLabelBlockedDraft') }}
+          </p>
           <article
+            v-else
             class="guide-preview max-h-[40rem] min-h-[20rem] overflow-y-auto border border-gray-200 bg-white p-5 dark:border-dark-700 dark:bg-dark-900"
             data-test="guide-preview"
             v-html="previewHtml"
@@ -292,7 +301,7 @@
 
         <div class="flex flex-col-reverse gap-3 border-t border-gray-200 pt-5 dark:border-dark-700 sm:flex-row sm:items-center sm:justify-between">
           <button
-            v-if="displayMode === 'bundled'"
+            v-if="displayMode === 'bundled' && !protectGuide"
             type="button"
             class="btn btn-secondary"
             :disabled="saving || uploading"
@@ -302,15 +311,15 @@
             {{ t('admin.settings.guideEditor.cancelCustom') }}
           </button>
           <button
-            v-else
+            v-else-if="displayMode === 'custom'"
             type="button"
             class="btn btn-secondary"
-            :disabled="saving || uploading"
-            data-test="guide-reset"
+            :disabled="saving || uploading || whiteLabelPending"
+            :data-test="protectGuide ? 'guide-unpublish' : 'guide-reset'"
             @click="confirmReset = true"
           >
-            <Icon name="refresh" size="sm" />
-            {{ t('admin.settings.guideEditor.useBundled') }}
+            <Icon v-if="!protectGuide" name="refresh" size="sm" />
+            {{ resetLabel }}
           </button>
           <div class="flex flex-col-reverse gap-3 sm:flex-row sm:items-center">
             <span v-if="dirty" class="text-xs text-amber-700 dark:text-amber-300">
@@ -333,7 +342,7 @@
       </div>
     </div>
 
-    <div v-if="!loading" class="card">
+    <div v-if="!loading && !loadFailed" class="card">
       <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
         <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
           {{ t('admin.settings.guideEditor.historyTitle') }}
@@ -343,7 +352,7 @@
         </p>
       </div>
       <div v-if="!sortedRevisions.length" class="px-6 py-10 text-center text-sm text-gray-500 dark:text-gray-400">
-        {{ t('admin.settings.guideEditor.noHistory') }}
+        {{ t(protectGuide ? 'admin.settings.guideEditor.whiteLabelNoHistory' : 'admin.settings.guideEditor.noHistory') }}
       </div>
       <div v-else class="divide-y divide-gray-200 dark:divide-dark-700">
         <div
@@ -372,7 +381,7 @@
             v-if="revision.version !== version"
             type="button"
             class="btn btn-secondary btn-sm flex-shrink-0"
-            :disabled="saving"
+            :disabled="saving || whiteLabelPending"
             @click="pendingRevision = revision"
           >
             <Icon name="refresh" size="sm" />
@@ -384,9 +393,9 @@
 
     <ConfirmDialog
       :show="confirmReset"
-      :title="t('admin.settings.guideEditor.resetTitle')"
-      :message="t('admin.settings.guideEditor.resetMessage')"
-      :confirm-text="t('admin.settings.guideEditor.useBundled')"
+      :title="protectGuide ? resetLabel : t('admin.settings.guideEditor.resetTitle')"
+      :message="t(protectGuide ? 'admin.settings.guideEditor.unpublishMessage' : 'admin.settings.guideEditor.resetMessage')"
+      :confirm-text="resetLabel"
       @confirm="resetGuide"
       @cancel="confirmReset = false"
     />
@@ -427,6 +436,7 @@ import Icon from '@/components/icons/Icon.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { useAppStore } from '@/stores'
 import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
+import { isUpstreamBrand } from '@/utils/whiteLabel'
 import {
   buildGuideDocumentFromChapters,
   deriveChapterSlug,
@@ -434,12 +444,14 @@ import {
   splitGuideIntoChapters,
 } from '@/utils/guideMarkdown'
 
+const props = defineProps<{ whiteLabel?: boolean; whiteLabelPending?: boolean }>()
 const maxContentBytes = 256 * 1024
 const maxChapterBytes = 64 * 1024
 const { t, locale } = useI18n()
 const appStore = useAppStore()
 const { copyToClipboard } = useClipboard()
 const loading = ref(true)
+const loadFailed = ref(false)
 const saving = ref(false)
 const editingCustom = ref(false)
 const chapters = ref<GuideChapterPayload[]>([])
@@ -483,12 +495,32 @@ const chapterTooLarge = computed(() => chapterBytes.value > maxChapterBytes)
 const contentTooLarge = computed(() => totalBytes.value > maxContentBytes)
 const formattedSize = computed(() => `${(chapterBytes.value / 1024).toFixed(1)} / 64 KiB`)
 const dirty = computed(() => JSON.stringify(chapters.value) !== savedChaptersJson.value)
-const canPublish = computed(() => editingCustom.value && !saving.value && !uploading.value
+const protectGuide = computed(() => props.whiteLabel || appStore.whiteLabelEnabled === true)
+const publicCustomGuide = computed(() => displayMode.value === 'custom'
+  && (!protectGuide.value || appStore.whiteLabelCustomGuide === true))
+const modeLabel = computed(() => {
+  if (publicCustomGuide.value) return t('admin.settings.guideEditor.databaseContent')
+  return t(protectGuide.value ? 'admin.settings.guideEditor.whiteLabelUnpublished' : 'admin.settings.guideEditor.bundledContent')
+})
+const modeHint = computed(() => {
+  if (props.whiteLabelPending) return t('admin.settings.guideEditor.whiteLabelPending')
+  if (protectGuide.value) return t('admin.settings.guideEditor.whiteLabelModeHint')
+  return t(displayMode.value === 'bundled' ? 'admin.settings.guideEditor.bundledModeHint' : 'admin.settings.guideEditor.customModeHint')
+})
+const resetLabel = computed(() => t(protectGuide.value ? 'admin.settings.guideEditor.unpublish' : 'admin.settings.guideEditor.useBundled'))
+// Preserve the source for corrections, but don't render embedded upstream images in the preview.
+const blockedDraft = computed(() => protectGuide.value && chapters.value.some(
+  (chapter) => isUpstreamBrand(chapter.slug) || isUpstreamBrand(chapter.title) || isUpstreamBrand(chapter.content),
+))
+const canPublish = computed(() => !loading.value && !loadFailed.value && !props.whiteLabelPending
+  && (protectGuide.value || editingCustom.value) && !blockedDraft.value && !saving.value && !uploading.value
   && (dirty.value || displayMode.value === 'bundled')
   && chapters.value.length > 0 && chapters.value.every((chapter) => chapter.content.trim())
   && !chapterTooLarge.value && !contentTooLarge.value)
 const previewHtml = computed(() => buildGuideDocumentFromChapters(chapters.value).html)
-const sortedRevisions = computed(() => [...revisions.value].sort((a, b) => b.version - a.version))
+const sortedRevisions = computed(() => revisions.value
+  .filter((revision) => !protectGuide.value || revisionHasContent(revision))
+  .sort((a, b) => b.version - a.version))
 const assetUsedBytes = computed(() => assets.value.reduce((sum, asset) => sum + asset.size, 0))
 const formattedAssetUsage = computed(() => `${formatBytes(assetUsedBytes.value)} / 2 GiB`)
 
@@ -735,9 +767,11 @@ function formatDate(value: string): string {
 
 async function loadGuide() {
   loading.value = true
+  loadFailed.value = false
   try {
     applyGuideSettings(await adminAPI.settings.getGuideSettings())
   } catch (error) {
+    loadFailed.value = true
     appStore.showError(extractApiErrorMessage(error, t('admin.settings.guideEditor.loadFailed')))
   } finally {
     loading.value = false
@@ -745,9 +779,17 @@ async function loadGuide() {
 }
 
 async function handleMutation(operation: () => Promise<GuideSettings>, successMessage: string) {
+  if (props.whiteLabelPending || loading.value || loadFailed.value || saving.value) return
   saving.value = true
   try {
     applyGuideSettings(await operation())
+    if (protectGuide.value) {
+      await appStore.fetchPublicSettings(true)
+      if (displayMode.value === 'custom' && !publicCustomGuide.value) {
+        appStore.showWarning(t('admin.settings.guideEditor.whiteLabelUnpublished'))
+        return
+      }
+    }
     appStore.showSuccess(successMessage)
   } catch (error) {
     if (extractApiErrorCode(error) === 'GUIDE_VERSION_CONFLICT') {
@@ -776,14 +818,14 @@ async function resetGuide() {
   confirmReset.value = false
   await handleMutation(
     () => adminAPI.settings.resetGuideSettings({ expected_version: version.value }),
-    t('admin.settings.guideEditor.resetSuccess'),
+    t(protectGuide.value ? 'admin.settings.guideEditor.unpublishSuccess' : 'admin.settings.guideEditor.resetSuccess'),
   )
 }
 
 async function restoreRevision() {
   const revision = pendingRevision.value
   pendingRevision.value = null
-  if (!revision) return
+  if (!revision || (protectGuide.value && !revisionHasContent(revision))) return
 
   await handleMutation(
     () => adminAPI.settings.restoreGuideSettings({

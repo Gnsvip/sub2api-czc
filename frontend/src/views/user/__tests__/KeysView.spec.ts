@@ -303,6 +303,35 @@ describe('user KeysView column settings', () => {
     isCurrentStep.mockReturnValue(false)
   })
 
+  it('uses the downstream site and API address in both the CC Switch link and its embedded Codex config', async () => {
+    const name = '独立站 "A"'
+    getPublicSettings.mockResolvedValueOnce({
+      white_label_enabled: true, site_name: name, api_base_url: 'https://tenant.invalid/bridge/',
+    })
+    listKeys.mockResolvedValueOnce({
+      items: [{ ...createApiKey(), group_id: 1, group: { id: 1, name: 'Test group', platform: 'openai' } }],
+      total: 1, page: 1, page_size: 20, pages: 1,
+    })
+    const wrapper = await mountView()
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    try {
+      await getButtonByText(wrapper, 'keys.importToCcSwitch').trigger('click')
+      await getButtonByText(wrapper, 'keys.ccsClientSelect.codexHttp').trigger('click')
+      const params = new URL(open.mock.calls[0][0] as string).searchParams
+      expect(params.get('name')).toBe(name)
+      expect(params.get('homepage')).toBe('https://tenant.invalid/bridge')
+      expect(params.get('endpoint')).toBe(params.get('homepage'))
+      const raw = Uint8Array.from(atob(params.get('config') || ''), byte => byte.charCodeAt(0))
+      const { config } = JSON.parse(new TextDecoder().decode(raw))
+      expect(config).toContain('name = ' + JSON.stringify(name))
+      expect(config).toContain('base_url = "https://tenant.invalid/bridge"')
+      expect(config).not.toMatch(/aifxo/i)
+    } finally {
+      open.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
   it.each([
     { platform: 'openai', choice: 'codexHttp', app: 'codex', webSocket: false },
     { platform: 'openai', choice: 'codexWebSocket', app: 'codex', webSocket: true },

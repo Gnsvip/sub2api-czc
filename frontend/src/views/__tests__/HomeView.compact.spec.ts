@@ -12,6 +12,9 @@ const { appStore, authStore } = vi.hoisted(() => ({
     siteName: 'Fallback site',
     siteLogo: '',
     docUrl: '',
+    get whiteLabelEnabled() { return this.cachedPublicSettings.white_label_enabled === true },
+    get whiteLabelCustomGuide() { return this.cachedPublicSettings.white_label_custom_guide === true },
+    get contactInfo() { return String(this.cachedPublicSettings.contact_info ?? '') },
     publicSettingsLoaded: true,
     backendModeEnabled: false,
     fetchPublicSettings: vi.fn(),
@@ -208,6 +211,48 @@ describe('HomeView compact mode', () => {
     expect(header.findAll('a[href="/guide#support"]')).toHaveLength(1)
     expect(header.find('button[aria-haspopup="dialog"]').exists()).toBe(false)
     wrapper.unmount()
+  })
+
+  it.each([false, true])('does not advertise a bundled guide or contact while white-labelled (compact: %s)', (compact) => {
+    const wrapper = mountHome({ compact_home_enabled: compact, white_label_enabled: true })
+    expect(wrapper.find('a[href*="/guide"], a[href="#contact"], #contact').exists()).toBe(false)
+    expect(wrapper.find('a[href=""]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('home.stage.creditRate')
+    expect(wrapper.text()).not.toContain('home.stage.noExpiry')
+    expect(wrapper.text()).not.toContain('home.stage.pricingAnswer')
+    wrapper.unmount()
+  })
+
+  it.each([false, true])('offers the local contact and configured guide in white-label mode (compact: %s)', (compact) => {
+    const wrapper = mountHome({
+      compact_home_enabled: compact,
+      white_label_enabled: true,
+      white_label_custom_guide: true,
+      contact_info: 'help@example.test <b>Support</b>',
+      doc_url: 'https://docs.example.test/help',
+      api_base_url: 'https://api.example.test/v1',
+    })
+    const header = wrapper.get('header')
+    expect(header.find('a[href="#contact"]').exists()).toBe(true)
+    expect(header.find('a[href="https://docs.example.test/help"]').exists()).toBe(true)
+    expect(wrapper.get('#contact').text()).toContain('help@example.test <b>Support</b>')
+    expect(wrapper.find('#contact b').exists()).toBe(false)
+    expect(wrapper.find('a[href*="/guide"]').exists()).toBe(false)
+    if (!compact) expect(wrapper.get('.terminal-container pre').text()).toContain('https://api.example.test')
+    wrapper.unmount()
+  })
+
+  it('links to published site chapters only after public settings are ready', () => {
+    const settings = { white_label_enabled: true, white_label_custom_guide: true }
+    appStore.publicSettingsLoaded = false
+    const loading = mountHome(settings)
+    expect(loading.find('a[href*="/guide"]').exists()).toBe(false)
+    loading.unmount()
+    appStore.publicSettingsLoaded = true
+    const ready = mountHome(settings)
+    expect(ready.find('header a[href="/guide"]').exists()).toBe(true)
+    expect(ready.find('a[href="/guide#support"]').exists()).toBe(false)
+    ready.unmount()
   })
 
   it('links unauthenticated visitors to login', () => {

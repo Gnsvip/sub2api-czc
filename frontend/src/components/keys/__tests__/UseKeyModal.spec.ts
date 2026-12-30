@@ -40,6 +40,26 @@ describe('UseKeyModal', () => {
     saveAsMock.mockClear()
   })
 
+  it('exports the local provider name and API path for Codex and Claude Code', async () => {
+    const name = '本地站 "Plus"'
+    const wrapper = mount(UseKeyModal, {
+      props: {
+        show: true, apiKey: 'sk-test', siteName: name, baseUrl: 'https://tenant.invalid/bridge/v1', platform: 'openai'
+      },
+      global: { stubs: {
+        BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' },
+        Icon: { template: '<span />' }
+      } }
+    })
+    expect(wrapper.text()).toContain('name = ' + JSON.stringify(name))
+    expect(wrapper.text()).toContain('base_url = "https://tenant.invalid/bridge/v1"')
+    await wrapper.setProps({ claudeCodeOnly: true })
+    expect(wrapper.text()).toContain('ANTHROPIC_BASE_URL')
+    expect(wrapper.text()).toContain('https://tenant.invalid/bridge')
+    expect(wrapper.text()).not.toMatch(/aifxo/i)
+    wrapper.unmount()
+  })
+
   it('shows only Claude Code for Claude Code-only groups', async () => {
     const wrapper = mount(UseKeyModal, {
       props: {

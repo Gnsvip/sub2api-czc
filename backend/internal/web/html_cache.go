@@ -61,13 +61,28 @@ func (c *HTMLCache) Get() *CachedHTML {
 	}
 }
 
-// Set updates the cache with new rendered HTML
-func (c *HTMLCache) Set(html []byte, settingsJSON []byte) {
+func (c *HTMLCache) generation() uint64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.settingsVersion
+}
+
+// Never restore an older site's settings if the administrator changed them
+// while this request was waiting for the database.
+func (c *HTMLCache) setIfCurrent(version uint64, html []byte, settingsJSON []byte) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if version != c.settingsVersion {
+		return false
+	}
 	c.cachedHTML = html
 	c.etag = c.generateETag(settingsJSON)
+	return true
+}
+
+func (c *HTMLCache) Set(html []byte, settingsJSON []byte) {
+	c.setIfCurrent(c.generation(), html, settingsJSON)
 }
 
 // generateETag creates an ETag from base HTML hash + settings hash

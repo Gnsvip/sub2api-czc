@@ -175,6 +175,7 @@ type SystemSettings struct {
 	HomeContent                 string
 	CompactHomeEnabled          bool
 	HideCcsImportButton         bool
+	WhiteLabelEnabled           bool
 	CCSwitchDownloadEnabled     bool
 	CCSwitchDownloadURL         string
 	PurchaseSubscriptionEnabled bool
@@ -384,6 +385,8 @@ type PublicSettings struct {
 	HomeContent                         string
 	CompactHomeEnabled                  bool
 	HideCcsImportButton                 bool
+	WhiteLabelEnabled                   bool
+	WhiteLabelCustomGuide               bool
 
 	PurchaseSubscriptionEnabled bool
 	PurchaseSubscriptionURL     string

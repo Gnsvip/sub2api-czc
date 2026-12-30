@@ -237,6 +237,8 @@ export interface PublicSettings {
   site_subtitle: string
   api_base_url: string
   api_base_url_follow_host?: boolean
+  white_label_enabled?: boolean
+  white_label_custom_guide?: boolean
   contact_info: string
   doc_url: string
   home_content: string

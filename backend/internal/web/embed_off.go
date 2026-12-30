@@ -15,6 +15,7 @@ import (
 // This stub is needed for compilation when frontend is not embedded
 type PublicSettingsProvider interface {
 	GetPublicSettingsForInjection(ctx context.Context) (any, error)
+	IsWhiteLabelEnabled(ctx context.Context) (bool, error)
 }
 
 // FrontendServer is a stub for non-embed builds
@@ -36,7 +37,7 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 	}
 }
 
-func ServeEmbeddedFrontend() gin.HandlerFunc {
+func ServeEmbeddedFrontend(_ ...PublicSettingsProvider) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.String(http.StatusNotFound, "Frontend not embedded. Build with -tags embed to include frontend.")
 		c.Abort()

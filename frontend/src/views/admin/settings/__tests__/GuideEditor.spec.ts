@@ -11,6 +11,7 @@ const {
   uploadGuideAsset,
   deleteGuideAsset,
   copyToClipboard,
+  fetchPublicSettings,
   showError,
   showSuccess,
   showWarning,
@@ -23,6 +24,7 @@ const {
   uploadGuideAsset: vi.fn(),
   deleteGuideAsset: vi.fn(),
   copyToClipboard: vi.fn().mockResolvedValue(true),
+  fetchPublicSettings: vi.fn(),
   showError: vi.fn(),
   showSuccess: vi.fn(),
   showWarning: vi.fn(),
@@ -43,7 +45,7 @@ vi.mock('@/api', () => ({
 }))
 
 vi.mock('@/stores', () => ({
-  useAppStore: () => ({ showError, showSuccess, showWarning }),
+  useAppStore: () => ({ showError, showSuccess, showWarning, fetchPublicSettings, whiteLabelCustomGuide: true }),
 }))
 
 vi.mock('@/composables/useClipboard', () => ({
@@ -101,11 +103,78 @@ describe('GuideEditor', () => {
     })
   })
 
-  function mountEditor() {
+  function mountEditor(props: { whiteLabel?: boolean; whiteLabelPending?: boolean } = {}) {
     return mount(GuideEditor, {
+      props,
       global: { stubs: { ConfirmDialog: true, Icon: true } },
     })
   }
+
+  it('keeps the built-in guide out of white label mode while editing, publishing and unpublishing', async () => {
+    const saved = await getGuideSettings()
+    const unpublished = {
+      ...saved, display_mode: 'bundled',
+      revisions: [...saved.revisions, { version: 2, display_mode: 'bundled', updated_at: '' }],
+    }
+    getGuideSettings.mockResolvedValue(unpublished)
+    resetGuideSettings.mockResolvedValue({ ...unpublished, version: 5 })
+    const wrapper = mountEditor({ whiteLabel: true })
+    await flushPromises()
+
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(wrapper.find('a[href="/guide"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-test="guide-revision-row"]')).toHaveLength(1)
+    expect(wrapper.get<HTMLTextAreaElement>('[data-test="guide-markdown"]').element.value).toContain('旧内容')
+    await wrapper.get('[data-test="guide-save"]').trigger('click')
+    await flushPromises()
+    expect(updateGuideSettings).toHaveBeenCalledWith({ chapters: saved.chapters, expected_version: 3 })
+    expect(fetchPublicSettings).toHaveBeenCalledWith(true)
+    expect(wrapper.find('a[href="/guide"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="guide-reset"]').exists()).toBe(false)
+
+    await wrapper.get('[data-test="guide-unpublish"]').trigger('click')
+    await (wrapper.vm as unknown as { resetGuide: () => Promise<void> }).resetGuide()
+    await flushPromises()
+    expect(resetGuideSettings).toHaveBeenCalledWith({ expected_version: 4 })
+    expect(fetchPublicSettings).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(wrapper.find('a[href="/guide"]').exists()).toBe(false)
+    expect(wrapper.get<HTMLTextAreaElement>('[data-test="guide-markdown"]').element.value).toContain('旧内容')
+  })
+
+  it('blocks a branded draft without erasing the source and waits for the site setting before publishing', async () => {
+    getGuideSettings.mockResolvedValue({
+      content: '', chapters: [], version: 0, display_mode: 'bundled',
+      updated_at: '', has_custom_content: false, revisions: [],
+    })
+    const wrapper = mountEditor()
+    await flushPromises()
+    expect(wrapper.find('iframe').exists()).toBe(true)
+    await wrapper.setProps({ whiteLabel: true, whiteLabelPending: true })
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    const draft = wrapper.get<HTMLTextAreaElement>('[data-test="guide-markdown"]')
+    await draft.setValue('## 本站教程\n\n正文')
+    expect(wrapper.get('[data-test="guide-save"]').attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ whiteLabelPending: false })
+    await draft.setValue('## 本站教程\n\n![图](https://www.aifxo.com/logo.png)')
+    expect(draft.element.value).toContain('aifxo.com')
+    expect(wrapper.find('[data-test="guide-preview"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="guide-blocked-draft"]').exists()).toBe(true)
+    expect(wrapper.get('[data-test="guide-save"]').attributes('disabled')).toBeDefined()
+    await draft.setValue('## 本站教程\n\n正文')
+    expect(wrapper.get('[data-test="guide-save"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('[data-test="guide-preview"]').text()).toContain('正文')
+    expect(updateGuideSettings).not.toHaveBeenCalled()
+  })
+
+  it('does not load the bundled guide if the editor cannot read the saved settings', async () => {
+    getGuideSettings.mockRejectedValueOnce(new Error('unavailable'))
+    const wrapper = mountEditor({ whiteLabel: true })
+    await flushPromises()
+    expect(showError).toHaveBeenCalled()
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(wrapper.find('[data-test="guide-save"]').exists()).toBe(false)
+  })
 
   it('does not offer editing or publishing while the settings are still loading', async () => {
     const saved = await getGuideSettings()

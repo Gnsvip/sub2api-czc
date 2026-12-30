@@ -10,6 +10,7 @@ export default {
       title: 'Reliable access to',
       subtitle: 'leading AI models',
       welcome: 'Welcome to the {site} API',
+      siteLead: 'Create an API key in the dashboard and choose a group for your project. Use this site’s endpoint to access the models in your group from your terminal or application.',
       lead: 'One API key gives you access to models in your group, including Claude, ChatGPT, Gemini and Grok. Each $1 of site credit costs ¥1. Pay for what you use. Purchased credits never expire.',
       creditRate: '¥1 = $1 credit',
       payAsYouGo: 'Pay as you go',

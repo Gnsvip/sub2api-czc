@@ -831,7 +831,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	)
 	getRequestPayloadHash := func() string {
 		if !requestPayloadHashComputed {
-			requestPayloadHashValue = service.HashUsageRequestPayload(body)
+			// Optional previews may be skipped on a busy instance. Keep the
+			// same billing fingerprint for the same client payload either way.
+			hashBody := body
+			if service.CodexPolicyFromContext(c.Request.Context()).HistoryImagesEnabled && !nativeV2 && !legacyCompact {
+				hashBody = sessionHashBody
+			}
+			requestPayloadHashValue = service.HashUsageRequestPayload(hashBody)
 			requestPayloadHashComputed = true
 		}
 		return requestPayloadHashValue

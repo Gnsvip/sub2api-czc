@@ -304,3 +304,58 @@ func TestCodexLongSessionSmallRequests(t *testing.T) {
 		}
 	}
 }
+
+// Use a fixed copy of a high-entropy screenshot at multiple distinct tool calls.
+// The client does not discard old images. Only the forwarded copy may shrink.
+func TestCodexLongSessionHistoryImagesFullSize(t *testing.T) {
+	if os.Getenv("CODEX_TEST_NGINX") != "1" {
+		t.Skip("large payloads run with the Linux ingress matrix")
+	}
+	encoded := codexHistoryFixturePNG(t, 1640)
+	p := service.CodexLongSessionPolicy{Mode: "smart", StatsMiB: 10, SoftMiB: 30, HardMiB: 72, RecoveryMiB: 96,
+		HistoryImagesEnabled: true, HistoryImagesMiB: 40, ForwardBudgetMiB: 512}
+	seen := 0
+	r, _ := sessionRouter(t, p, 768<<20, func(c *gin.Context) {
+		seen++
+		original := CodexOriginalForReview(c)
+		payload, err := httputil.ReadRequestBodyWithPrealloc(c.Request)
+		require.NoError(t, err)
+		require.NotEmpty(t, len(original))
+		require.Less(t, len(payload), len(original))
+		require.LessOrEqual(t, len(payload), 72<<20)
+		require.Equal(t, bytes.Count(original, []byte("data:image/png;base64,")), bytes.Count(payload, []byte("data:image/png;base64,")))
+		// Latest tool screenshot and the final user's copy are protected.
+		require.GreaterOrEqual(t, bytes.Count(payload, []byte(encoded)), 2)
+		t.Logf("history image matrix raw=%d forwarded=%d saved=%d", len(original), len(payload), len(original)-len(payload))
+		c.Status(http.StatusOK)
+	}, func(context.Context, *int64) bool { return true })
+	for _, size := range []int{40, 90, 128} {
+		target := size << 20
+		var b bytes.Buffer
+		b.Grow(target)
+		b.WriteString(`{"model":"gpt-5.4","stream":true,"input":[{"role":"user","content":"capture"},`)
+		for i := 0; b.Len()+2*len(encoded)+1024 < target; i++ {
+			fmt.Fprintf(&b, `{"type":"function_call","name":"snap","call_id":"step%d","arguments":"{}"},{"type":"function_call_output","call_id":"step%d","output":[{"type":"input_image","image_url":"data:image/png;base64,%s"}]},`, i, i, encoded)
+		}
+		fmt.Fprintf(&b, `{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,%s"},{"type":"input_text","text":"`, encoded)
+		const suffix = `"}]}]}`
+		b.Write(bytes.Repeat([]byte("x"), target-b.Len()-len(suffix)))
+		b.WriteString(suffix)
+		req := codexUpload("/v1/responses", b.Bytes())
+		req.Header.Set(recoveryGuard, "2")
+		if size == 90 {
+			req.ContentLength = -1
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, 200, w.Code, w.Body.String())
+		require.Equal(t, "reduced", w.Header().Get("X-Sub2api-History-Images"))
+	}
+	req := codexUpload("/v1/responses", []byte("{}"))
+	req.ContentLength = 128<<20 + 1
+	req.Header.Set(recoveryGuard, "2")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, 413, w.Code)
+	require.Equal(t, 3, seen)
+}

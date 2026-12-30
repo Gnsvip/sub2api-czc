@@ -345,7 +345,7 @@ func TestCodexLongSessionGuardCompatibility(t *testing.T) {
 }
 
 func TestCodexLongSessionForwardBudget(t *testing.T) {
-	p := service.CodexLongSessionPolicy{Mode: "smart", StatsMiB: 10, SoftMiB: 30, HardMiB: 72, RecoveryMiB: 96, ForwardBudgetMiB: 32}
+	p := service.CodexLongSessionPolicy{Mode: "smart", StatsMiB: 10, SoftMiB: 11, HardMiB: 12, RecoveryMiB: 96, ForwardBudgetMiB: 32}
 	called := make(chan struct{})
 	done := make(chan struct{})
 	var count atomic.Int32
@@ -372,12 +372,15 @@ func TestCodexLongSessionForwardBudget(t *testing.T) {
 	}
 	busy := send("/v1/responses", 8<<20)
 	small := send("/v1/responses", 8<<20-1)
+	oversize := send("/responses", 12<<20+1)
 	close(done)
 	require.Equal(t, 204, <-first)
 	require.Equal(t, 503, busy.Code)
 	require.Equal(t, "1", busy.Header().Get("Retry-After"))
 	require.Contains(t, busy.Body.String(), "responses_forward_busy")
 	require.Equal(t, 204, small.Code)
+	require.Equal(t, 413, oversize.Code)
+	require.Empty(t, oversize.Header().Get("Retry-After"))
 	require.Equal(t, 204, send("/v1/responses", 8<<20).Code)
 	big := send("/responses", 8<<20+1)
 	require.Equal(t, 413, big.Code)
@@ -386,8 +389,9 @@ func TestCodexLongSessionForwardBudget(t *testing.T) {
 	require.Equal(t, int32(3), count.Load())
 }
 
-func TestCodexLongSessionGuardedHistoryImages(t *testing.T) {
-	img := image.NewRGBA(image.Rect(0, 0, 1024, 1024))
+func codexHistoryFixturePNG(t *testing.T, side int) string {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, side, side))
 	var seed uint32 = 19
 	for i := range img.Pix {
 		seed = seed*1664525 + 1013904223
@@ -398,12 +402,16 @@ func TestCodexLongSessionGuardedHistoryImages(t *testing.T) {
 	}
 	var b bytes.Buffer
 	require.NoError(t, png.Encode(&b, img))
+	return base64.StdEncoding.EncodeToString(b.Bytes())
+}
+
+func TestCodexLongSessionGuardedHistoryImages(t *testing.T) {
 	data := []byte(fmt.Sprintf(`{"model":"gpt-5.4","stream":true,"input":[{"role":"user","content":"look"},
        {"type":"function_call","name":"test","call_id":"A","arguments":"{}"},
        {"type":"function_call_output","call_id":"A","output":[{"type":"input_image","image_url":"data:image/png;base64,%s"}]},
        {"type":"function_call","name":"test","call_id":"B","arguments":"{}"},
        {"type":"function_call_output","call_id":"B","output":[{"type":"input_image","image_url":"data:image/png;base64,dGVzdA=="}]},
-       {"role":"user","content":"now"}]}`, base64.StdEncoding.EncodeToString(b.Bytes())))
+       {"role":"user","content":"now"}]}`, codexHistoryFixturePNG(t, 1024)))
 	p := sessionPolicy("smart")
 	p.HistoryImagesEnabled, p.HistoryImagesMiB = true, 2
 	require.Greater(t, len(data), 3<<20)

@@ -75,3 +75,25 @@ func TestCodexLongSessionV2RequiresOneItemAndTerminal(t *testing.T) {
 		require.Equal(t, n == 1, CodexHTTPCompleted(ctx))
 	}
 }
+
+func TestCodexLongSessionSummaryMetadataIsOnlyAHint(t *testing.T) {
+	for _, tc := range []struct {
+		header, body string
+		skip         bool
+	}{
+		{`{"request_kind":"compaction"}`, `{}`, true},
+		{`{"request_kind":"turn"}`, `{}`, false},
+		{"", `{"client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"compaction\"}"}}`, true},
+		{"", `{"client_metadata":{"request_kind":"compaction"}}`, true},
+		{"", `{"client_metadata":{"x-codex-turn-state":"opaque"}}`, true},
+		{"", `{"client_metadata":{"compaction":{"trigger":"auto"}}}`, true},
+		{"", `{"client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"turn\"}"}}`, false},
+	} {
+		h := http.Header{}
+		if tc.header != "" {
+			h.Set("X-Codex-Turn-Metadata", tc.header)
+		}
+		require.Equal(t, tc.skip, ProtectCodexTurnMetadata(h, []byte(tc.body)))
+		require.False(t, IsCodexRecoveryEnvelope([]byte(tc.body), false))
+	}
+}

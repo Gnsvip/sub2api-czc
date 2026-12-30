@@ -220,7 +220,7 @@ func codexImageRequestSafe(r *http.Request, body []byte) bool {
 			return false
 		}
 	}
-	_, conflict := requestmodel.ConflictingField("application/json", body)
+	_, conflict := requestmodel.ConflictingField(r.Header.Get("Content-Type"), body)
 	return !conflict
 }
 
@@ -456,10 +456,11 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 			sample.HistoryImages = stats.HistoryImageBytes + sample.ImageSavings
 		}()
 	}
-	sample.Soft = n >= p.SoftMiB<<20 && !sample.Compact && n <= p.HardMiB<<20 && !service.CodexCompactionHint(doc)
+	protectHistory := !sample.Compact && (n >= p.SoftMiB<<20 || (p.HistoryImagesEnabled && n >= p.HistoryImagesMiB<<20)) && service.ProtectCodexTurnMetadata(r.Header, doc)
+	sample.Soft = n >= p.SoftMiB<<20 && !sample.Compact && n <= p.HardMiB<<20 && !protectHistory
 	session = codexTurnSession(c)
 	// Check immutable limits before spending memory or CPU on image work.
-	canResize := smart && official && p.HistoryImagesEnabled && !sample.Compact &&
+	canResize := smart && official && p.HistoryImagesEnabled && !sample.Compact && !protectHistory &&
 		n >= p.HistoryImagesMiB<<20 && n <= 128<<20 && limits.RawBytes <= 128<<20 &&
 		(!extended || v2) && a.canResize != nil && codexImageRequestSafe(r, doc)
 	if extended && !canResize && (n > p.RecoveryMiB<<20 || limits.RawBytes > p.RecoveryMiB<<20) {
@@ -467,23 +468,13 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 		rejectCodexSize(c)
 		return
 	}
-	if needsBudget {
-		// Charge the full decoded input (before any optional reduction) once,
-		// holding it across routing, account retries and the complete SSE.
-		charge, budget := 4*n, p.ForwardBudgetMiB<<20
-		if charge > budget {
-			sample.Rejected, sample.ForwardTooLarge = true, true
-			c.Header("X-Should-Retry", "false")
-			c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": gin.H{"type": "invalid_request_error", "code": "responses_forward_too_large", "message": "Request exceeds the forwarding memory budget. Reduce the history or attachments."}})
-			return
-		}
-		if !a.reserveForward(charge, budget) {
-			sample.Busy, sample.ForwardBusy = true, true
-			c.Header("Retry-After", "1")
-			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "server_error", "code": "responses_forward_busy", "message": "Large request capacity is busy. Try again later."}})
-			return
-		}
-		defer a.releaseForward(charge)
+	// A successful preview cannot reduce the original allocation charge.
+	charge, budget := 4*n, p.ForwardBudgetMiB<<20
+	if needsBudget && charge > budget {
+		sample.Rejected, sample.ForwardTooLarge = true, true
+		c.Header("X-Should-Retry", "false")
+		c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": gin.H{"type": "invalid_request_error", "code": "responses_forward_too_large", "message": "Request exceeds the forwarding memory budget. Reduce the history or attachments."}})
+		return
 	}
 	if canResize && a.canResize(r.Context(), key.GroupID) {
 		next, count, reason := service.ReduceCodexHistoryImages(r.Context(), body, p.HistoryImagesMiB<<20)
@@ -544,6 +535,23 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 			rejectCodexBusy(c)
 			return
 		}
+	}
+	// A projected ordinary turn must not hold the single recovery slot while
+	// the model streams. The ingress memory reservation remains in effect.
+	if reserved && !extended {
+		<-a.recovery
+		reserved = false
+	}
+	if needsBudget {
+		// Charge the full decoded input (as measured before reduction) once,
+		// holding it across routing, account retries and the complete SSE.
+		if !a.reserveForward(charge, budget) {
+			sample.Busy, sample.ForwardBusy = true, true
+			c.Header("Retry-After", "1")
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "server_error", "code": "responses_forward_busy", "message": "Large request capacity is busy. Try again later."}})
+			return
+		}
+		defer a.releaseForward(charge)
 	}
 	ctx := service.WithCodexLongSession(r.Context(), p)
 	ctx = service.WithCodexHTTPState(ctx, sample.Compact, n >= p.StatsMiB<<20)

@@ -425,6 +425,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		HomeContent:                            settings[SettingKeyHomeContent],
 		CompactHomeEnabled:                     settings[SettingKeyCompactHomeEnabled] == "true",
 		HideCcsImportButton:                    settings[SettingKeyHideCcsImportButton] == "true",
+		WhiteLabelEnabled:                      isTrueSettingValue(settings[SettingKeyWhiteLabelEnabled]),
 		CCSwitchDownloadEnabled:                ccSwitchDownloadEnabled(settings),
 		CCSwitchDownloadURL:                    strings.TrimSpace(settings[SettingKeyCCSwitchDownloadURL]),
 		PurchaseSubscriptionEnabled:            settings[SettingKeyPurchaseSubscriptionEnabled] == "true",

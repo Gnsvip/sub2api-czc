@@ -113,6 +113,16 @@ export default {
       guideEditor: {
         sectionTitle: 'Usage Guide',
         sectionHint: 'Expand to preview the bundled guide, or edit and separately publish a custom guide.',
+        whiteLabelSectionHint: 'Edit, publish or unpublish this site’s custom guide.',
+        whiteLabelDescription: 'Write your guide in Markdown. Publish it separately from saving site settings.',
+        whiteLabelPending: 'Save the change to white label mode before publishing, unpublishing or restoring a guide.',
+        whiteLabelModeHint: 'White label mode only shows your own guide. The entire guide stays hidden if it contains upstream branding, official support contacts or bundled guide links.',
+        whiteLabelBlockedDraft: 'Remove upstream branding, official support contacts and bundled guide links before previewing or publishing.',
+        whiteLabelUnpublished: 'The local guide is not public.',
+        whiteLabelNoHistory: 'No custom guides have been published yet.',
+        unpublish: 'Unpublish local guide',
+        unpublishMessage: 'Visitors will lose access to the local guide. Saved chapters and revisions will remain available, but unsaved edits will be lost. The documentation URL is unaffected.',
+        unpublishSuccess: 'Local guide unpublished. Saved chapters and revisions are still available.',
         title: 'Usage Guide',
         description: 'Preview the bundled guide, or edit and publish a custom Markdown guide.',
         bundledModeHint: 'The bundled HTML guide is active; custom content is edited separately and replaces this page only when published.',
@@ -875,6 +885,12 @@ export default {
       site: {
         title: 'Site Settings',
         description: 'Customize site branding',
+        whiteLabel: 'White Label Mode',
+        whiteLabelHint: 'Use your site name, logo and API URL. Hide upstream branding and support contacts and disable the bundled guide. This setting persists across upgrades.',
+        whiteLabelEnable: 'Save to apply. Review your site details, custom homepage, announcements and guide.',
+        whiteLabelDisable: 'After you save, visitors may see the bundled guide and upstream contact details again.',
+        whiteLabelContactHint: 'Enter your support contact. Leave blank to hide the contact link on the homepage.',
+        whiteLabelDocHint: 'This URL takes priority over your published local guide. If neither is available, the guide link stays hidden.'
         backendMode: 'Backend Mode',
         backendModeDescription:
           'Disables user registration, public site, and self-service features. Only admin can log in and manage the platform.',

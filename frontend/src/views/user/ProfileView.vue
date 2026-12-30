@@ -27,7 +27,7 @@
             <h3 class="font-semibold text-primary-800 dark:text-primary-200">
               {{ t('common.contactSupport') }}
             </h3>
-            <p class="text-sm font-medium">{{ contactInfo }}</p>
+            <p class="whitespace-pre-wrap break-words text-sm font-medium">{{ contactInfo }}</p>
           </div>
         </div>
       </div>
@@ -68,7 +68,7 @@ const appStore = useAppStore()
 const authStore = useAuthStore()
 const user = computed(() => authStore.user)
 
-const contactInfo = ref('')
+const contactInfo = computed(() => appStore.contactInfo)
 const balanceLowNotifyEnabled = ref(false)
 const systemDefaultThreshold = ref(0)
 const linuxdoOAuthEnabled = ref(false)
@@ -90,7 +90,6 @@ onMounted(async () => {
       if (!settings) {
         return
       }
-      contactInfo.value = settings.contact_info || ''
       balanceLowNotifyEnabled.value = settings.balance_low_notify_enabled ?? false
       systemDefaultThreshold.value = settings.balance_low_notify_threshold ?? 0
       linuxdoOAuthEnabled.value = settings.linuxdo_oauth_enabled ?? false

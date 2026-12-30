@@ -15,7 +15,6 @@ const { redeem, getHistory, refreshUser, fetchActiveSubscriptions, showError, sh
 
 vi.mock('@/api', () => ({
   redeemAPI: { redeem, getHistory },
-  authAPI: { getPublicSettings: vi.fn().mockResolvedValue({}) },
 }))
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({ user: { balance: 10, concurrency: 2 }, refreshUser }),
@@ -24,13 +23,14 @@ vi.mock('@/stores/subscriptions', () => ({
   useSubscriptionStore: () => ({ fetchActiveSubscriptions }),
 }))
 vi.mock('@/stores/app', () => ({
-  useAppStore: () => ({ showError, showWarning, showSuccess, cachedPublicSettings: { custom_menu_items: menus } }),
+  useAppStore: () => ({ showError, showWarning, showSuccess, ...site, cachedPublicSettings: { custom_menu_items: menus } }),
 }))
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
   return { ...actual, useI18n: () => ({ t: (key: string) => key }) }
 })
 
+const site = { whiteLabelEnabled: false, contactInfo: '', fetchPublicSettings: vi.fn().mockResolvedValue({}) }
 const menus = [
   { id: 'cloud', url: 'https://catfk.com/shop/test', label: 'Cloud', visibility: 'user' as const, sort_order: 1, icon_svg: '' },
   { id: 'link', url: 'https://wzyp.cn/shop/test', label: 'Link', visibility: 'user' as const, sort_order: 2, icon_svg: '' }
@@ -50,11 +50,26 @@ async function submitCode() {
 describe('RedeemView refresh after redemption', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    site.whiteLabelEnabled = false
+    site.contactInfo = ''
     redeem.mockResolvedValue({ type: 'balance', value: 20, message: 'Code applied' })
     getHistory.mockResolvedValue({ items: [], total: 0 })
     refreshUser.mockResolvedValue({ balance: 30, concurrency: 2 })
     fetchActiveSubscriptions.mockResolvedValue([])
     vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  it.each(['', 'support@example.test'])('uses the filtered site contact on white-label redemption pages (%s)', async contact => {
+    site.whiteLabelEnabled = true
+    site.contactInfo = contact
+    const wrapper = mount(RedeemView, {
+      global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, Icon: true } },
+    })
+    await flushPromises()
+    expect(site.fetchPublicSettings).toHaveBeenCalledWith(true)
+    expect(wrapper.text().includes('redeem.codeRule3')).toBe(Boolean(contact))
+    if (contact) expect(wrapper.text()).toContain(contact)
+    wrapper.unmount()
   })
 
   it('switches between the configured shops without leaking credentials or resetting the form', async () => {

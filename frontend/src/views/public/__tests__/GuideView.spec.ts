@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import GuideView from '@/views/public/GuideView.vue'
 import CustomGuideView from '@/views/public/CustomGuideView.vue'
 import type { PublicGuide } from '@/api/guide'
+import { useAppStore } from '@/stores/app'
 import {
   buildGuideDocument,
   buildGuideDocumentFromChapters,
@@ -30,6 +31,11 @@ const copyToClipboard = vi.hoisted(() => vi.fn().mockResolvedValue(true))
 const getPublicGuide = vi.hoisted(() => vi.fn())
 
 vi.mock('@/api/guide', () => ({ getPublicGuide }))
+
+vi.mock('vue-i18n', async (importOriginal) => ({
+  ...await importOriginal<typeof import('vue-i18n')>(),
+  useI18n: () => ({ t: (key: string) => key }),
+}))
 
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({ isAuthenticated: false, isAdmin: false }),
@@ -140,6 +146,62 @@ describe('GuideView', () => {
     const wrapper = mount(GuideView)
     await flushPromises()
     expect(wrapper.get('[data-test="aifxo-guide-frame"]').attributes('src')).toBe('/guide-content/')
+    wrapper.unmount()
+  })
+
+  it.each(['bundled', 'disabled', 'failed', 'old-brand'])('blocks the bundled tutorial on white-label sites (%s)', async mode => {
+    window.__APP_CONFIG__ = { ...window.__APP_CONFIG__, white_label_enabled: true } as typeof window.__APP_CONFIG__
+    if (mode === 'failed') getPublicGuide.mockRejectedValue(new Error('offline'))
+    else if (mode === 'old-brand') getPublicGuide.mockResolvedValue({ ...customGuide, content: 'https://www.aifxo.com/' })
+    else getPublicGuide.mockResolvedValue({ display_mode: mode, has_custom_content: false })
+    const wrapper = mount(GuideView)
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    await flushPromises()
+    expect(wrapper.find('iframe, [data-test="guide-view"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('common.guideUnavailable')
+    expect(wrapper.html()).not.toMatch(/aifxo|guide-content/i)
+    wrapper.unmount()
+  })
+
+  it('respects a disabled guide response even with older public settings', async () => {
+    getPublicGuide.mockResolvedValue({ display_mode: 'disabled', has_custom_content: false })
+    const wrapper = mount(GuideView)
+    await flushPromises()
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps direct guide visits neutral when the site policy is unavailable', async () => {
+    vi.spyOn(useAppStore(), 'fetchPublicSettings').mockResolvedValue(null)
+    const wrapper = mount(GuideView)
+    await flushPromises()
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(wrapper.text()).toContain('common.guideUnavailable')
+    wrapper.unmount()
+  })
+
+  it('links to a configured external guide when local chapters are absent', async () => {
+    window.__APP_CONFIG__ = {
+      ...window.__APP_CONFIG__, white_label_enabled: true, doc_url: 'https://docs.example.test/setup',
+    } as typeof window.__APP_CONFIG__
+    getPublicGuide.mockResolvedValue({ display_mode: 'disabled', has_custom_content: false })
+    const wrapper = mount(GuideView)
+    await flushPromises()
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(wrapper.find('a[href="https://docs.example.test/setup"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('keeps custom chapters on the local guide route for a white-label site', async () => {
+    window.__APP_CONFIG__ = {
+      ...window.__APP_CONFIG__, white_label_enabled: true, white_label_custom_guide: true,
+    } as typeof window.__APP_CONFIG__
+    getPublicGuide.mockResolvedValue(customGuide)
+    const wrapper = mount(GuideView, { global: { stubs: { RouterLink: true } } })
+    await flushPromises()
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(wrapper.get('#setup').text()).toBe('自定义接入步骤')
+    expect(wrapper.text()).toContain('测试站点')
     wrapper.unmount()
   })
 

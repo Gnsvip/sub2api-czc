@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -34,6 +35,7 @@ var frontendFS embed.FS
 // PublicSettingsProvider is an interface to fetch public settings
 type PublicSettingsProvider interface {
 	GetPublicSettingsForInjection(ctx context.Context) (any, error)
+	IsWhiteLabelEnabled(ctx context.Context) (bool, error)
 }
 
 // FrontendServer serves the embedded frontend with settings injection
@@ -85,6 +87,31 @@ func (s *FrontendServer) InvalidateCache() {
 	}
 }
 
+// Guard the document and its entire private Vite asset tree before file overrides,
+// redirects, HEAD/Range handling or SPA fallback. URL.Path is already decoded.
+// Never cache a previous decision across an administrator changing the mode.
+func allowGuideRequest(c *gin.Context, settings PublicSettingsProvider) bool {
+	requestPath := c.Request.URL.Path
+	if !strings.Contains(requestPath, "guide-content") {
+		return true
+	}
+	canonical := path.Clean("/" + strings.ReplaceAll(requestPath, "\\", "/"))
+	if canonical != "/guide-content" && !strings.HasPrefix(canonical, "/guide-content/") {
+		return true
+	}
+	applyHTMLNoCacheHeaders(c.Writer.Header())
+	if settings != nil {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+		defer cancel()
+		enabled, err := settings.IsWhiteLabelEnabled(ctx)
+		if err == nil && !enabled {
+			return true
+		}
+	}
+	c.AbortWithStatus(http.StatusNotFound)
+	return false
+}
+
 // Middleware returns the Gin middleware handler
 func (s *FrontendServer) Middleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -93,6 +120,9 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 		// Skip API routes
 		if shouldBypassEmbeddedFrontend(path) {
 			c.Next()
+			return
+		}
+		if !allowGuideRequest(c, s.settings) {
 			return
 		}
 
@@ -187,6 +217,7 @@ func (s *FrontendServer) serveIndexHTML(c *gin.Context) {
 	}
 
 	// Cache miss - fetch settings and render
+	generation := s.cache.generation()
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
 	defer cancel()
 
@@ -209,7 +240,13 @@ func (s *FrontendServer) serveIndexHTML(c *gin.Context) {
 	}
 
 	rendered := s.injectSettings(settingsJSON)
-	s.cache.Set(rendered, settingsJSON)
+	if !s.cache.setIfCurrent(generation, rendered, settingsJSON) {
+		// Let the app fetch the new public settings instead of serving old branding.
+		applyHTMLNoCacheHeaders(c.Writer.Header())
+		c.Data(http.StatusOK, "text/html; charset=utf-8", s.baseHTML)
+		c.Abort()
+		return
+	}
 
 	// Replace nonce placeholder with actual nonce before serving
 	content := replaceNoncePlaceholder(rendered, nonce)
@@ -321,8 +358,13 @@ func replaceNoncePlaceholder(html []byte, nonce string) []byte {
 }
 
 // ServeEmbeddedFrontend returns a middleware for serving embedded frontend
-// This is the legacy function for backward compatibility when no settings provider is available
-func ServeEmbeddedFrontend() gin.HandlerFunc {
+// During setup there is no settings provider. Keep the guide unavailable until
+// the site's policy can be read, including when HTML injection fails to start.
+func ServeEmbeddedFrontend(providers ...PublicSettingsProvider) gin.HandlerFunc {
+	var settings PublicSettingsProvider
+	if len(providers) > 0 {
+		settings = providers[0]
+	}
 	distFS, err := fs.Sub(frontendFS, "dist")
 	if err != nil {
 		panic("failed to get dist subdirectory: " + err.Error())
@@ -335,6 +377,9 @@ func ServeEmbeddedFrontend() gin.HandlerFunc {
 
 		if shouldBypassEmbeddedFrontend(path) {
 			c.Next()
+			return
+		}
+		if !allowGuideRequest(c, settings) {
 			return
 		}
 

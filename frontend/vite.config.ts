@@ -1,10 +1,16 @@
 import { defineConfig, loadEnv, Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import checker from 'vite-plugin-checker'
-import { resolve } from 'path'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { basename, resolve } from 'path'
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
 import { localePacks } from './localePacks'
+
+// Keep the entire official document behind the same server-side policy, including
+// its QR code, screenshots and executable examples. Only the neutral CC Switch
+// illustration is also used independently by the keys page and console.
+const guideImages = new Set(readdirSync(resolve(__dirname, 'guide-content/images')))
+guideImages.delete('cc-enable-codex.webp')
 
 // Vite, Docker and the release workflow all write the same go:embed tree.
 // HTML is injected at request time and must never have a static encoded copy.
@@ -137,6 +143,15 @@ export default defineConfig(({ mode }) => {
         guide: resolve(__dirname, 'guide-content/index.html'),
       },
       output: {
+        entryFileNames: (chunk) => chunk.name === 'guide'
+          ? 'guide-content/assets/[name]-[hash].js'
+          : 'assets/[name]-[hash].js',
+        assetFileNames: (asset) => {
+          const name = basename(asset.name || '')
+          return guideImages.has(name) || name === 'guide.css'
+            ? 'guide-content/assets/[name]-[hash][extname]'
+            : 'assets/[name]-[hash][extname]'
+        },
         onlyExplicitManualChunks: true,
         /**
          * 手动分包配置

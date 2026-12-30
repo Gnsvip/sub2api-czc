@@ -455,6 +455,91 @@ test('public contact link opens the full support chapter in place without a dial
   await page.screenshot({ path: info.outputPath('home-contact.png'), animations: 'disabled' })
 })
 
+test('white label keeps local contact and guide links isolated across guest and console pages', async ({ page }, info) => {
+  info.setTimeout(60000)
+  const site = {
+    ...publicSettings, backend_mode_enabled: false, white_label_enabled: true,
+    site_name: '独立站', site_logo: '/logo.svg', api_base_url: 'https://tenant.invalid/bridge',
+  }
+  const requests: string[] = []
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('request', request => {
+    if (/aifxo|\/guide-content(?:[/?]|$)/i.test(request.url())) requests.push(request.url())
+  })
+  await page.addInitScript(settings => {
+    const example = new URLSearchParams(location.search).get('example')
+    localStorage.setItem('sub2api_locale', 'zh')
+    Object.defineProperty(window, '__APP_CONFIG__', {
+      configurable: true, writable: true, value: {
+        ...settings,
+        white_label_custom_guide: example === 'published',
+        doc_url: example === 'external' ? 'https://docs.tenant.invalid/start' : '',
+        contact_info: example === 'external' ? 'help@tenant.invalid' : '',
+      },
+    })
+  }, site)
+  const user = { id: 71, username: 'preview', email: 'preview@example.test', role: 'user', balance: 20, status: 'active' }
+  let published = false
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname.slice('/api/v1/'.length)
+    const data: Record<string, unknown> = {
+      'setup/status': { needs_setup: false }, 'settings/public': site,
+      'auth/me': { ...user, run_mode: 'standard' }, 'announcements': [], 'subscriptions/active': [],
+      'user/cc-switch/installers': { disabled: true }, 'usage/stats': {}, 'groups/available': [],
+      'pelican-tests/visibility': { visible: false }, 'keys': { items: [], total: 0 },
+      'settings/guide': published
+        ? { display_mode: 'custom', version: 1, has_custom_content: true,
+            chapters: [{ slug: 'first', title: '本站接入', content: '## 本站接入\n\n请使用独立站的 API 地址。' }] }
+        : { display_mode: 'bundled', version: 0, has_custom_content: false, chapters: [] },
+    }
+    return json(route, { code: 0, data: data[path] ?? {} })
+  })
+  const checkBrand = async () => {
+    await expect(page.locator('body')).not.toContainText(/aifxo|1038539305|806012241/i)
+    await expect(page.locator('iframe[src*="guide-content"],a[href*="aifxo" i],a[href="/guide#support"]')).toHaveCount(0)
+  }
+  await page.goto('/home')
+  await expect(page.locator('.landing .brand')).toHaveText(site.site_name)
+  await expect(page.locator('#quick .address code')).toHaveText(site.api_base_url)
+  await expect(page.locator('a[href="/guide"],a[href="#contact"]')).toHaveCount(0)
+  await checkBrand()
+  await page.goto('/guide#support')
+  await expect(page.getByText('本站教程暂不可用。')).toBeVisible()
+  await checkBrand()
+  await page.goto('/home?example=external')
+  await expect(page.locator('#contact')).toContainText('help@tenant.invalid')
+  await expect(page.locator('.landing .buttons a[href="https://docs.tenant.invalid/start"]')).toBeVisible()
+  await checkBrand()
+  await page.screenshot({ path: info.outputPath('white-label-home.png'), animations: 'disabled' })
+  published = true
+  await page.goto('/guide?example=published')
+  await expect(page.locator('[data-test="guide-content"]')).toContainText('请使用独立站的 API 地址。')
+  await checkBrand()
+  for (const path of ['/login', '/register']) {
+    await page.goto(path)
+    await expect(page.locator('.entry-form form')).toBeVisible()
+    await expect(page.locator('h1')).toHaveText(site.site_name)
+    await checkBrand()
+  }
+  await page.addInitScript(account => {
+    localStorage.setItem('auth_token', 'browser-test-token')
+    localStorage.setItem('auth_user', JSON.stringify(account))
+    localStorage.setItem('user_guide_71_user_v4_interactive', 'true')
+  }, user)
+  await page.goto('/connect')
+  await expect(page.locator('.console-guide')).toBeVisible()
+  await expect(page.locator('.console-guide a[href="/guide"]')).toHaveCount(0)
+  await expect(page.locator('.console-guide details code')).toHaveText(site.api_base_url)
+  await checkBrand()
+  await page.goto('/keys')
+  await expect(page.locator('.sidebar-brand')).toHaveText(site.site_name)
+  await expect(page.locator('main')).toBeVisible()
+  await checkBrand()
+  expect(requests).toEqual([])
+  expect(errors).toEqual([])
+})
+
 test('login and signup place their only switch directly under the primary action before OAuth', async ({ page }, info) => {
   await preparePublicGuide(page, false)
   await page.route('**/settings/public**', route => json(route, {

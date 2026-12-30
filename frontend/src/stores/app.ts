@@ -14,6 +14,7 @@ import {
 } from '@/api/admin/system'
 import { getPublicSettings as fetchPublicSettingsAPI } from '@/api/auth'
 import { resolveApiEndpoint } from '@/utils/apiEndpoint'
+import { isWhiteLabel, publicSiteSettings } from '@/utils/whiteLabel'
 
 export const useAppStore = defineStore('app', () => {
   // ==================== State ====================
@@ -54,6 +55,9 @@ export const useAppStore = defineStore('app', () => {
 
   const hasActiveToasts = computed(() => toasts.value.length > 0)
   const backendModeEnabled = computed(() => cachedPublicSettings.value?.backend_mode_enabled ?? false)
+  const whiteLabelEnabled = computed(() => isWhiteLabel(cachedPublicSettings.value))
+  const whiteLabelCustomGuide = computed(() =>
+    whiteLabelEnabled.value && cachedPublicSettings.value?.white_label_custom_guide === true)
   /**
    * API endpoint to show users. Follows the current browser origin when the
    * admin enabled `api_base_url_follow_host` (multi-domain deployments), so a
@@ -305,7 +309,8 @@ export const useAppStore = defineStore('app', () => {
   /**
    * Apply settings to store state (internal helper to avoid code duplication)
    */
-  function applySettings(config: PublicSettings): void {
+  function applySettings(settings: PublicSettings): PublicSettings {
+    const config = publicSiteSettings(settings)
     if (typeof window !== 'undefined') {
       window.__APP_CONFIG__ = { ...config }
     }
@@ -318,6 +323,7 @@ export const useAppStore = defineStore('app', () => {
     apiBaseUrlFollowHost.value = config.api_base_url_follow_host === true
     docUrl.value = config.doc_url || ''
     publicSettingsLoaded.value = true
+    return config
   }
 
   /**
@@ -333,8 +339,7 @@ export const useAppStore = defineStore('app', () => {
 
     // Check for injected config from server (eliminates flash)
     if (!publicSettingsLoaded.value && !force && window.__APP_CONFIG__) {
-      applySettings(window.__APP_CONFIG__)
-      return Promise.resolve(window.__APP_CONFIG__)
+      return Promise.resolve(applySettings(window.__APP_CONFIG__))
     }
 
     // Return cached data if available and not forcing refresh
@@ -412,10 +417,7 @@ export const useAppStore = defineStore('app', () => {
     }
 
     const request = apiRequest
-      .then((data) => {
-        applySettings(data)
-        return data
-      })
+      .then(applySettings)
       .catch((error) => {
         console.error('Failed to fetch public settings:', error)
         return null
@@ -464,6 +466,8 @@ export const useAppStore = defineStore('app', () => {
 
     // Public settings state
     publicSettingsLoaded,
+    whiteLabelEnabled,
+    whiteLabelCustomGuide,
     siteName,
     siteLogo,
     siteVersion,

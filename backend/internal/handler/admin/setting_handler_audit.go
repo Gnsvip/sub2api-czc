@@ -348,6 +348,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.HideCcsImportButton != after.HideCcsImportButton {
 		changed = append(changed, "hide_ccs_import_button")
 	}
+	if before.WhiteLabelEnabled != after.WhiteLabelEnabled {
+		changed = append(changed, service.SettingKeyWhiteLabelEnabled)
+	}
 	if before.CCSwitchDownloadEnabled != after.CCSwitchDownloadEnabled {
 		changed = append(changed, service.SettingKeyCCSwitchDownloadEnabled)
 	}

@@ -91,6 +91,37 @@ describe('useAppStore', () => {
     localStorage.clear()
   })
 
+  it('protects injected legacy branding and refreshes the public site when white label changes', async () => {
+    const original = createPublicSettings({
+      site_name: 'AIFXO', site_logo: 'https://www.aifxo.com/logo.png',
+      contact_info: 'QQ 1038539305\nhelp@tenant.invalid',
+      api_base_url: 'https://api.aifxo.com', doc_url: '/guide#support',
+      home_content: '<a href="/guide-content/">old</a>',
+      custom_endpoints: [
+        { name: 'old', endpoint: 'https://api.aifxo.com', description: '' },
+        { name: 'local', endpoint: 'https://tenant.invalid', description: '' },
+      ],
+    })
+    window.__APP_CONFIG__ = { ...original, white_label_enabled: true, white_label_custom_guide: true }
+    const store = useAppStore()
+    expect(store.initFromInjectedConfig()).toBe(true)
+    expect(store.whiteLabelEnabled).toBe(true)
+    expect(store.whiteLabelCustomGuide).toBe(true)
+    expect(store.siteName).toBe('Sub2API')
+    expect(store.siteLogo).toBe('')
+    expect(store.contactInfo).toBe('help@tenant.invalid')
+    expect(store.displayApiEndpoint).toBe(window.location.origin)
+    expect(store.docUrl).toBe('')
+    expect(store.cachedPublicSettings?.custom_endpoints).toEqual([original.custom_endpoints[1]])
+    expect(JSON.stringify(window.__APP_CONFIG__)).not.toMatch(/aifxo|1038539305|guide-content/i)
+    vi.mocked(getPublicSettings).mockResolvedValueOnce(original)
+    await store.fetchPublicSettings(true)
+    expect(store.whiteLabelEnabled).toBe(false)
+    expect(store.whiteLabelCustomGuide).toBe(false)
+    expect(store.siteName).toBe('AIFXO')
+    expect(store.apiBaseUrl).toBe('https://api.aifxo.com')
+  })
+
   // --- Toast 消息管理 ---
 
   describe('Toast 消息管理', () => {

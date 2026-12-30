@@ -287,6 +287,7 @@ interface Props {
   show: boolean
   apiKey: string
   baseUrl: string
+  siteName?: string
   platform: GroupPlatform | null
   claudeCodeOnly?: boolean
   allowMessagesDispatch?: boolean
@@ -968,7 +969,7 @@ ${codexLocalCatalogToml.value}
 network_access = true
 
 [model_providers.OpenAI]
-name = "OpenAI"
+name = ${JSON.stringify(props.siteName || 'OpenAI')}
 base_url = "${baseUrl}"
 ${codexModelCatalogMode.value === 'remote' ? `model_catalog_url = "${escapeTomlBasicString(buildCodexModelCatalogUrl(baseUrl))}"\n` : ''}wire_api = "responses"
 ${generateCodexProviderAuthConfig(apiKey)}
@@ -1209,7 +1210,7 @@ ${codexLocalCatalogToml.value}# Optional:
 # model_context_window = 500000
 
 [model_providers.sub2api]
-name = "Sub2API Grok"
+name = ${JSON.stringify(props.siteName || 'Sub2API Grok')}
 base_url = "${baseUrl}"
 ${codexModelCatalogMode.value === 'remote' ? `model_catalog_url = "${escapeTomlBasicString(buildCodexModelCatalogUrl(baseUrl))}"\n` : ''}# Prefer env_key (variable NAME). Do not combine with experimental_bearer_token.
 env_key = "SUB2API_API_KEY"
@@ -1284,7 +1285,7 @@ model = "${model}"
 review_model = "${model}"
 ${codexLocalCatalogToml.value}
 [model_providers.sub2api]
-name = "Sub2API ${label}"
+name = ${JSON.stringify(props.siteName || `Sub2API ${label}`)}
 base_url = "${baseUrl}"
 ${codexModelCatalogMode.value === 'remote' ? `model_catalog_url = "${escapeTomlBasicString(buildCodexModelCatalogUrl(baseUrl))}"\n` : ''}env_key = "SUB2API_API_KEY"
 wire_api = "responses"
@@ -1324,7 +1325,7 @@ ${codexLocalCatalogToml.value}
 network_access = true
 
 [model_providers.OpenAI]
-name = "OpenAI"
+name = ${JSON.stringify(props.siteName || 'OpenAI')}
 base_url = "${baseUrl}"
 ${codexModelCatalogMode.value === 'remote' ? `model_catalog_url = "${escapeTomlBasicString(buildCodexModelCatalogUrl(baseUrl))}"\n` : ''}wire_api = "responses"
 supports_websockets = true
@@ -2006,6 +2007,7 @@ function generateOpenCodeConfig(platform: string, baseUrl: string, apiKey: strin
     provider[platform].name = 'Grok via Sub2API'
     provider[platform].models = grokModels
   }
+  if (props.siteName) provider[platform].name = props.siteName
 
   const agent =
     platform === 'openai'

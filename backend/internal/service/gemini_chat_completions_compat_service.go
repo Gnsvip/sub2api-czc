@@ -749,7 +749,7 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 	}
 	for {
 		line, err := readLine()
-		if clientDisconnect {
+		if clientDisconnect && err != nil {
 			return streamResult(), nil
 		}
 		if len(line) > 0 {
@@ -774,10 +774,15 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 						if fr := extractGeminiFinishReason(geminiResp); fr != "" {
 							finishReason = fr
 						}
-						grounding.Observe(geminiResp)
 						if u := counters.observe(rawBytes); u != nil {
 							usage = *u
 						}
+						if clientDisconnect {
+							// A failed heartbeat closed the body. Keep accounting for
+							// already queued usage, without emitting or saving more events.
+							continue
+						}
+						grounding.Observe(geminiResp)
 
 						for _, part := range extractGeminiParts(geminiResp) {
 							if text, ok := part["text"].(string); ok && isGeminiThoughtPart(part) {

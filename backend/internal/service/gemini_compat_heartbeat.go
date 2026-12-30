@@ -19,10 +19,19 @@ func EnableGeminiCompatHeartbeat(c *gin.Context) {
 }
 
 func geminiCompatHeartbeatInterval(c *gin.Context, cfg *config.Config) time.Duration {
-	if c == nil || cfg == nil || cfg.Gateway.StreamKeepaliveInterval <= 0 {
+	if c == nil || !c.GetBool(geminiCompatHeartbeatKey) {
 		return 0
 	}
-	if !c.GetBool(geminiCompatHeartbeatKey) || c.Request == nil || downstreamRejectsSSEComments(c) {
+	return openAIClientHeartbeatInterval(c, cfg)
+}
+
+// Paths that already sent OpenAI heartbeats keep their existing interval.
+// Honor the same SDK compatibility check on both sides of a protocol conversion.
+func openAIClientHeartbeatInterval(c *gin.Context, cfg *config.Config) time.Duration {
+	if cfg == nil || cfg.Gateway.StreamKeepaliveInterval <= 0 {
+		return 0
+	}
+	if c != nil && c.GetBool(geminiCompatHeartbeatKey) && (c.Request == nil || downstreamRejectsSSEComments(c)) {
 		return 0
 	}
 	return time.Duration(cfg.Gateway.StreamKeepaliveInterval) * time.Second

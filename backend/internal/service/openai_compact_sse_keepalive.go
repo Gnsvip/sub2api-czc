@@ -85,8 +85,8 @@ func (s *OpenAIGatewayService) doOpenAIResponsesUpstream(c *gin.Context, request
 	timing := newOpenAIForwardTiming(c, request, account)
 	timedRequest := request.WithContext(timing.context(request.Context()))
 	if stream && account != nil && account.Platform == PlatformOpenAI &&
-		!openAICompactClientWantsStream(c) && s.cfg != nil && s.cfg.Gateway.StreamKeepaliveInterval > 0 {
-		stop := startOpenAISSEKeepalive(c, time.Duration(s.cfg.Gateway.StreamKeepaliveInterval)*time.Second)
+		!openAICompactClientWantsStream(c) {
+		stop := startOpenAISSEKeepalive(c, openAIClientHeartbeatInterval(c, s.cfg))
 		defer stop()
 	}
 	// A reconnect or redirect may fail DNS after the first POST was sent.

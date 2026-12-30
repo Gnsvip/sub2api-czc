@@ -1649,10 +1649,8 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	}
 
 	// Determine keepalive interval
-	keepaliveInterval := time.Duration(0)
-	if s.cfg != nil && s.cfg.Gateway.StreamKeepaliveInterval > 0 {
-		keepaliveInterval = time.Duration(s.cfg.Gateway.StreamKeepaliveInterval) * time.Second
-	}
+	geminiCompat := c.GetBool(geminiCompatHeartbeatKey)
+	keepaliveInterval := openAIClientHeartbeatInterval(c, s.cfg)
 
 	// No keepalive: fast synchronous path
 	if streamInterval <= 0 && keepaliveInterval <= 0 {
@@ -1806,7 +1804,11 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			if ev.err != nil {
 				return finishReadErr(ev.err)
 			}
-			lastDataAt = time.Now()
+			// Gemini providers often send comment-only pings. The converter
+			// drops those, so only real downstream writes postpone a heartbeat.
+			if !geminiCompat {
+				lastDataAt = time.Now()
+			}
 			line := ev.line
 			timing.MarkSSEComment(line)
 			grokProgress.ObserveLine(line)
@@ -1817,8 +1819,15 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			if strings.TrimSpace(frame.Data) == "[DONE]" {
 				return missingTerminalErr()
 			}
+			var before int
+			if geminiCompat {
+				before = c.Writer.Size()
+			}
 			if processFrame(frame) {
 				return finalizeStream()
+			}
+			if geminiCompat && c.Writer.Size() > before {
+				lastDataAt = time.Now()
 			}
 
 		case <-intervalCh:

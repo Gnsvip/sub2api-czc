@@ -98,3 +98,53 @@ func TestGeminiCompatHeartbeatChatFallbackReadDeadline(t *testing.T) {
 		require.Equal(t, -1, OpenAICompactKeepaliveAdjustedWrittenSize(c))
 	})
 }
+
+func TestGeminiCompatHeartbeatChatFromResponsesIgnoresUpstreamComments(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		EnableGeminiCompatHeartbeat(c)
+		cfg := ccIdleTimeoutTestConfig(180)
+		cfg.Gateway.StreamKeepaliveInterval = 10
+		svc := &OpenAIGatewayService{cfg: cfg}
+		reader, writer := io.Pipe()
+		defer reader.Close()
+		defer writer.Close()
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: reader}
+		const model = "gemini-4-carbon"
+		var result *OpenAIForwardResult
+		var err error
+		start := time.Now()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			result, err = svc.handleChatStreamingResponse(resp, c, rawChatCompletionsTestAccount(),
+				model, model, model, start, nil)
+		}()
+		synctest.Wait()
+		for second := 1; second <= 27; second++ {
+			time.Sleep(time.Second)
+			if second%4 == 0 {
+				_, writeErr := io.WriteString(writer, ": ping\n\n")
+				require.NoError(t, writeErr)
+			}
+			synctest.Wait()
+			require.Equal(t, strings.Repeat(":\n\n", second/10), rec.Body.String(), "second %d", second)
+			require.Equal(t, -1, OpenAICompactKeepaliveAdjustedWrittenSize(c))
+		}
+		_, writeErr := io.WriteString(writer, `data: {"type":"response.output_text.delta","delta":"hello"}`+"\n\n"+
+			`data: {"type":"response.completed","response":{"id":"resp_gemini","status":"completed","usage":{"input_tokens":5,"output_tokens":1}}}`+"\n\n")
+		require.NoError(t, writeErr)
+		require.NoError(t, writer.Close())
+		<-done
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		require.NotNil(t, result.FirstTokenMs)
+		require.Equal(t, 27000, *result.FirstTokenMs)
+		require.Equal(t, 5, result.Usage.InputTokens)
+		require.Equal(t, 1, result.Usage.OutputTokens)
+		require.Contains(t, rec.Body.String(), `"content":"hello"`)
+		require.Equal(t, 1, strings.Count(rec.Body.String(), "data: [DONE]"))
+	})
+}

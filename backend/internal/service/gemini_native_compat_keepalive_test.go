@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -123,5 +124,60 @@ func TestGeminiCompatHeartbeatNativeJSONStaysJSON(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, json.Valid(recorder.Body.Bytes()))
 		require.Contains(t, recorder.Body.String(), "answer")
+	})
+}
+
+type geminiFailedHeartbeatWriter struct {
+	gin.ResponseWriter
+	upstream           *io.PipeWriter
+	failed             bool
+	writesAfterFailure int
+}
+
+func (w *geminiFailedHeartbeatWriter) WriteString(s string) (int, error) {
+	if w.failed {
+		w.writesAfterFailure++
+	} else if s == ": keepalive\n\n" {
+		// While this downstream write is blocked, let the upstream reader
+		// enqueue the terminal event with its usage and reach EOF.
+		_, _ = io.WriteString(w.upstream, "data: "+geminiHeartbeatReply+"\n\n")
+		_ = w.upstream.Close()
+		synctest.Wait()
+		w.failed = true
+		return 0, io.ErrClosedPipe
+	}
+	return w.ResponseWriter.WriteString(s)
+}
+
+func (w *geminiFailedHeartbeatWriter) Write(p []byte) (int, error) {
+	return w.WriteString(string(p))
+}
+
+func TestGeminiCompatHeartbeatNativeFailedWritePreservesQueuedUsage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reader, writer := io.Pipe()
+		defer writer.Close()
+		upstream := &gemini5MDFixUpstreamStub{
+			respond: func(_ int, _ *http.Request, _ []byte) *http.Response {
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: reader}
+			},
+		}
+		svc := newGemini5MDTestService(upstream, nil)
+		svc.cfg.Gateway.StreamKeepaliveInterval = 10
+		body := []byte(`{"model":"gemini-3.8-flash","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+		c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/chat/completions", body)
+		downstream := &geminiFailedHeartbeatWriter{ResponseWriter: c.Writer, upstream: writer}
+		c.Writer = downstream
+		EnableGeminiCompatHeartbeat(c)
+		result, err := svc.ForwardAsChatCompletions(c.Request.Context(), c, newGemini5MDTestAccount(), body)
+		require.NoError(t, err)
+		require.True(t, downstream.failed)
+		require.True(t, result.ClientDisconnect)
+		require.Equal(t, 3, result.Usage.InputTokens)
+		require.Equal(t, 1, result.Usage.OutputTokens)
+		require.Zero(t, downstream.writesAfterFailure)
+		require.NotContains(t, recorder.Body.String(), "answer")
+		require.NotContains(t, recorder.Body.String(), "[DONE]")
+		require.Len(t, upstream.capturedBody, 1)
 	})
 }

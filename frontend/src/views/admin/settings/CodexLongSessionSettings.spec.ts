@@ -13,7 +13,10 @@ vi.mock('vue-i18n', async () => ({
 }))
 
 const url = '/admin/settings/codex-long-session'
-const defaults = { mode: 'smart', stats_mib: 10, soft_mib: 20, hard_mib: 50, recovery_mib: 96 }
+const defaults = {
+  mode: 'smart', stats_mib: 10, soft_mib: 30, hard_mib: 72, recovery_mib: 96,
+  history_images_enabled: false, history_images_mib: 40, forward_budget_mib: 512
+}
 let wrapper: VueWrapper
 const el = (id: string) => wrapper.get('[data-testid="' + id + '"]')
 const globalField = (key: string) => el('policy-global').get('[data-testid="' + key + '"]')
@@ -84,10 +87,72 @@ describe('Codex long session settings', () => {
       expect(el('save-policy').attributes('disabled')).toBeDefined()
       await globalField(field).setValue(String(defaults[field]))
     }
-    await globalField('soft_mib').setValue('50')
+    await globalField('soft_mib').setValue('72')
     await el('save-policy').trigger('click')
     await flushPromises()
     expect(put).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves pre-upgrade overrides without activating new features', async () => {
+    const legacy = { mode: 'smart', stats_mib: 10, soft_mib: 20, hard_mib: 50, recovery_mib: 96 }
+    get.mockResolvedValueOnce({ data: { global: legacy, groups: { '8': { ...legacy, hard_mib: 28 } } } })
+    wrapper = mount(CodexLongSessionSettings)
+    await flushPromises()
+    expect(el('save-policy').attributes('disabled')).toBeDefined()
+    expect(globalField('history_images_enabled').attributes('aria-checked')).toBe('false')
+    expect((globalField('forward_budget_mib').element as HTMLInputElement).value).toBe('0')
+    await el('policy-8').get('[data-testid="history_images_enabled"]').trigger('click')
+    await el('save-policy').trigger('click')
+    await flushPromises()
+    expect(put).toHaveBeenCalledWith(url, {
+      global: { ...legacy, history_images_enabled: false, history_images_mib: 40, forward_budget_mib: 0 },
+      groups: { '8': { ...legacy, hard_mib: 28, history_images_enabled: true, history_images_mib: 28, forward_budget_mib: 0 } }
+    })
+  })
+
+  it('copies the current resizing and forwarding options into independent group overrides', async () => {
+    wrapper = mount(CodexLongSessionSettings)
+    await flushPromises()
+    await globalField('history_images_enabled').trigger('click')
+    await globalField('history_images_mib').setValue('38')
+    await globalField('forward_budget_mib').setValue('256')
+    await el('group-select').setValue('8')
+    await el('add-group').trigger('click')
+    await el('policy-8').get('[data-testid="history_images_mib"]').setValue('72')
+    await el('policy-8').get('[data-testid="forward_budget_mib"]').setValue('0')
+    await el('save-policy').trigger('click')
+    await flushPromises()
+    expect(put).toHaveBeenCalledWith(url, {
+      global: { ...defaults, history_images_enabled: true, history_images_mib: 38, forward_budget_mib: 256 },
+      groups: { '8': { ...defaults, history_images_enabled: true, history_images_mib: 72, forward_budget_mib: 0 } }
+    })
+  })
+
+  it('checks resize boundaries while enabled and rejects invalid memory budgets', async () => {
+    wrapper = mount(CodexLongSessionSettings)
+    await flushPromises()
+    await globalField('history_images_enabled').trigger('click')
+    for (const size of ['9', '73', '10.5', '']) {
+      await globalField('history_images_mib').setValue(size)
+      expect(globalField('history_images_mib').attributes('aria-invalid')).toBe('true')
+      expect(el('save-policy').attributes('disabled')).toBeDefined()
+    }
+    await globalField('history_images_mib').setValue('10')
+    expect(el('save-policy').attributes('disabled')).toBeUndefined()
+    for (const size of ['-1', '1', '31', '32.5', '65537', '']) {
+      await globalField('forward_budget_mib').setValue(size)
+      expect(globalField('forward_budget_mib').attributes('aria-invalid')).toBe('true')
+      expect(el('save-policy').attributes('disabled')).toBeDefined()
+    }
+    for (const size of ['0', '32', '65536']) {
+      await globalField('forward_budget_mib').setValue(size)
+      expect(el('save-policy').attributes('disabled')).toBeUndefined()
+    }
+    await globalField('history_images_mib').setValue('')
+    await globalField('history_images_enabled').trigger('click')
+    await el('save-policy').trigger('click')
+    await flushPromises()
+    expect(put).toHaveBeenCalledWith(url, { global: { ...defaults, forward_budget_mib: 65536 }, groups: {} })
   })
 
   it('does not overwrite failed reads, preserves unavailable groups and allows retrying a failed save', async () => {
@@ -117,7 +182,8 @@ describe('Codex long session settings', () => {
     get.mockResolvedValueOnce({ data: {
       compact_success: 3, compact_failed: 1, compact_attempts: 5, compact_pairs: 0,
       compact_after_bytes: 0, raw_bytes: 1048576, avg_first_ms: 223.7, first_samples: 2,
-      avg_queue_ms: 0, queue_samples: 0, failures: { canceled: 1 }
+      avg_queue_ms: 0, queue_samples: 0, failures: { canceled: 1 },
+      history_images_reduced: 5, history_images_saved_bytes: 2097152, forward_busy: 2, forward_too_large: 1
     } })
     const details = el('codex-metrics')
     ;(details.element as HTMLDetailsElement).open = true
@@ -129,6 +195,10 @@ describe('Codex long session settings', () => {
     expect(el('avg_queue_ms').text()).toBe('—')
     expect(el('compact_rate').text()).toBe('75.0%')
     expect(el('compact_after_bytes').text()).toBe('—')
+    expect(el('history_images_reduced').text()).toBe('5')
+    expect(el('history_images_saved_bytes').text()).toBe('2 MB')
+    expect(el('forward_busy').text()).toBe('2')
+    expect(el('forward_too_large').text()).toBe('1')
     expect(details.text()).toContain('admin.settings.codexLongSession.reasons.canceled')
     await details.trigger('toggle')
     expect(get).toHaveBeenCalledTimes(2)

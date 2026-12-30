@@ -4,6 +4,10 @@
     <fieldset v-if="draft" :disabled="saving" class="min-w-0 space-y-4">
       <p class="text-sm leading-relaxed text-gray-600 dark:text-gray-300">{{ t('admin.settings.codexLongSession.scope') }}</p>
       <p class="text-xs leading-relaxed text-gray-500 dark:text-gray-400">{{ t('admin.settings.codexLongSession.limits') }}</p>
+      <details class="text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+        <summary class="cursor-pointer text-primary-600 dark:text-primary-400">{{ t('admin.settings.codexLongSession.proxy') }}</summary>
+        <p class="mt-2 break-words">{{ t('admin.settings.codexLongSession.proxyHint') }}</p>
+      </details>
       <div
         v-for="row in rows" :key="row.id"
         :data-testid="'policy-' + row.id"
@@ -18,7 +22,7 @@
             {{ t('admin.settings.codexLongSession.restore') }}
           </button>
         </div>
-        <div class="grid grid-cols-2 gap-3 lg:grid-cols-5">
+        <div class="grid grid-cols-2 items-end gap-3 lg:grid-cols-5">
           <label class="col-span-2 text-sm lg:col-span-1">
             {{ t('admin.settings.codexLongSession.mode') }}
             <select v-model="row.policy.mode" class="input mt-1" data-testid="mode">
@@ -31,14 +35,54 @@
             {{ t('admin.settings.codexLongSession.' + key) }}
             <input
               v-model.number="row.policy[key]" type="number" min="1" max="96" step="1"
-              class="input mt-1 tabular-nums" :data-testid="key" :aria-invalid="!valid(row.policy)"
+              class="input mt-1 tabular-nums" :data-testid="key" :aria-invalid="!validThresholds(row.policy)"
               @keydown.enter.prevent
             />
           </label>
         </div>
-        <p v-if="!valid(row.policy)" role="alert" class="text-sm text-red-600">
+        <p v-if="!validThresholds(row.policy)" role="alert" class="text-sm text-red-600">
           {{ t('admin.settings.codexLongSession.invalid') }}
         </p>
+        <div class="grid gap-4 border-t border-gray-100 pt-3 dark:border-dark-700 lg:grid-cols-2">
+          <div>
+            <div class="flex min-h-10 items-center justify-between gap-3 text-sm">
+              <span>{{ t('admin.settings.codexLongSession.historyImages') }}</span>
+              <Toggle
+                :model-value="row.policy.history_images_enabled"
+                :aria-label="t('admin.settings.codexLongSession.historyImages')"
+                data-testid="history_images_enabled"
+                @update:model-value="setHistoryImages(row.policy, $event)"
+              />
+            </div>
+            <p class="input-hint">{{ t('admin.settings.codexLongSession.historyHint') }}</p>
+            <label v-if="row.policy.history_images_enabled" class="mt-2 flex items-center justify-between gap-3 text-sm">
+              {{ t('admin.settings.codexLongSession.historyThreshold') }}
+              <input
+                v-model.number="row.policy.history_images_mib" type="number" step="1"
+                :min="row.policy.stats_mib" :max="row.policy.hard_mib"
+                class="input max-w-28 tabular-nums" data-testid="history_images_mib"
+                :aria-invalid="!validHistory(row.policy)" @keydown.enter.prevent
+              />
+            </label>
+            <p v-if="!validHistory(row.policy)" role="alert" class="mt-1 text-sm text-red-600">
+              {{ t('admin.settings.codexLongSession.invalidHistory') }}
+            </p>
+          </div>
+          <div>
+            <label class="flex min-h-10 items-center justify-between gap-3 text-sm">
+              {{ t('admin.settings.codexLongSession.forwardBudget') }}
+              <input
+                v-model.number="row.policy.forward_budget_mib" type="number" min="0" max="65536" step="1"
+                class="input max-w-28 tabular-nums" data-testid="forward_budget_mib"
+                :aria-invalid="!validBudget(row.policy)" @keydown.enter.prevent
+              />
+            </label>
+            <p class="input-hint">{{ t('admin.settings.codexLongSession.budgetHint') }}</p>
+            <p v-if="!validBudget(row.policy)" role="alert" class="mt-1 text-sm text-red-600">
+              {{ t('admin.settings.codexLongSession.invalidBudget') }}
+            </p>
+          </div>
+        </div>
       </div>
 
       <div>
@@ -86,6 +130,7 @@ import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api'
 import type { CodexLongSessionPolicy, CodexLongSessionSettings } from '@/api/admin/settings'
 import type { AdminGroup } from '@/types'
+import Toggle from '@/components/common/Toggle.vue'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import CodexLongSessionMetrics from './CodexLongSessionMetrics.vue'
 
@@ -96,7 +141,8 @@ const loading = ref(true)
 const saving = ref(false)
 const saved = ref(false)
 const error = ref('')
-const draft = ref<CodexLongSessionSettings>()
+type EditablePolicy = Required<CodexLongSessionPolicy>
+const draft = ref<{ global: EditablePolicy, groups: Record<string, EditablePolicy> }>()
 const original = ref('')
 const groups = ref<AdminGroup[]>([])
 const selected = ref('')
@@ -112,14 +158,38 @@ const rows = computed(() => {
   ]
 })
 
-function valid(policy: CodexLongSessionPolicy) {
+function validThresholds(policy: CodexLongSessionPolicy) {
   return modes.includes(policy.mode) && thresholds.every((key, i) =>
     Number.isInteger(policy[key]) && policy[key] <= 96 && policy[key] >= (i ? policy[thresholds[i - 1]] : 1)
   )
 }
 
+function validHistory(policy: EditablePolicy) {
+  const size = policy.history_images_mib
+  return !policy.history_images_enabled || (
+    Number.isInteger(size) && size >= policy.stats_mib && size <= policy.hard_mib
+  )
+}
+
+function validBudget(policy: EditablePolicy) {
+  const budget = policy.forward_budget_mib
+  return budget === 0 || (Number.isInteger(budget) && budget >= 32 && budget <= 65536)
+}
+
+function defaultHistorySize(policy: CodexLongSessionPolicy) {
+  return validThresholds(policy) ? Math.min(policy.hard_mib, Math.max(policy.stats_mib, 40)) : 40
+}
+
+function setHistoryImages(policy: EditablePolicy, enabled: boolean) {
+  // A cleared input is an empty string. Never save it in a hidden numeric field.
+  if (!enabled && !validHistory(policy)) policy.history_images_mib = defaultHistorySize(policy)
+  policy.history_images_enabled = enabled
+}
+
 const dirty = computed(() => Boolean(draft.value) && JSON.stringify(draft.value) !== original.value)
-const canSave = computed(() => !saving.value && dirty.value && rows.value.every(row => valid(row.policy)))
+const canSave = computed(() => !saving.value && dirty.value && rows.value.every(({ policy }) =>
+  validThresholds(policy) && validHistory(policy) && validBudget(policy)
+))
 
 function addGroup() {
   if (!draft.value || !availableGroups.value.some(group => String(group.id) === selected.value)) return
@@ -131,8 +201,21 @@ function restoreDefault(id: string) {
   if (draft.value) delete draft.value.groups[id]
 }
 
+function normalizePolicy(policy: CodexLongSessionPolicy): EditablePolicy {
+  // An old saved policy must not silently opt into resizing or memory limits.
+  return {
+    ...policy,
+    history_images_enabled: policy.history_images_enabled ?? false,
+    history_images_mib: policy.history_images_mib || defaultHistorySize(policy),
+    forward_budget_mib: policy.forward_budget_mib ?? 0
+  }
+}
+
 function accept(settings: CodexLongSessionSettings) {
-  draft.value = { global: settings.global, groups: settings.groups ?? {} }
+  draft.value = {
+    global: normalizePolicy(settings.global),
+    groups: Object.fromEntries(Object.entries(settings.groups ?? {}).map(([id, policy]) => [id, normalizePolicy(policy)]))
+  }
   original.value = JSON.stringify(draft.value)
 }
 

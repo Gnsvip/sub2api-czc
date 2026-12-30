@@ -166,7 +166,7 @@ func TestCodexLongSessionTwoProxies(t *testing.T) {
 	defer innerServer.Close()
 	edgeServer := httptest.NewServer(httputil.WithBodyReadTimeout(http.MaxBytesHandler(edge, 128<<20), 15*time.Second))
 	defer edgeServer.Close()
-	snippet, err := filepath.Abs("../../../../deploy/nginx/codex-long-session-recovery.conf")
+	snippet, err := filepath.Abs("../../../../deploy/nginx/codex-long-session-guard-v2.conf")
 	require.NoError(t, err)
 	config := fmt.Sprintf(`pid %s/pid;
 error_log stderr error;
@@ -201,7 +201,11 @@ http {
 	}, 4*time.Second, 20*time.Millisecond)
 	set := func(s *service.SettingService, mode string) {
 		p := policy
-		p.Mode = mode
+		if mode == "smart72" {
+			p.Mode, p.HardMiB, p.ForwardBudgetMiB = "smart", 72, 512
+		} else {
+			p.Mode = mode
+		}
 		require.NoError(t, s.SetCodexLongSession(context.Background(), service.CodexLongSessionSettings{Global: p, Groups: map[string]service.CodexLongSessionPolicy{}}))
 	}
 	for _, tc := range []struct {
@@ -215,6 +219,12 @@ http {
 		{"smart", "observe", "compact", 60, 413, 1, 0},
 		{"smart", "smart", "turn", 50, 200, 1, 1},
 		{"smart", "smart", "turn", 60, 413, 0, 0},
+		{"smart72", "smart72", "turn", 60, 200, 1, 1},
+		{"smart72", "smart72", "turn", 72, 200, 1, 1},
+		{"smart72", "smart", "turn", 60, 413, 1, 0},
+		{"smart72", "smart72", "turn", 73, 413, 0, 0},
+		{"smart72", "smart72", "v2", 96, 200, 1, 1},
+		{"smart72", "smart72", "v2", 97, 413, 0, 0},
 		{"smart", "smart", "compact", 90, 200, 1, 1},
 		{"smart", "smart", "v2", 90, 200, 1, 1},
 	} {

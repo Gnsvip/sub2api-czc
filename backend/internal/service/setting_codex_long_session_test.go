@@ -19,17 +19,17 @@ func TestCodexLongSessionPolicyAndMetrics(t *testing.T) {
 	svc := NewSettingService(repo, &config.Config{})
 	cfg, err := svc.GetCodexLongSession(ctx)
 	require.NoError(t, err)
-	require.Equal(t, CodexLongSessionPolicy{"smart", 10, 20, 50, 96}, cfg.ForGroup(17))
+	require.Equal(t, CodexLongSessionPolicy{Mode: "smart", StatsMiB: 10, SoftMiB: 30, HardMiB: 72, RecoveryMiB: 96, HistoryImagesMiB: 40, ForwardBudgetMiB: 512}, cfg.ForGroup(17))
 	fallback, err := (*SettingService)(nil).GetCodexLongSession(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "off", fallback.Global.Mode)
 	for _, p := range []CodexLongSessionPolicy{
-		{"bad", 1, 2, 3, 4}, {"smart", 0, 1, 2, 3}, {"smart", 2, 1, 2, 3}, {"smart", 1, 3, 2, 3}, {"observe", 1, 2, 3, 2}, {"off", 1, 2, 3, 97},
+		{Mode: "bad", StatsMiB: 1, SoftMiB: 2, HardMiB: 3, RecoveryMiB: 4}, {Mode: "smart", StatsMiB: 0, SoftMiB: 1, HardMiB: 2, RecoveryMiB: 3}, {Mode: "smart", StatsMiB: 2, SoftMiB: 1, HardMiB: 2, RecoveryMiB: 3}, {Mode: "smart", StatsMiB: 1, SoftMiB: 3, HardMiB: 2, RecoveryMiB: 3}, {Mode: "observe", StatsMiB: 1, SoftMiB: 2, HardMiB: 3, RecoveryMiB: 2}, {Mode: "off", StatsMiB: 1, SoftMiB: 2, HardMiB: 3, RecoveryMiB: 97},
 	} {
 		require.Error(t, pairSettings(p).Validate())
 	}
-	cfg = pairSettings(CodexLongSessionPolicy{"observe", 10, 20, 50, 96})
-	cfg.Groups["21"] = CodexLongSessionPolicy{"smart", 1, 2, 3, 4}
+	cfg = pairSettings(CodexLongSessionPolicy{Mode: "observe", StatsMiB: 10, SoftMiB: 20, HardMiB: 50, RecoveryMiB: 96})
+	cfg.Groups["21"] = CodexLongSessionPolicy{Mode: "smart", StatsMiB: 1, SoftMiB: 2, HardMiB: 3, RecoveryMiB: 4}
 	require.NoError(t, svc.SetCodexLongSession(ctx, cfg))
 	got, err := svc.GetCodexLongSession(ctx)
 	require.NoError(t, err)

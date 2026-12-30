@@ -6,7 +6,11 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"fmt"
+	"image"
+	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -36,7 +40,7 @@ func (r *sessionSettingsRepo) Set(_ context.Context, _ string, value string) err
 func sessionPolicy(mode string) service.CodexLongSessionPolicy {
 	return service.CodexLongSessionPolicy{Mode: mode, StatsMiB: 1, SoftMiB: 2, HardMiB: 3, RecoveryMiB: 5}
 }
-func sessionRouter(t *testing.T, p service.CodexLongSessionPolicy, budget int64, next gin.HandlerFunc) (*gin.Engine, *service.SettingService) {
+func sessionRouter(t *testing.T, p service.CodexLongSessionPolicy, budget int64, next gin.HandlerFunc, checks ...func(context.Context, *int64) bool) (*gin.Engine, *service.SettingService) {
 	t.Helper()
 	svc := service.NewSettingService(&sessionSettingsRepo{}, &config.Config{})
 	require.NoError(t, svc.SetCodexLongSession(context.Background(), service.CodexLongSessionSettings{Global: p, Groups: map[string]service.CodexLongSessionPolicy{}}))
@@ -56,7 +60,7 @@ func sessionRouter(t *testing.T, p service.CodexLongSessionPolicy, budget int64,
 		k.GroupID = &k.Group.ID
 		c.Set(string(ContextKeyAPIKey), k)
 	})
-	r.Use(CodexLongSession(svc, 128<<20), GroupModelAllowlist(), RejectConflictingRequestFields())
+	r.Use(CodexLongSession(svc, 128<<20, checks...), GroupModelAllowlist(), RejectConflictingRequestFields())
 	for _, path := range []string{"/responses", "/v1/responses", "/backend-api/codex/responses", "/responses/compact", "/v1/responses/compact", "/v1/responses/input_tokens", "/v1/images/edits"} {
 		r.POST(path, next)
 	}
@@ -313,4 +317,125 @@ func TestCodexLongSessionSmallTurnClassification(t *testing.T) {
 		r.ServeHTTP(w, req)
 		require.Equal(t, tc.want, w.Code)
 	}
+}
+
+func TestCodexLongSessionGuardCompatibility(t *testing.T) {
+	p := service.CodexLongSessionPolicy{Mode: "smart", StatsMiB: 60, SoftMiB: 62, HardMiB: 72, RecoveryMiB: 96}
+	r, _ := sessionRouter(t, p, 256<<20, func(c *gin.Context) {
+		require.Empty(t, c.GetHeader(recoveryGuard))
+		c.Status(204)
+	})
+	data := sessionBody(50<<20+1, false)
+	for _, tc := range []struct {
+		guard string
+		other bool
+		code  int
+	}{
+		{"1", false, 413}, {"2", false, 204}, {"2", true, 413}, {"unknown", false, 413},
+	} {
+		req := codexUpload("/responses", data)
+		req.Header.Set(recoveryGuard, tc.guard)
+		if tc.other {
+			req.Header.Set("Test-Other", "1")
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, tc.code, w.Code)
+	}
+}
+
+func TestCodexLongSessionForwardBudget(t *testing.T) {
+	p := service.CodexLongSessionPolicy{Mode: "smart", StatsMiB: 10, SoftMiB: 30, HardMiB: 72, RecoveryMiB: 96, ForwardBudgetMiB: 32}
+	called := make(chan struct{})
+	done := make(chan struct{})
+	var count atomic.Int32
+	r, _ := sessionRouter(t, p, 128<<20, func(c *gin.Context) {
+		if count.Add(1) == 1 {
+			close(called)
+			<-done
+		}
+		c.Status(204)
+	})
+	send := func(route string, n int) *httptest.ResponseRecorder {
+		req := codexUpload(route, sessionBody(n, false))
+		req.Header.Set(recoveryGuard, "2")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+	first := make(chan int, 1)
+	go func() { first <- send("/responses", 8<<20).Code }()
+	select {
+	case <-called:
+	case status := <-first:
+		t.Fatalf("initial response %d", status)
+	}
+	busy := send("/v1/responses", 8<<20)
+	small := send("/v1/responses", 8<<20-1)
+	close(done)
+	require.Equal(t, 204, <-first)
+	require.Equal(t, 503, busy.Code)
+	require.Equal(t, "1", busy.Header().Get("Retry-After"))
+	require.Contains(t, busy.Body.String(), "responses_forward_busy")
+	require.Equal(t, 204, small.Code)
+	require.Equal(t, 204, send("/v1/responses", 8<<20).Code)
+	big := send("/responses", 8<<20+1)
+	require.Equal(t, 413, big.Code)
+	require.Equal(t, "false", big.Header().Get("X-Should-Retry"))
+	require.Contains(t, big.Body.String(), "responses_forward_too_large")
+	require.Equal(t, int32(3), count.Load())
+}
+
+func TestCodexLongSessionGuardedHistoryImages(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 1024, 1024))
+	var seed uint32 = 19
+	for i := range img.Pix {
+		seed = seed*1664525 + 1013904223
+		img.Pix[i] = byte(seed >> 24)
+		if i%4 == 3 {
+			img.Pix[i] = 255
+		}
+	}
+	var b bytes.Buffer
+	require.NoError(t, png.Encode(&b, img))
+	data := []byte(fmt.Sprintf(`{"model":"gpt-5.4","stream":true,"input":[{"role":"user","content":"look"},
+       {"type":"function_call","name":"test","call_id":"A","arguments":"{}"},
+       {"type":"function_call_output","call_id":"A","output":[{"type":"input_image","image_url":"data:image/png;base64,%s"}]},
+       {"type":"function_call","name":"test","call_id":"B","arguments":"{}"},
+       {"type":"function_call_output","call_id":"B","output":[{"type":"input_image","image_url":"data:image/png;base64,dGVzdA=="}]},
+       {"role":"user","content":"now"}]}`, base64.StdEncoding.EncodeToString(b.Bytes())))
+	p := sessionPolicy("smart")
+	p.HistoryImagesEnabled, p.HistoryImagesMiB = true, 2
+	require.Greater(t, len(data), 3<<20)
+	var calls int
+	allow := true
+	r, _ := sessionRouter(t, p, 256<<20, func(c *gin.Context) {
+		calls++
+		projected, err := io.ReadAll(c.Request.Body)
+		require.NoError(t, err)
+		require.True(t, bytes.Equal(data, CodexOriginalForReview(c)))
+		require.Less(t, len(projected), 3<<20)
+		require.Equal(t, int64(len(projected)), c.Request.ContentLength)
+		require.True(t, bytes.Contains(projected, []byte("base64,dGVzdA==")))
+		c.Status(204)
+	}, func(context.Context, *int64) bool { return allow })
+	run := func(guard string, signed bool, want int) {
+		req := codexUpload("/responses", data)
+		req.Header.Set(recoveryGuard, guard)
+		if signed {
+			req.Header.Set("Content-Digest", "test")
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, want, w.Code, w.Body.String())
+		if want == 204 {
+			require.Equal(t, "reduced", w.Header().Get("X-Sub2api-History-Images"))
+		}
+	}
+	run("1", false, 413)
+	run("2", true, 413)
+	run("2", false, 204)
+	allow = false
+	run("2", false, 413)
+	require.Equal(t, 1, calls)
 }

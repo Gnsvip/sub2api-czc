@@ -598,7 +598,9 @@ test('admin dashboard cards follow the selected model usage interval', async ({ 
       const interval = (unit: 'time' | 'date') =>
         Date.parse(searchParams.get('end_' + unit) || '') - Date.parse(searchParams.get('start_' + unit) || '')
       const days = interval('time') === 86_400_000 ? 1 : interval('date') === 6 * 86_400_000 ? 7 : 0
-      const models = [
+      const models = interval('date') === 0 ? [
+        { model: 'alpha', requests: 15, total_tokens: 1_250_000, actual_cost: 2, account_cost: 3, cost: 4 }
+      ] : [
         { model: 'alpha', requests: 17 * days, total_tokens: 2_000_000 * days, actual_cost: 2 * days, account_cost: 4 * days, cost: 6 * days },
         { model: 'beta', requests: 25 * days, total_tokens: 1_500_000 * days, actual_cost: 3 * days, account_cost: 5 * days, cost: 7 * days }
       ]
@@ -612,15 +614,23 @@ test('admin dashboard cards follow the selected model usage interval', async ({ 
   const picker = page.locator('main .date-picker-trigger')
   const tokens = page.getByTestId('range-tokens')
   const requests = page.getByTestId('range-requests')
+  await expect(picker).toHaveText('今天')
+  await expect(tokens.locator('p')).toHaveText(['今日 Token', '1.25M', '$2.00 / $3.00 / $4.00'])
+  await expect(requests.locator('p').first()).toHaveText('今日请求')
+  await expect(requests.locator('p').nth(1)).toHaveText('15')
+  await page.screenshot({ path: info.outputPath('dashboard-today.png'), fullPage: true, animations: 'disabled' })
+  await picker.click()
+  const panel = page.locator('.date-picker-dropdown')
+  const apply = panel.getByRole('button', { name: '应用' })
+  await panel.getByRole('button', { name: '近24小时' }).click()
+  await apply.click()
   await expect(picker).toHaveText('近24小时')
   await expect(tokens.locator('p')).toHaveText(['近24小时 Token', '3.50M', '$5.00 / $9.00 / $13.00'])
   await expect(requests.locator('p').first()).toHaveText('近24小时请求')
   await expect(requests.locator('p').nth(1)).toHaveText('42')
   await page.screenshot({ path: info.outputPath('dashboard-24h.png'), fullPage: true, animations: 'disabled' })
   await picker.click()
-  const panel = page.locator('.date-picker-dropdown')
   await panel.getByRole('button', { name: '近 7 天' }).click()
-  const apply = panel.getByRole('button', { name: '应用' })
   if (page.viewportSize()!.width < 640) {
     await expect(panel).toBeInViewport({ ratio: 1 })
     await expect(apply).toBeInViewport({ ratio: 1 })

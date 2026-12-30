@@ -79,11 +79,13 @@ func TestGeminiCompatHeartbeatChatFallbackReadDeadline(t *testing.T) {
 		defer reader.Close()
 		defer writer.Close()
 		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: reader}
+		// Bound the test if a heartbeat accidentally renews the read timeout.
+		// Stop the fallback timer when the real idle deadline fires.
+		safety := time.AfterFunc(61*time.Second, func() { _ = writer.Close() })
+		defer safety.Stop()
 		go func() {
 			time.Sleep(6 * time.Second)
 			_, _ = io.WriteString(writer, ": ignored by converter\n\n")
-			time.Sleep(55 * time.Second)
-			_ = writer.Close() // bound test even if a beat erroneously resets the read deadline
 		}()
 		start := time.Now()
 		st := svc.scanCCStream(c, resp, rawChatCompletionsTestAccount(), "gemini-3.8-flash",

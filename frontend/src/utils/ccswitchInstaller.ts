@@ -1,4 +1,4 @@
-import type { CcSwitchInstallers } from '@/api/user'
+import type { CcSwitchInstallers, CcSwitchRelease } from '@/api/user'
 import { detectMobileDevice } from './device'
 
 export type InstallerTarget = keyof CcSwitchInstallers['downloads']
@@ -39,15 +39,47 @@ export async function detectInstallerTarget(device: Device): Promise<InstallerTa
   return `${os}-${arm ? 'arm64' : 'x64'}`
 }
 
-export function installerUrl(target: InstallerTarget, manifest: CcSwitchInstallers | null): string {
-  const suffix = installerTargets[target].suffix
-  const version = manifest?.version
-  if (version && /^\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(version)) {
-    const url = `https://dl.ccswitch.io/v${version}/CC-Switch-v${version}-${suffix}`
-    if (manifest?.downloads?.[target] === url) return url
+const official = 'https://dl.ccswitch.io'
+const github = 'https://github.com/farion1231/cc-switch/releases/download'
+
+// An empty override selects the official release. Custom links are only opened
+// by a user gesture and never participate in automatic release detection.
+export function isValidCCSwitchDownloadURL(value: string): boolean {
+  if (value === '') return true
+  if (typeof value !== 'string' || !/^https:\/\/[^/?#]/i.test(value) || /[\s\\]/.test(value)) return false
+  if (/^https:\/\/[^/?#]*@/i.test(value)) return false
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === 'https:' && !!parsed.hostname && !parsed.username && !parsed.password
+  } catch {
+    return false
   }
-  // A cold cache or an unavailable package must not switch OS or CPU.
-  // Use the same package from a known official release, never a download page.
-  const tag = 'v4.0.65'
-  return `https://github.com/farion1231/cc-switch/releases/download/${tag}/CC-Switch-${tag}-${suffix}`
+}
+
+function assetPath(version: string, target: InstallerTarget): string {
+  return `v${version}/CC-Switch-v${version}-${installerTargets[target].suffix}`
+}
+
+function verifiedAsset(
+  release: CcSwitchRelease | null | undefined,
+  target: InstallerTarget,
+  origin: string
+): string | null {
+  const version = release?.version
+  if (typeof version !== 'string' || !/^\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(version)) return null
+  const asset = assetPath(version, target)
+  return release?.downloads?.[target] === `${origin}/${asset}` ? asset : null
+}
+
+export function installerLinks(
+  target: InstallerTarget,
+  manifest: CcSwitchInstallers | null
+): { primary: string; github: string | null } {
+  const asset = verifiedAsset(manifest, target, official)
+  if (asset) {
+    return { primary: `${official}/${asset}`, github: `${github}/${asset}` }
+  }
+  // The latest GitHub release may differ from the mirror while a rollout is in progress.
+  const fallback = verifiedAsset(manifest?.github, target, github) ?? assetPath('4.0.65', target)
+  return { primary: `${github}/${fallback}`, github: null }
 }

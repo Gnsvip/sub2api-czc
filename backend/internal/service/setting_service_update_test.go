@@ -279,6 +279,25 @@ func TestSettingService_UpdateSettings_PersistsCompactHomeEnabled(t *testing.T) 
 	require.Equal(t, "true", repo.updates[SettingKeyCompactHomeEnabled])
 }
 
+func TestSettingService_CCSwitchDownloadAddress(t *testing.T) {
+	for _, value := range []string{"", "https://dl.example.org/file.msi", "https://dl.example.org:8443/get?id=123&channel=stable"} {
+		require.NoError(t, ValidateCCSwitchDownloadURL(value))
+	}
+	for _, value := range []string{
+		"http://dl.example.org/file", "https:///file", "//example.org", "javascript:alert(1)",
+		"https://user:pw@dl.example.org", "https://@example.org/", "https://example.org:70000/",
+		"https://dl.example.org/a b", "https://dl.example.org/a\\b",
+	} {
+		require.Error(t, ValidateCCSwitchDownloadURL(value))
+	}
+
+	repo := &forwardedIPMigrationRepoStub{getMultipleErr: errors.New("settings unavailable")}
+	enabled, address, err := NewSettingService(repo, nil).GetCCSwitchDownloadSettings(context.Background())
+	require.Error(t, err)
+	require.False(t, enabled)
+	require.Empty(t, address)
+}
+
 func TestSettingService_UpdateSettings_DefaultSubscriptions_ValidGroup(t *testing.T) {
 	repo := &settingUpdateRepoStub{}
 	groupReader := &defaultSubGroupReaderStub{

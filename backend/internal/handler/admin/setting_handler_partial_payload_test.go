@@ -147,6 +147,51 @@ func TestUpdateSettingsGrokDefaultBaseURLModeIsWritable(t *testing.T) {
 	require.Equal(t, service.GrokDefaultBaseURLModeEUWest1, repo.values[service.SettingKeyGrokDefaultBaseURLMode])
 }
 
+func TestUpdateSettingsCCSwitchDownload(t *testing.T) {
+	const (
+		enabled = service.SettingKeyCCSwitchDownloadEnabled
+		address = service.SettingKeyCCSwitchDownloadURL
+		link    = "https://downloads.example.com/cc-switch"
+	)
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{service.SettingKeyHideCcsImportButton: "true"})
+	legacy := doUpdateSettings(t, h, map[string]any{"site_name": "Example"}, nil)
+	require.Equal(t, http.StatusOK, legacy.Code)
+	require.NotContains(t, repo.values, enabled)
+	require.NotContains(t, repo.values, address)
+	require.Contains(t, legacy.Body.String(), `"cc_switch_download_enabled":false`)
+
+	custom := doUpdateSettings(t, h, map[string]any{enabled: true, address: "  " + link + "  "}, nil)
+	require.Equal(t, http.StatusOK, custom.Code)
+	require.Contains(t, custom.Body.String(), `"cc_switch_download_enabled":true`)
+	require.Contains(t, custom.Body.String(), `"cc_switch_download_url":"https://downloads.example.com/cc-switch"`)
+	require.Equal(t, "true", repo.values[service.SettingKeyHideCcsImportButton])
+	require.Equal(t, link, repo.values[address])
+
+	disabled := doUpdateSettings(t, h, map[string]any{enabled: false}, nil)
+	require.Equal(t, http.StatusOK, disabled.Code)
+	require.Equal(t, "false", repo.values[enabled])
+	require.Equal(t, link, repo.values[address])
+	require.NotContains(t, repo.lastUpdates, address)
+
+	invalid := doUpdateSettings(t, h, map[string]any{enabled: true, address: "javascript:alert(1)"}, nil)
+	require.Equal(t, http.StatusBadRequest, invalid.Code)
+	require.Equal(t, "false", repo.values[enabled])
+	require.Equal(t, link, repo.values[address])
+
+	cleared := doUpdateSettings(t, h, map[string]any{address: ""}, nil)
+	require.Equal(t, http.StatusOK, cleared.Code)
+	require.NotContains(t, repo.lastUpdates, enabled)
+	require.Equal(t, "", repo.values[address])
+	require.Contains(t, cleared.Body.String(), `"cc_switch_download_url":""`)
+
+	changed := diffSettings(&service.SystemSettings{}, &service.SystemSettings{
+		CCSwitchDownloadEnabled: true, CCSwitchDownloadURL: link,
+	}, nil, nil, UpdateSettingsRequest{})
+	require.Contains(t, changed, enabled)
+	require.Contains(t, changed, address)
+	require.NotContains(t, changed, link)
+}
+
 func TestUpdateSettingsRejectsTwoCaptchaProviders(t *testing.T) {
 	h, _ := newStepUpSwitchTestHandler(t, map[string]string{
 		service.SettingKeyTurnstileEnabled:   "true",

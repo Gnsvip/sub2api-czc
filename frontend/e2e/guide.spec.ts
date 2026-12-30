@@ -550,6 +550,7 @@ test('admin dashboard cards follow the selected model usage interval', async ({ 
 })
 
 test('console switches between single pages and retains appearance and read states', async ({ page, context }, info) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   const settings = { ...publicSettings, site_name: 'Example', site_logo: '/logo.svg', backend_mode_enabled: false, payment_enabled: true,
     channel_monitor_enabled: true, model_plaza_enabled: true, affiliate_enabled: true, subscription_enabled: false }
   const user = { id: 71, username: 'preview', email: 'preview@example.test', role: 'user', balance: 120, concurrency: 20, status: 'active', avatar_url: '/logo.svg' }
@@ -562,10 +563,17 @@ test('console switches between single pages and retains appearance and read stat
   }, { settings, user })
   let reads = 0
   const installer = 'https://dl.ccswitch.io/v4.0.65/CC-Switch-v4.0.65-Windows.msi'
+  const github = 'https://github.com/farion1231/cc-switch/releases/download/v4.0.65'
+  const backupInstaller = github + '/CC-Switch-v4.0.65-Windows.msi'
+  const latestInstaller = 'https://github.com/farion1231/cc-switch/releases/download/v5.2.4/CC-Switch-v5.2.4-Windows.msi'
+  const latestArmInstaller = latestInstaller.replace('Windows.msi', 'Windows-arm64.msi')
+  const customInstaller = 'https://downloads.example.org/cc-switch.msi'
+  let downloadMode: 'auto' | 'custom' | 'hidden' = 'auto'
+  let mirrorUnavailable = false
   const downloads: string[] = []
   await page.route('**/*', route => {
     const { hostname, pathname } = new URL(route.request().url())
-    if (route.request().url() === installer) {
+    if ([installer, backupInstaller, latestInstaller, customInstaller].includes(route.request().url())) {
       downloads.push(route.request().url())
       const headers = route.request().headers()
       expect(headers.authorization).toBeUndefined()
@@ -585,11 +593,21 @@ test('console switches between single pages and retains appearance and read stat
       'usage/stats': { total_actual_cost: 5.49 }, 'keys': { items: [], total: 0 }, 'groups/available': []
     }
     if (pathname.endsWith('/user/cc-switch/installers')) {
-      return json(route, { code: 0, data: { version: '4.0.65', downloads: {
-        'windows-x64': installer,
-        macos: 'https://dl.ccswitch.io/v4.0.65/CC-Switch-v4.0.65-macOS.dmg',
-        'linux-x64': 'https://dl.ccswitch.io/v4.0.65/CC-Switch-v4.0.65-Linux-x86_64.AppImage'
-      } } })
+      if (downloadMode !== 'auto') {
+        return json(route, { code: 0, data: {
+          version: '', downloads: {},
+          ...(downloadMode === 'hidden' ? { disabled: true } : { custom_url: customInstaller })
+        } })
+      }
+      return json(route, { code: 0, data: {
+        version: mirrorUnavailable ? '' : '4.0.65',
+        downloads: mirrorUnavailable ? {} : {
+          'windows-x64': installer,
+          macos: 'https://dl.ccswitch.io/v4.0.65/CC-Switch-v4.0.65-macOS.dmg',
+          'linux-x64': 'https://dl.ccswitch.io/v4.0.65/CC-Switch-v4.0.65-Linux-x86_64.AppImage'
+        },
+        github: { version: '5.2.4', downloads: { 'windows-x64': latestInstaller, 'windows-arm64': latestArmInstaller } }
+      } })
     }
     return json(route, { code: 0, data: data[pathname.slice('/api/v1/'.length)] ?? {} })
   })
@@ -620,30 +638,97 @@ test('console switches between single pages and retains appearance and read stat
   await expect(page.locator('main details')).toHaveCount(1)
   const system = page.getByRole('combobox', { name: '选择电脑系统' })
   const link = page.getByTestId('cc-switch-download')
+  const backupLink = page.getByRole('link', { name: 'GitHub 备用下载' })
   if (page.viewportSize()!.width < 1024) {
     await expect(system).toHaveValue('')
     await expect(page.getByRole('button', { name: '下载安装包' })).toBeDisabled()
+    await expect(backupLink).toHaveCount(0)
   } else {
     await expect(system).not.toHaveValue('')
     await expect(link).toBeVisible()
   }
+  // Only GitHub has Windows ARM64. Show its latest asset once.
+  await system.selectOption('windows-arm64')
+  await expect(link).toHaveAttribute('href', latestArmInstaller)
+  await expect(link).toHaveText('从 GitHub 下载')
+  await expect(backupLink).toHaveCount(0)
+  await system.selectOption('linux-arm64')
+  await expect(link).toHaveAttribute('href', github + '/CC-Switch-v4.0.65-Linux-arm64.AppImage')
+  await expect(backupLink).toHaveCount(0)
   await system.selectOption('macos')
   await expect(link).toHaveAttribute('href', 'https://dl.ccswitch.io/v4.0.65/CC-Switch-v4.0.65-macOS.dmg')
+  await expect(backupLink).toHaveAttribute('href', github + '/CC-Switch-v4.0.65-macOS.dmg')
   await system.selectOption('windows-x64')
   await expect(link).toHaveAttribute('href', installer)
+  await expect(backupLink).toHaveAttribute('href', backupInstaller)
   await expect(link).not.toHaveAttribute('target', '_blank')
   expect(downloads).toHaveLength(0)
   await expect(page.locator('main')).not.toContainText('脱敏摘要')
   await page.screenshot({ path: info.outputPath('console-guide.png'), animations: 'disabled' })
+  const help = page.getByRole('button', { name: '下载被拦截？' })
+  const panel = page.locator('#cc-switch-download-help')
+  await expect(help).toHaveAttribute('aria-expanded', 'false')
+  await expect(panel).toBeHidden()
+  await help.click()
+  await expect(help).toHaveAttribute('aria-expanded', 'true')
+  await expect(panel).toBeVisible()
+  await expect(panel).toContainText('标准保护')
+  await expect(panel.locator('p')).toHaveCount(2)
+  await expect(panel.locator('code')).toHaveText('chrome://settings/security')
+  await expect(panel.locator('a')).toHaveCount(0)
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  await page.screenshot({ path: info.outputPath('console-download-help.png'), animations: 'disabled' })
+  await panel.getByRole('button', { name: '复制地址' }).click()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('chrome://settings/security')
+  await help.click()
+  await expect(panel).toBeHidden()
+  expect(downloads).toHaveLength(0)
   const [file] = await Promise.all([page.waitForEvent('download', { timeout: 5000 }), link.click()])
   expect(file.suggestedFilename()).toBe('CC-Switch-v4.0.65-Windows.msi')
   expect(await file.failure()).toBeNull()
   expect(downloads).toEqual([installer])
+  const [backupFile] = await Promise.all([page.waitForEvent('download', { timeout: 5000 }), backupLink.click()])
+  expect(backupFile.suggestedFilename()).toBe(file.suggestedFilename())
+  expect(await backupFile.failure()).toBeNull()
+  expect(downloads).toEqual([installer, backupInstaller])
   await expect(page).toHaveURL(/\/connect$/)
   expect(context.pages()).toHaveLength(1)
   await page.locator('main').getByRole('button', { name: '返回' }).click()
   await expect(page).toHaveURL(/\/security-records$/)
+  mirrorUnavailable = true
   await go('/connect')
+  await system.selectOption('windows-x64')
+  await expect(link).toHaveAttribute('href', latestInstaller)
+  await expect(backupLink).toHaveCount(0)
+  const [latestFile] = await Promise.all([page.waitForEvent('download', { timeout: 5000 }), link.click()])
+  expect(latestFile.suggestedFilename()).toBe('CC-Switch-v5.2.4-Windows.msi')
+  expect(await latestFile.failure()).toBeNull()
+  expect(downloads).toEqual([installer, backupInstaller, latestInstaller])
+  await go('/security-records')
+  downloadMode = 'custom'
+  await go('/connect')
+  await expect(link).toHaveAttribute('href', customInstaller)
+  await expect(link).toHaveText('下载安装包')
+  await expect(system).toHaveCount(0)
+  await expect(backupLink).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath('console-download-custom.png'), animations: 'disabled' })
+  const [customFile] = await Promise.all([page.waitForEvent('download', { timeout: 5000 }), link.click()])
+  expect(await customFile.failure()).toBeNull()
+  expect(downloads).toEqual([installer, backupInstaller, latestInstaller, customInstaller])
+
+  await go('/security-records')
+  downloadMode = 'hidden'
+  const [disabledResponse] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/user/cc-switch/installers')),
+    go('/connect')
+  ])
+  expect((await disabledResponse.json()).data.disabled).toBe(true)
+  await expect(page.locator('main')).toContainText('导入到 CCS')
+  await expect(page.locator('main [download]')).toHaveCount(0)
+  await expect(help).toHaveCount(0)
+  await expect(system).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath('console-download-hidden.png'), animations: 'disabled' })
+  downloadMode = 'auto'
   await page.locator('main a[href="/keys"]').click()
   await expect(page).toHaveURL(/\/keys$/)
   await expect(page.locator('.console-guide')).toHaveCount(0)

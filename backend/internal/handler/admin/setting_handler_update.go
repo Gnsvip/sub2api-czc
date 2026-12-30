@@ -163,6 +163,8 @@ type UpdateSettingsRequest struct {
 	HomeContent                 string                `json:"home_content"`
 	CompactHomeEnabled          bool                  `json:"compact_home_enabled"`
 	HideCcsImportButton         bool                  `json:"hide_ccs_import_button"`
+	CCSwitchDownloadEnabled     *bool                 `json:"cc_switch_download_enabled"`
+	CCSwitchDownloadURL         *string               `json:"cc_switch_download_url"`
 	PurchaseSubscriptionEnabled *bool                 `json:"purchase_subscription_enabled"`
 	PurchaseSubscriptionURL     *string               `json:"purchase_subscription_url"`
 	TableDefaultPageSize        int                   `json:"table_default_page_size"`
@@ -1279,6 +1281,21 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		}
 	}
 
+	// Keep omitted settings unset on upgrades. An explicit blank URL restores official downloads.
+	if req.CCSwitchDownloadEnabled == nil {
+		omitted[service.SettingKeyCCSwitchDownloadEnabled] = struct{}{}
+	}
+	ccSwitchDownloadURL := previousSettings.CCSwitchDownloadURL
+	if req.CCSwitchDownloadURL != nil {
+		ccSwitchDownloadURL = strings.TrimSpace(*req.CCSwitchDownloadURL)
+		if err := service.ValidateCCSwitchDownloadURL(ccSwitchDownloadURL); err != nil {
+			response.BadRequest(c, "CC Switch download URL must be a valid HTTPS URL or empty")
+			return
+		}
+	} else {
+		omitted[service.SettingKeyCCSwitchDownloadURL] = struct{}{}
+	}
+
 	// “购买订阅”页面配置验证
 	purchaseEnabled := previousSettings.PurchaseSubscriptionEnabled
 	if req.PurchaseSubscriptionEnabled != nil {
@@ -1712,6 +1729,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		HomeContent:                            req.HomeContent,
 		CompactHomeEnabled:                     req.CompactHomeEnabled,
 		HideCcsImportButton:                    req.HideCcsImportButton,
+		CCSwitchDownloadEnabled:                boolValueOrDefault(req.CCSwitchDownloadEnabled, previousSettings.CCSwitchDownloadEnabled),
+		CCSwitchDownloadURL:                    ccSwitchDownloadURL,
 		PurchaseSubscriptionEnabled:            purchaseEnabled,
 		PurchaseSubscriptionURL:                purchaseURL,
 		TableDefaultPageSize:                   req.TableDefaultPageSize,
@@ -2488,6 +2507,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		HomeContent:                                            updatedSettings.HomeContent,
 		CompactHomeEnabled:                                     updatedSettings.CompactHomeEnabled,
 		HideCcsImportButton:                                    updatedSettings.HideCcsImportButton,
+		CCSwitchDownloadEnabled:                                updatedSettings.CCSwitchDownloadEnabled,
+		CCSwitchDownloadURL:                                    updatedSettings.CCSwitchDownloadURL,
 		PurchaseSubscriptionEnabled:                            updatedSettings.PurchaseSubscriptionEnabled,
 		PurchaseSubscriptionURL:                                updatedSettings.PurchaseSubscriptionURL,
 		TableDefaultPageSize:                                   updatedSettings.TableDefaultPageSize,

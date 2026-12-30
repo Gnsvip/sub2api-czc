@@ -6841,6 +6841,39 @@
                 </div>
                 <Toggle v-model="form.hide_ccs_import_button" />
               </div>
+
+              <div class="space-y-3 border-t border-gray-100 pt-4 dark:border-dark-700">
+                <div class="flex items-center justify-between gap-4">
+                  <div>
+                    <label for="cc-switch-download-toggle" class="font-medium text-gray-900 dark:text-white">
+                      {{ t("admin.settings.site.ccSwitchDownload") }}
+                    </label>
+                    <p class="text-sm text-gray-500 dark:text-gray-400">
+                      {{ t("admin.settings.site.ccSwitchDownloadHint") }}
+                    </p>
+                  </div>
+                  <Toggle
+                    id="cc-switch-download-toggle"
+                    v-model="form.cc_switch_download_enabled"
+                  />
+                </div>
+                <div v-if="form.cc_switch_download_enabled">
+                  <label for="cc-switch-download-url" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {{ t("admin.settings.site.ccSwitchDownloadUrl") }}
+                  </label>
+                  <input
+                    id="cc-switch-download-url"
+                    v-model.trim="form.cc_switch_download_url"
+                    type="url"
+                    class="input font-mono text-sm"
+                    placeholder="https://…"
+                    aria-describedby="cc-switch-download-url-hint"
+                  />
+                  <p id="cc-switch-download-url-hint" class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.site.ccSwitchDownloadUrlHint") }}
+                  </p>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -9193,6 +9226,7 @@ import AdminAccessKeysSettings from "@/components/admin/settings/AdminAccessKeys
 import TotpStepUpDialog from "@/components/auth/TotpStepUpDialog.vue";
 import { affiliatesAPI, type AffiliateAdminEntry, type SimpleUser as AffiliateSimpleUser } from "@/api/admin/affiliates";
 import { extractApiErrorMessage, extractI18nErrorMessage } from "@/utils/apiError";
+import { isValidCCSwitchDownloadURL } from "@/utils/ccswitchInstaller";
 import { formatBalanceRechargeMultiplier } from "@/utils/rechargeBonus";
 import { useAppStore } from "@/stores";
 import { useAdminSettingsStore } from "@/stores/adminSettings";
@@ -10018,6 +10052,8 @@ const form = reactive<SettingsForm>({
   compact_home_enabled: false,
   backend_mode_enabled: false,
   hide_ccs_import_button: false,
+  cc_switch_download_enabled: true,
+  cc_switch_download_url: "",
   payment_enabled: false,
   risk_control_enabled: false,
   cyber_policy_user_allowlist: "",
@@ -11347,6 +11383,8 @@ async function loadSettings() {
         (form as Record<string, unknown>)[key] = value;
       }
     }
+    form.cc_switch_download_enabled =
+      settings.cc_switch_download_enabled ?? !settings.hide_ccs_import_button;
     // For this optional override, null explicitly selects per-account rates.
     if (settings.openai_oauth_scheduling_rate_multiplier === null) {
       form.openai_oauth_scheduling_rate_multiplier = null;
@@ -11753,6 +11791,12 @@ async function saveSettings() {
     // Optional URL fields: auto-clear invalid values so they don't cause backend 400 errors
     if (!isValidHttpUrl(form.frontend_url)) form.frontend_url = "";
     if (!isValidHttpUrl(form.doc_url)) form.doc_url = "";
+    const downloadUrl = form.cc_switch_download_url.trim();
+    const validDownloadUrl = isValidCCSwitchDownloadURL(downloadUrl);
+    if (form.cc_switch_download_enabled && !validDownloadUrl) {
+      appStore.showError(t("admin.settings.site.ccSwitchDownloadUrlInvalid"));
+      return;
+    }
     const parsedFrontendUrlAllowlist = parseFrontendUrlAllowlist(
       frontendUrlAllowlistInput.value,
     );
@@ -11833,6 +11877,9 @@ async function saveSettings() {
       compact_home_enabled: form.compact_home_enabled,
       backend_mode_enabled: form.backend_mode_enabled,
       hide_ccs_import_button: form.hide_ccs_import_button,
+      cc_switch_download_enabled: form.cc_switch_download_enabled,
+      // A hidden, invalid draft should not prevent disabling downloads or replace a saved URL.
+      cc_switch_download_url: validDownloadUrl ? downloadUrl : undefined,
       table_default_page_size: form.table_default_page_size,
       table_page_size_options: form.table_page_size_options,
       custom_menu_items: form.custom_menu_items,

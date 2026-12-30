@@ -404,6 +404,8 @@ const (
 	SettingKeyGuideRevisions              = "guide_revisions"               // 使用教程最近版本记录（JSON）
 	SettingKeyCompactHomeEnabled          = "compact_home_enabled"          // 是否启用内置简洁首页
 	SettingKeyHideCcsImportButton         = "hide_ccs_import_button"        // 是否隐藏 API Keys 页面的导入 CCS 按钮
+	SettingKeyCCSwitchDownloadEnabled     = "cc_switch_download_enabled"    // 接入教程中显示 CC Switch 下载入口
+	SettingKeyCCSwitchDownloadURL         = "cc_switch_download_url"        // 留空使用官方安装包
 	SettingKeyPurchaseSubscriptionEnabled = "purchase_subscription_enabled" // 是否展示"购买订阅"页面入口
 	SettingKeyPurchaseSubscriptionURL     = "purchase_subscription_url"     // "购买订阅"页面 URL（作为 iframe src）
 	SettingKeyTableDefaultPageSize        = "table_default_page_size"       // 表格默认每页条数

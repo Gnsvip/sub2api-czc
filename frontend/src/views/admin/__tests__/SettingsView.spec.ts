@@ -879,6 +879,60 @@ describe("admin SettingsView payment visible method controls", () => {
     );
   });
 
+  it("keeps the custom CC Switch URL when downloads are hidden and clears it for official downloads", async () => {
+    const url = "https://downloads.example.org/cc-switch";
+    getSettings.mockResolvedValue({
+      ...baseSettingsResponse,
+      hide_ccs_import_button: true,
+      cc_switch_download_enabled: true,
+      cc_switch_download_url: url,
+    });
+    const wrapper = mountView();
+    await flushPromises();
+    const toggle = wrapper.get<HTMLInputElement>("#cc-switch-download-toggle");
+    expect(toggle.element.checked).toBe(true);
+    expect(wrapper.get<HTMLInputElement>("#cc-switch-download-url").element.value).toBe(url);
+    await toggle.setValue(false);
+    expect(wrapper.find("#cc-switch-download-url").exists()).toBe(false);
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+      hide_ccs_import_button: true,
+      cc_switch_download_enabled: false,
+      cc_switch_download_url: url,
+    }));
+    await toggle.setValue(true);
+    await wrapper.get("#cc-switch-download-url").setValue("  ");
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+      hide_ccs_import_button: true,
+      cc_switch_download_enabled: true,
+      cc_switch_download_url: "",
+    }));
+    wrapper.unmount();
+  });
+
+  it("validates a custom CC Switch download before saving it on a legacy installation", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    const input = wrapper.get("#cc-switch-download-url");
+    await input.setValue("http://downloads.example.org/cc-switch");
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(showError).toHaveBeenCalledWith("admin.settings.site.ccSwitchDownloadUrlInvalid");
+    expect(updateSettings).not.toHaveBeenCalled();
+    const url = "https://downloads.example.org/cc-switch";
+    await input.setValue(` ${url} `);
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      cc_switch_download_enabled: true,
+      cc_switch_download_url: url,
+    }));
+    wrapper.unmount();
+  });
+
   it("renders panel rate limit card and saves settings", async () => {
     getPanelRateLimitSettings.mockClear();
     updatePanelRateLimitSettings.mockClear();

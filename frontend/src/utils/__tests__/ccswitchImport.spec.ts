@@ -8,9 +8,21 @@ import {
   buildCcSwitchImportDeeplink
 } from '@/utils/ccswitchImport'
 import type { GroupPlatform } from '@/types'
-import { detectInstallerTarget, installerUrl } from '@/utils/ccswitchInstaller'
+import { detectInstallerTarget, installerLinks, isValidCCSwitchDownloadURL, type InstallerTarget } from '@/utils/ccswitchInstaller'
 
 describe('CC Switch desktop installers', () => {
+  it('accepts only blank or credential-free HTTPS download overrides', () => {
+    expect(isValidCCSwitchDownloadURL('')).toBe(true)
+    expect(isValidCCSwitchDownloadURL('https://downloads.example.org:8443/get?os=auto')).toBe(true)
+    for (const url of [
+      'http://dl.example.org/file', 'https:///file', '//example.org', 'javascript:alert(1)',
+      'https://user:pw@dl.example.org', 'https://@example.org/', 'https://example.org:70000/',
+      'https://dl.example.org/a b', 'https://dl.example.org/a\\b'
+    ]) {
+      expect(isValidCCSwitchDownloadURL(url)).toBe(false)
+    }
+  })
+
   it.each([
     ['Windows NT 10.0; Win64; x64', 'windows-x64'],
     ['Macintosh; Intel Mac OS X 10_15_7', 'macos'],
@@ -35,15 +47,60 @@ describe('CC Switch desktop installers', () => {
     expect(await detectInstallerTarget({ userAgent: 'Macintosh', platform: 'MacIntel', maxTouchPoints: 5 })).toBe('')
   })
 
-  it('tracks verified versions and never substitutes a different package for a missing one', () => {
+  const github = 'https://github.com/farion1231/cc-switch/releases/download'
+  it.each<[InstallerTarget, string]>([
+    ['windows-x64', 'Windows.msi'],
+    ['windows-arm64', 'Windows-arm64.msi'],
+    ['macos', 'macOS.dmg'],
+    ['linux-x64', 'Linux-x86_64.AppImage'],
+    ['linux-arm64', 'Linux-arm64.AppImage']
+  ])('keeps both download sources on the same version and platform for %s', (target, suffix) => {
+    const asset = `v5.2.3/CC-Switch-v5.2.3-${suffix}`
+    const primary = `https://dl.ccswitch.io/${asset}`
+    const latest = `${github}/v5.2.4/CC-Switch-v5.2.4-${suffix}`
+    const release = { version: '5.2.4', downloads: { [target]: latest } }
+    const manifest = { version: '5.2.3', downloads: { [target]: primary }, github: release }
+    expect(installerLinks(target, manifest)).toEqual({
+      primary, github: `${github}/${asset}`
+    })
+    expect(installerLinks(target, { ...manifest, downloads: {} })).toEqual({ primary: latest, github: null })
+    expect(installerLinks(target, { version: '', downloads: {}, github: release })).toEqual({
+      primary: latest, github: null
+    })
+    const fallback = { primary: `${github}/v4.0.65/CC-Switch-v4.0.65-${suffix}`, github: null }
+    expect(installerLinks(target, null)).toEqual(fallback)
+    expect(installerLinks(target, { version: '5.2.3', downloads: {} })).toEqual(fallback)
+    expect(installerLinks(target, { version: '', downloads: {}, github: { version: '5.2.4', downloads: {} } })).toEqual(fallback)
+  })
+
+  it('rejects malformed versions, redirects, untrusted hosts and mismatched packages', () => {
     const url = 'https://dl.ccswitch.io/v5.2.3/CC-Switch-v5.2.3-Windows-arm64.msi'
-    const manifest = { version: '5.2.3', downloads: { 'windows-arm64': url } }
-    expect(installerUrl('windows-arm64', manifest)).toBe(url)
-    expect(installerUrl('macos', manifest)).toMatch(/^https:\/\/github\.com\/farion1231\/cc-switch\/releases\/download\/.+-macOS\.dmg$/)
-    const fallback = installerUrl('windows-arm64', null)
-    expect(fallback).toMatch(/-Windows-arm64\.msi$/)
-    for (const bad of [url + '?redirect=1', url.replace('ccswitch.io', 'ccswitch.io.invalid'), 'javascript:alert(1)']) {
-      expect(installerUrl('windows-arm64', { version: manifest.version, downloads: { 'windows-arm64': bad } })).toBe(fallback)
+    const fallback = installerLinks('windows-arm64', null)
+    for (const [version, bad] of [
+      ['5.2.3-beta', url.replace(/5\.2\.3/g, '5.2.3-beta')],
+      ['5.2.3', url + '?redirect=1'],
+      ['5.2.3', url.replace('ccswitch.io', 'ccswitch.io.invalid')],
+      ['5.2.3', 'javascript:alert(1)'],
+      ['5.2.3', url.replace('-arm64', '')],
+      ['5.2.4', url]
+    ]) {
+      expect(installerLinks('windows-arm64', { version, downloads: { 'windows-arm64': bad } })).toEqual(fallback)
+    }
+  })
+
+  it('only accepts an exact asset from the CC Switch GitHub repository', () => {
+    const url = `${github}/v5.2.4/CC-Switch-v5.2.4-Windows-arm64.msi`
+    for (const [version, bad] of [
+      ['5.2.4-rc', url.replace(/5\.2\.4/g, '5.2.4-rc')],
+      ['5.2.4', url.replace('farion1231', 'other-owner')],
+      ['5.2.4', url.replace('github.com', 'github.com.invalid')],
+      ['5.2.4', url + '?redirect=1'],
+      ['5.2.4', url.replace('-arm64', '')],
+      ['5.2.5', url]
+    ]) {
+      expect(installerLinks('windows-arm64', {
+        version: '', downloads: {}, github: { version, downloads: { 'windows-arm64': bad } }
+      })).toEqual(installerLinks('windows-arm64', null))
     }
   })
 })

@@ -163,6 +163,7 @@ type UpdateSettingsRequest struct {
 	HomeContent                 string                `json:"home_content"`
 	CompactHomeEnabled          bool                  `json:"compact_home_enabled"`
 	HideCcsImportButton         bool                  `json:"hide_ccs_import_button"`
+	WhiteLabelEnabled           bool                  `json:"white_label_enabled"`
 	CCSwitchDownloadEnabled     *bool                 `json:"cc_switch_download_enabled"`
 	CCSwitchDownloadURL         *string               `json:"cc_switch_download_url"`
 	PurchaseSubscriptionEnabled *bool                 `json:"purchase_subscription_enabled"`
@@ -546,6 +547,10 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 	auditReq := settingsAuditRequest(req)
 	omitted := omittedSettingKeys(sentFields)
+	if raw, sent := sentFields[service.SettingKeyWhiteLabelEnabled]; sent && string(raw) == "null" {
+		response.BadRequest(c, "white_label_enabled must be a boolean")
+		return
+	}
 	if _, sent := sentFields[service.SettingKeyModelPlazaVisibleModels]; sent && !req.ModelPlazaVisibleModels.Valid() {
 		response.BadRequest(c, "Expected positive group IDs with lists of exact model IDs")
 		return
@@ -566,6 +571,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	// 避免将未提交的零值误报为关闭 TOTP。
 	if _, keep := omitted[service.SettingKeyTotpEnabled]; keep {
 		req.TotpEnabled = previousSettings.TotpEnabled
+	}
+	if _, keep := omitted[service.SettingKeyWhiteLabelEnabled]; keep {
+		req.WhiteLabelEnabled = previousSettings.WhiteLabelEnabled
 	}
 
 	// 其余安全开关的请求字段为指针：省略字段=保持现值，避免旧客户端/脚本
@@ -1729,6 +1737,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		HomeContent:                            req.HomeContent,
 		CompactHomeEnabled:                     req.CompactHomeEnabled,
 		HideCcsImportButton:                    req.HideCcsImportButton,
+		WhiteLabelEnabled:                      req.WhiteLabelEnabled,
 		CCSwitchDownloadEnabled:                boolValueOrDefault(req.CCSwitchDownloadEnabled, previousSettings.CCSwitchDownloadEnabled),
 		CCSwitchDownloadURL:                    ccSwitchDownloadURL,
 		PurchaseSubscriptionEnabled:            purchaseEnabled,
@@ -2507,6 +2516,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		HomeContent:                                            updatedSettings.HomeContent,
 		CompactHomeEnabled:                                     updatedSettings.CompactHomeEnabled,
 		HideCcsImportButton:                                    updatedSettings.HideCcsImportButton,
+		WhiteLabelEnabled:                                      updatedSettings.WhiteLabelEnabled,
 		CCSwitchDownloadEnabled:                                updatedSettings.CCSwitchDownloadEnabled,
 		CCSwitchDownloadURL:                                    updatedSettings.CCSwitchDownloadURL,
 		PurchaseSubscriptionEnabled:                            updatedSettings.PurchaseSubscriptionEnabled,

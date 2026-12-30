@@ -1,25 +1,57 @@
 <template>
-  <CustomGuideView v-if="published?.display_mode === 'custom' && published.has_custom_content" :published="published" />
+  <div v-if="!loaded" class="guide-loading" role="status">{{ t('common.loading') }}</div>
+  <CustomGuideView v-else-if="customGuide" :published="customGuide" />
   <iframe
-    v-else-if="loaded"
+    v-else-if="allowBundled"
     ref="guideFrame"
     :src="guideSource"
-    title="AIFXO 使用教程"
+    :title="t('common.siteGuide', { site: appStore.siteName })"
     data-test="aifxo-guide-frame"
     class="aifxo-guide-frame"
     allow="clipboard-write"
   />
-  <div v-else class="guide-loading" role="status">正在加载使用教程…</div>
+  <main v-else class="grid min-h-screen place-items-center px-6 text-center dark:bg-dark-950 dark:text-white">
+    <div class="space-y-4">
+      <h1 class="text-xl font-semibold">{{ appStore.siteName }}</h1>
+      <a v-if="externalGuide" :href="externalGuide" class="btn btn-primary" rel="noopener noreferrer">
+        {{ t('common.openSiteGuide') }}
+      </a>
+      <p v-else role="status">{{ t('common.guideUnavailable') }}</p>
+      <a class="block text-sm text-primary-700 hover:underline dark:text-primary-300" href="/home">{{ t('common.guideBackHome') }}</a>
+    </div>
+  </main>
 </template>
 
 <script setup lang="ts">
-import { defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { getPublicGuide, type PublicGuide } from '@/api/guide'
+import { useAppStore } from '@/stores/app'
+import { DEFAULT_DOCUMENTATION_URL, resolveDocumentationUrl } from '@/utils/docUrl'
+import { isUpstreamBrand } from '@/utils/whiteLabel'
 const CustomGuideView = defineAsyncComponent(() => import('./CustomGuideView.vue'))
 
+const { t } = useI18n()
+const appStore = useAppStore()
 const published = ref<PublicGuide | null>(null)
 const loaded = ref(false)
 const guideFrame = ref<HTMLIFrameElement | null>(null)
+// The public guide response can be newer than cached site settings. Either
+// signal must be able to disallow the bundled page, even when the other fails.
+const allowBundled = computed(() => appStore.publicSettingsLoaded &&
+  !appStore.whiteLabelEnabled && published.value?.display_mode !== 'disabled')
+const customGuide = computed(() => {
+  const guide = published.value
+  if (!appStore.publicSettingsLoaded || guide?.display_mode !== 'custom' || !guide.has_custom_content) return null
+  if (appStore.whiteLabelEnabled && (isUpstreamBrand(guide.content) ||
+    guide.chapters?.some(chapter => isUpstreamBrand(chapter.slug) || isUpstreamBrand(chapter.title) || isUpstreamBrand(chapter.content)))) return null
+  return guide
+})
+const externalGuide = computed(() => {
+  if (!appStore.whiteLabelEnabled) return ''
+  const url = resolveDocumentationUrl(appStore.docUrl, appStore)
+  return url === DEFAULT_DOCUMENTATION_URL ? '' : url
+})
 // This separately built document is repository-maintained, never administrator HTML.
 // Its external module works with the production nonce CSP without unsafe-inline.
 const initialHash = /^#[a-z0-9-]*$/.test(window.location.hash) ? window.location.hash : ''
@@ -47,13 +79,12 @@ function syncHashToGuide() {
 onMounted(async () => {
   window.addEventListener('message', onGuideMessage)
   window.addEventListener('hashchange', syncHashToGuide)
-  try {
-    published.value = await getPublicGuide()
-  } catch {
-    // Keep the shipped tutorial available when its optional settings API fails.
-  } finally {
-    loaded.value = true
-  }
+  const [, guide] = await Promise.all([
+    appStore.fetchPublicSettings(),
+    getPublicGuide().catch(() => null),
+  ])
+  published.value = guide
+  loaded.value = true
 })
 
 onBeforeUnmount(() => {

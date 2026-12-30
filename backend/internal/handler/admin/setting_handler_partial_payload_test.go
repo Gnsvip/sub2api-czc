@@ -147,6 +147,63 @@ func TestUpdateSettingsGrokDefaultBaseURLModeIsWritable(t *testing.T) {
 	require.Equal(t, service.GrokDefaultBaseURLModeEUWest1, repo.values[service.SettingKeyGrokDefaultBaseURLMode])
 }
 
+func TestUpdateSettingsWhiteLabelSurvivesLegacyWritesAndRestart(t *testing.T) {
+	const key = service.SettingKeyWhiteLabelEnabled
+	// A pre-white-label database has no mode row. A legacy admin client
+	// that only knows about site_name must not change the mode on save.
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{
+		service.SettingKeyRegistrationEnabled: "true",
+		service.SettingKeySiteName:            "Example",
+		service.SettingKeyDocURL:              "https://www.aifxo.com/guide",
+	})
+	old := doUpdateSettings(t, h, map[string]any{"site_name": "Example"}, nil)
+	require.Equal(t, http.StatusOK, old.Code)
+	require.Contains(t, old.Body.String(), `"white_label_enabled":false`)
+	require.NotContains(t, repo.values, key)
+
+	invalidated := 0
+	h.settingService.SetOnUpdateCallback(func() { invalidated++ })
+	enabled := doUpdateSettings(t, h, map[string]any{key: true}, nil)
+	require.Equal(t, http.StatusOK, enabled.Code)
+	require.Contains(t, enabled.Body.String(), `"white_label_enabled":true`)
+	require.Contains(t, enabled.Body.String(), `"doc_url":"https://www.aifxo.com/guide"`)
+	require.Equal(t, "true", repo.values[key])
+	require.Positive(t, invalidated)
+	changed := diffSettings(&service.SystemSettings{}, &service.SystemSettings{WhiteLabelEnabled: true}, nil, nil, UpdateSettingsRequest{})
+	require.Contains(t, changed, key)
+
+	restarted, _ := newStepUpSwitchTestHandler(t, repo.values)
+	require.NoError(t, restarted.settingService.InitializeDefaultSettings(t.Context()))
+	public, err := restarted.settingService.GetPublicSettings(t.Context())
+	require.NoError(t, err)
+	require.True(t, public.WhiteLabelEnabled)
+	require.Empty(t, public.DocURL)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/admin/settings", nil)
+	restarted.GetSettings(c)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"white_label_enabled":true`)
+	require.Contains(t, rec.Body.String(), `"doc_url":"https://www.aifxo.com/guide"`)
+
+	legacy := doUpdateSettings(t, restarted, map[string]any{"site_name": "Updated Example"}, nil)
+	require.Equal(t, http.StatusOK, legacy.Code)
+	require.Contains(t, legacy.Body.String(), `"white_label_enabled":true`)
+	require.Equal(t, "true", repo.values[key])
+	invalid := doUpdateSettings(t, restarted, map[string]any{key: nil}, nil)
+	require.Equal(t, http.StatusBadRequest, invalid.Code)
+	require.Equal(t, "true", repo.values[key])
+
+	disabled := doUpdateSettings(t, restarted, map[string]any{key: false}, nil)
+	require.Equal(t, http.StatusOK, disabled.Code)
+	require.Equal(t, "false", repo.values[key])
+	public, err = restarted.settingService.GetPublicSettings(t.Context())
+	require.NoError(t, err)
+	require.False(t, public.WhiteLabelEnabled)
+	require.Equal(t, "Updated Example", public.SiteName)
+	require.Equal(t, "https://www.aifxo.com/guide", public.DocURL)
+}
+
 func TestUpdateSettingsCCSwitchDownload(t *testing.T) {
 	const (
 		enabled = service.SettingKeyCCSwitchDownloadEnabled

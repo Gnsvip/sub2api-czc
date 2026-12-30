@@ -161,7 +161,7 @@
           <ul class="mt-3 list-inside list-disc space-y-2">
             <li>{{ t('redeem.codeRule1') }}</li>
             <li>{{ t('redeem.codeRule2') }}</li>
-            <li>{{ t('redeem.codeRule3') }} {{ contactInfo }}</li>
+            <li v-if="!appStore.whiteLabelEnabled || appStore.contactInfo" class="whitespace-pre-wrap break-words">{{ t('redeem.codeRule3') }} {{ appStore.contactInfo }}</li>
             <li>{{ t('redeem.codeRule4') }}</li>
           </ul>
         </details>
@@ -363,7 +363,7 @@ import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { useSubscriptionStore } from '@/stores/subscriptions'
-import { redeemAPI, authAPI, type RedeemHistoryItem } from '@/api'
+import { redeemAPI, type RedeemHistoryItem } from '@/api'
 import { redeemShops } from '@/utils/redeemShops'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -402,7 +402,6 @@ const historyPageSize = ref(20)
 const historyTotal = ref(0)
 let historyRequest = 0
 let loadedHistoryPageSize = 20
-const contactInfo = ref('')
 
 // Helper functions for history display
 const isBalanceType = (type: string) => {
@@ -521,14 +520,9 @@ const handleRedeem = async () => {
 
 watch(getLocale, () => { void fetchHistory(historyPage.value, true) })
 
-onMounted(async () => {
-  fetchHistory()
-  try {
-    const settings = await authAPI.getPublicSettings()
-    contactInfo.value = settings.contact_info || ''
-  } catch (error) {
-    console.error('Failed to load contact info:', error)
-  }
+onMounted(() => {
+  void fetchHistory()
+  void appStore.fetchPublicSettings(true)
 })
 </script>
 

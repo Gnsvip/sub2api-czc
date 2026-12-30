@@ -86,6 +86,34 @@ func guideChaptersOf(contents ...string) []GuideChapter {
 	return chapters
 }
 
+func TestWhiteLabelGuidePublicationDoesNotOverrideDraft(t *testing.T) {
+	ctx := t.Context()
+	svc := newGuideSettingService()
+	require.NoError(t, svc.settingRepo.Set(ctx, SettingKeyWhiteLabelEnabled, "true"))
+	var visible []bool
+	svc.SetOnUpdateCallback(func() {
+		settings, err := svc.GetPublicSettings(ctx)
+		require.NoError(t, err)
+		visible = append(visible, settings.WhiteLabelCustomGuide)
+	})
+	guide, err := svc.SaveGuideSettings(ctx, guideChaptersOf("## Example"), 0)
+	require.NoError(t, err)
+	withdrawn, err := svc.ResetGuideSettings(ctx, guide.Version)
+	require.NoError(t, err)
+	public, err := svc.GetPublicGuideSettings(ctx)
+	require.NoError(t, err)
+	require.Equal(t, GuideDisplayModeDisabled, public.DisplayMode)
+	require.Empty(t, public.Content)
+	admin, err := svc.GetGuideSettings(ctx)
+	require.NoError(t, err)
+	require.Equal(t, guide.Content, admin.Content)
+	require.Equal(t, guide.Chapters, admin.Chapters)
+	require.Len(t, admin.Revisions, 2)
+	_, err = svc.RestoreGuideSettings(ctx, guide.Version, withdrawn.Version)
+	require.NoError(t, err)
+	require.Equal(t, []bool{true, false, true}, visible)
+}
+
 func TestGuideSettingsSaveRestoreAndReset(t *testing.T) {
 	ctx := context.Background()
 	service := newGuideSettingService()

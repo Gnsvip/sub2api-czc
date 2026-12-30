@@ -89,7 +89,7 @@
       </template>
       <div class="flex flex-wrap items-center gap-4">
         <router-link to="/keys" class="btn btn-primary">{{ t('consoleGuide.keys') }}</router-link>
-        <a :href="docUrl" class="text-primary-700 hover:underline dark:text-primary-300">{{ t('consoleGuide.full') }}</a>
+        <a v-if="docUrl" :href="docUrl" class="text-primary-700 hover:underline dark:text-primary-300">{{ t('consoleGuide.full') }}</a>
       </div>
       <details :open="!canImport" class="mt-6 border-t border-gray-200 pt-4 dark:border-dark-700">
         <summary class="cursor-pointer font-medium">{{ t('consoleGuide.manual') }}</summary>
@@ -119,7 +119,7 @@ const router = useRouter()
 const app = useAppStore()
 const { t } = useI18n()
 const canImport = computed(() => !app.cachedPublicSettings?.hide_ccs_import_button)
-const docUrl = computed(() => resolveDocumentationUrl(app.docUrl))
+const docUrl = computed(() => resolveDocumentationUrl(app.docUrl, app))
 const endpoint = computed(() => {
   const base = resolveApiEndpointFromSettings(app.cachedPublicSettings)
   return base === window.location.origin ? base + '/v1' : base

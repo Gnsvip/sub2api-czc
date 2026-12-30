@@ -10,6 +10,7 @@ export default {
       title: '稳定接入',
       subtitle: '全球顶级大模型',
       welcome: '欢迎使用 {site} API',
+      siteLead: '在控制台创建 API 密钥，选择适合项目的分组。使用本站的接入地址，即可在命令行工具或应用中调用分组支持的模型。',
       lead: '一个 API Key 即可调用分组内的 Claude、ChatGPT、Gemini、Grok 等模型。每 $1 站内额度按 ¥1 计价，用多少付多少，充值余额永不过期。',
       creditRate: '¥1 = $1 计价',
       payAsYouGo: '按量计费',

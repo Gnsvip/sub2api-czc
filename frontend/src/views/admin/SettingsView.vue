@@ -6492,7 +6492,27 @@
 	                <Toggle v-model="form.backend_mode_enabled" />
 	              </div>
 
-	              <div class="grid grid-cols-1 gap-6 md:grid-cols-2">
+              <div class="flex items-center justify-between gap-4">
+                <div>
+                  <label for="white-label-toggle" class="text-sm font-medium text-gray-900 dark:text-white">
+                    {{ t("admin.settings.site.whiteLabel") }}
+                  </label>
+                  <p id="white-label-hint" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.site.whiteLabelHint") }}
+                  </p>
+                  <p v-if="whiteLabelPending" class="mt-1 text-xs text-amber-700 dark:text-amber-300" role="status">
+                    {{ t(form.white_label_enabled ? "admin.settings.site.whiteLabelEnable" : "admin.settings.site.whiteLabelDisable") }}
+                  </p>
+                </div>
+                <Toggle
+                  id="white-label-toggle"
+                  v-model="form.white_label_enabled"
+                  aria-describedby="white-label-hint"
+                  :disabled="saving || loadFailed"
+                />
+              </div>
+
+              <div class="grid grid-cols-1 gap-6 md:grid-cols-2">
                 <div>
                   <label
                     class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
@@ -6753,7 +6773,7 @@
                   :placeholder="t('admin.settings.site.contactInfoPlaceholder')"
                 />
                 <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
-                  {{ t("admin.settings.site.contactInfoHint") }}
+                  {{ t(form.white_label_enabled ? "admin.settings.site.whiteLabelContactHint" : "admin.settings.site.contactInfoHint") }}
                 </p>
               </div>
 
@@ -6771,7 +6791,7 @@
                   :placeholder="t('admin.settings.site.docUrlPlaceholder')"
                 />
                 <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
-                  {{ t("admin.settings.site.docUrlHint") }}
+                  {{ t(form.white_label_enabled ? "admin.settings.site.whiteLabelDocHint" : "admin.settings.site.docUrlHint") }}
                 </p>
               </div>
 
@@ -6890,12 +6910,18 @@
             >
               <span>
                 <span class="block text-lg font-semibold text-gray-900 dark:text-white">{{ t("admin.settings.guideEditor.sectionTitle") }}</span>
-                <span class="mt-1 block text-sm text-gray-500 dark:text-gray-400">{{ t("admin.settings.guideEditor.sectionHint") }}</span>
+                <span class="mt-1 block text-sm text-gray-500 dark:text-gray-400">
+                  {{ t(whiteLabelProtected ? "admin.settings.guideEditor.whiteLabelSectionHint" : "admin.settings.guideEditor.sectionHint") }}
+                </span>
               </span>
               <Icon :name="guideEditorOpen ? 'chevronUp' : 'chevronDown'" size="sm" class="shrink-0 text-gray-400" />
             </button>
             <div v-show="guideEditorOpen" id="settings-guide-editor" class="border-t border-gray-100 p-4 dark:border-dark-700 sm:p-6">
-              <GuideEditor v-if="guideEditorLoaded" />
+              <GuideEditor
+                v-if="guideEditorLoaded && !loadFailed"
+                :white-label="whiteLabelProtected"
+                :white-label-pending="whiteLabelPending"
+              />
             </div>
           </section>
 
@@ -9954,6 +9980,7 @@ type SettingsForm = Omit<
   | "openai_oauth_scheduling_rate_multiplier"
 > & {
   /** Form always binds a concrete boolean (SystemSettings marks this optional). */
+  white_label_enabled: boolean;
   channel_monitor_hide_throughput: boolean;
   channel_monitor_show_quota: boolean;
   channel_monitor_hide_user_ranking: boolean;
@@ -10041,6 +10068,7 @@ const form = reactive<SettingsForm>({
   default_subscriptions: [],
   force_email_on_third_party_signup: false,
   default_user_rpm_limit: 0,
+  white_label_enabled: false,
   site_name: "Sub2API",
   site_logo: "",
   site_subtitle: "Subscription to API Conversion Platform",
@@ -10325,6 +10353,14 @@ function applyCaptchaSelection(provider: CaptchaProviderSelection | null): void 
   form.tencent_captcha_enabled = provider === "tencent";
   form.aliyun_captcha_enabled = provider === "aliyun";
 }
+
+// Hide the bundled guide as soon as white label is selected. Only expose it
+// again after the server confirms that the setting has been switched off.
+const savedWhiteLabel = ref(false);
+const whiteLabelPending = computed(() => form.white_label_enabled !== savedWhiteLabel.value);
+const whiteLabelProtected = computed(() =>
+  loadFailed.value || form.white_label_enabled || savedWhiteLabel.value,
+);
 
 // Keep the settings API representation as user IDs; the selector displays emails.
 const riskControlAllowlistedUserIds = computed<number[]>({
@@ -11383,6 +11419,7 @@ async function loadSettings() {
         (form as Record<string, unknown>)[key] = value;
       }
     }
+    savedWhiteLabel.value = form.white_label_enabled;
     form.cc_switch_download_enabled =
       settings.cc_switch_download_enabled ?? !settings.hide_ccs_import_button;
     // For this optional override, null explicitly selects per-account rates.
@@ -11866,6 +11903,8 @@ async function saveSettings() {
       default_subscriptions: normalizedDefaultSubscriptions,
       force_email_on_third_party_signup: form.force_email_on_third_party_signup,
       default_user_rpm_limit: form.default_user_rpm_limit,
+      // An unrelated save from an older admin tab must not disable white label.
+      ...(whiteLabelPending.value && { white_label_enabled: form.white_label_enabled }),
       site_name: form.site_name,
       site_logo: form.site_logo,
       site_subtitle: form.site_subtitle,
@@ -12222,6 +12261,7 @@ async function saveSettings() {
         (form as Record<string, unknown>)[key] = value;
       }
     }
+    savedWhiteLabel.value = form.white_label_enabled;
     rememberSecuritySwitches();
     if (updated.openai_oauth_scheduling_rate_multiplier === null) {
       form.openai_oauth_scheduling_rate_multiplier = null;

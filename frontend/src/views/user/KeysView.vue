@@ -1102,6 +1102,7 @@
       :show="showUseKeyModal"
       :api-key="selectedKey?.key || ''"
       :base-url="displayApiEndpoint"
+      :site-name="exportSiteName"
       :platform="selectedKey?.group?.platform || null"
       :claude-code-only="selectedKey?.group?.claude_code_only || false"
       :allow-messages-dispatch="selectedKey?.group?.allow_messages_dispatch || false"
@@ -1230,6 +1231,7 @@
 	import { useClipboard } from '@/composables/useClipboard'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { resolveApiEndpointFromSettings } from '@/utils/apiEndpoint'
+import { isWhiteLabel, publicSiteSettings } from '@/utils/whiteLabel'
 import { getLocale } from '@/i18n'
 import { useLocalizedGroups } from '@/composables/useLocalizedGroups'
 
@@ -1458,7 +1460,10 @@ const ccsClientOptions = computed(() => {
 const selectedKey = ref<ApiKey | null>(null)
 const copiedKeyId = ref<number | null>(null)
 const groupSelectorKeyId = ref<number | null>(null)
-const publicSettings = ref<PublicSettings | null>(null)
+const publicSettings = ref<PublicSettings | null>(appStore.cachedPublicSettings ?? null)
+const exportSiteName = computed(() => isWhiteLabel(publicSettings.value)
+  ? publicSettings.value?.site_name?.trim() || 'Sub2API'
+  : undefined)
 // Follows the current domain when the admin enabled api_base_url_follow_host.
 const displayApiEndpoint = computed(() => resolveApiEndpointFromSettings(publicSettings.value))
 // Show the chip when an endpoint was configured, or when the admin explicitly
@@ -1728,7 +1733,7 @@ const loadUserGroupRates = async () => {
 
 const loadPublicSettings = async () => {
   try {
-    publicSettings.value = await authAPI.getPublicSettings()
+    publicSettings.value = publicSiteSettings(await authAPI.getPublicSettings())
   } catch (error) {
     console.error('Failed to load public settings:', error)
   }
@@ -2107,6 +2112,7 @@ const executeCcsImport = (row: ApiKey, clientType: CcSwitchClientType) => {
     platform,
     clientType,
     providerName,
+    whiteLabel: isWhiteLabel(publicSettings.value),
     apiKey: row.key,
     usageScript
   })

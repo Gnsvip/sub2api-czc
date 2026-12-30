@@ -246,7 +246,7 @@ const user = computed(() => authStore.user)
 const dropdownOpen = ref(false)
 const dropdownRef = ref<HTMLElement | null>(null)
 const contactInfo = computed(() => appStore.contactInfo)
-const docUrl = computed(() => resolveDocumentationUrl(appStore.docUrl))
+const docUrl = computed(() => resolveDocumentationUrl(appStore.docUrl, appStore))
 const avatarUrl = computed(() => user.value?.avatar_url?.trim() || '')
 const headerBalance = computed(() => displayAvailableBalance(user.value))
 

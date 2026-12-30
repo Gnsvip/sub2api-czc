@@ -42,7 +42,8 @@
             <Icon name="book" size="md" />
           </a>
           <a
-            href="/guide#support"
+            v-if="contactUrl"
+            :href="contactUrl"
             class="flex h-10 w-10 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 dark:text-dark-400 dark:hover:bg-dark-800"
             :title="t('home.contact')"
             :aria-label="t('home.contact')"
@@ -86,6 +87,10 @@
     </main>
 
     <footer class="min-w-0 border-t border-gray-200 px-4 py-5 text-center text-sm text-gray-500 [overflow-wrap:anywhere] sm:px-6 dark:border-dark-800 dark:text-dark-400">
+      <div v-if="siteContact" id="contact" class="mb-4" tabindex="-1">
+        <h2 class="font-semibold">{{ t('home.contact') }}</h2>
+        <p class="mt-1 whitespace-pre-wrap">{{ siteContact }}</p>
+      </div>
       &copy; {{ currentYear }} {{ siteName }}
     </footer>
   </div>
@@ -96,10 +101,10 @@
         <div class="brand"><img :src="siteLogo || '/logo.svg'" alt="" />{{ siteName }}</div>
         <nav>
           <a href="#quick">{{ t('home.docs') }}</a>
-          <a :href="docUrl" target="_blank" rel="noopener noreferrer">{{ t('home.tutorial') }}</a>
+          <a v-if="docUrl" :href="docUrl" target="_blank" rel="noopener noreferrer">{{ t('home.tutorial') }}</a>
           <a href="#services">{{ t('home.stage.services') }}</a>
           <a href="#help">{{ t('home.stage.help') }}</a>
-          <a href="/guide#support">{{ t('home.contact') }}</a>
+          <a v-if="contactUrl" :href="contactUrl">{{ t('home.contact') }}</a>
         </nav>
         <div class="actions">
           <div class="tools">
@@ -120,12 +125,12 @@
         <div class="copy">
           <div class="eyebrow">{{ t('home.stage.welcome', { site: siteDomain || siteName }) }}</div>
           <h1>{{ t('home.stage.title') }} <span>{{ t('home.stage.subtitle') }}</span></h1>
-          <p>{{ t('home.stage.lead') }}</p>
+          <p>{{ showMainSite ? t('home.stage.lead') : t('home.stage.siteLead') }}</p>
           <div class="buttons">
             <router-link class="start" :to="primaryDestination">
               {{ primaryLabel }} <Icon name="arrowRight" />
             </router-link>
-            <a :href="docUrl" target="_blank" rel="noopener noreferrer"><Icon name="book" />{{ t('home.tutorial') }}</a>
+            <a v-if="docUrl" :href="docUrl" target="_blank" rel="noopener noreferrer"><Icon name="book" />{{ t('home.tutorial') }}</a>
           </div>
           <ul class="benefits">
             <li v-for="key in benefits" :key="key">
@@ -182,7 +187,11 @@
           <summary>{{ t('home.stage.' + question) }} <Icon name="chevronDown" size="sm" /></summary>
           <p>{{ t('home.stage.' + answer) }}</p>
         </details>
-        <a class="guide" :href="docUrl" target="_blank" rel="noopener noreferrer">{{ t('home.stage.guide') }} <Icon name="arrowRight" /></a>
+        <a v-if="docUrl" class="guide" :href="docUrl" target="_blank" rel="noopener noreferrer">{{ t('home.stage.guide') }} <Icon name="arrowRight" /></a>
+        <div v-if="siteContact" id="contact" class="mt-9 border-t border-gray-200 pt-6 text-center dark:border-dark-700" tabindex="-1">
+          <h3 class="font-semibold">{{ t('home.contact') }}</h3>
+          <p class="mx-auto mt-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{{ siteContact }}</p>
+        </div>
       </div>
     </section>
     <footer class="wrap">
@@ -212,10 +221,15 @@ const appStore = useAppStore()
 
 // Site settings - directly from appStore (already initialized from injected config)
 const siteName = computed(() => appStore.cachedPublicSettings?.site_name || appStore.siteName || 'Sub2API')
-const siteDomain = computed(() => siteName.value.trim().toLowerCase() === 'aifxo' ? 'aifxo.com' : '')
+const showMainSite = computed(() => appStore.publicSettingsLoaded && !appStore.whiteLabelEnabled)
+const siteDomain = computed(() => showMainSite.value && siteName.value.trim().toLowerCase() === 'aifxo' ? 'aifxo.com' : '')
 const siteLogo = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.site_logo || appStore.siteLogo || '', { allowRelative: true, allowDataUrl: true }))
 const siteSubtitle = computed(() => appStore.cachedPublicSettings?.site_subtitle || 'AI API Gateway Platform')
-const docUrl = computed(() => resolveDocumentationUrl(appStore.cachedPublicSettings?.doc_url ?? appStore.docUrl))
+const docUrl = computed(() => resolveDocumentationUrl(appStore.cachedPublicSettings?.doc_url ?? appStore.docUrl, appStore))
+const siteContact = computed(() => appStore.publicSettingsLoaded && appStore.whiteLabelEnabled
+  ? appStore.contactInfo.trim()
+  : '')
+const contactUrl = computed(() => showMainSite.value ? '/guide#support' : siteContact.value ? '#contact' : '')
 const homeContent = computed(() => appStore.cachedPublicSettings?.home_content || '')
 const hasHomeContent = computed(() => homeContent.value.trim().length > 0)
 const compactHomeEnabled = computed(() => appStore.cachedPublicSettings?.compact_home_enabled === true)
@@ -244,18 +258,19 @@ const primaryLabel = computed(() => {
   return canRegister.value ? t('home.registerNow') : t('home.login')
 })
 const brands = [['anthropic', 'Claude'], ['openai', 'ChatGPT'], ['gemini', 'Gemini'], ['grok', 'Grok']]
-const benefits = ['creditRate', 'payAsYouGo', 'noExpiry', 'failover'] as const
+const benefits = computed(() => showMainSite.value
+  ? ['creditRate', 'payAsYouGo', 'noExpiry', 'failover']
+  : ['connect', 'switch', 'usage', 'failover'])
 const features = [
   { key: 'connect', icon: 'terminal' }, { key: 'switch', icon: 'sparkles' },
   { key: 'failover', icon: 'refresh' }, { key: 'usage', icon: 'creditCard' }
 ] as const
-const questions = [
-  ['pricingQuestion', 'pricingAnswer'],
+const questions = computed(() => [
+  ...(showMainSite.value ? [['pricingQuestion', 'pricingAnswer']] : []),
   ['personalQuestion', 'personalAnswer'],
-  ['providerQuestion', 'providerAnswer'],
-  ['balanceQuestion', 'balanceAnswer'],
+  ...(showMainSite.value ? [['providerQuestion', 'providerAnswer'], ['balanceQuestion', 'balanceAnswer']] : []),
   ['q1', 'a1'], ['q2', 'a2'], ['q3', 'a3']
-] as const
+])
 const selected = ref(0)
 const endpoint = computed(() => resolveApiEndpointFromSettings(appStore.cachedPublicSettings))
 const snippets = computed(() => {

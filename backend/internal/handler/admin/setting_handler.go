@@ -265,6 +265,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		HomeContent:                                            settings.HomeContent,
 		CompactHomeEnabled:                                     settings.CompactHomeEnabled,
 		HideCcsImportButton:                                    settings.HideCcsImportButton,
+		WhiteLabelEnabled:                                      settings.WhiteLabelEnabled,
 		CCSwitchDownloadEnabled:                                settings.CCSwitchDownloadEnabled,
 		CCSwitchDownloadURL:                                    settings.CCSwitchDownloadURL,
 		PurchaseSubscriptionEnabled:                            settings.PurchaseSubscriptionEnabled,

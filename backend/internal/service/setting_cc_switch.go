@@ -44,11 +44,15 @@ func (s *SettingService) GetCCSwitchDownloadSettings(ctx context.Context) (enabl
 	}
 	settings, err := s.settingRepo.GetMultiple(ctx, []string{
 		SettingKeyCCSwitchDownloadEnabled, SettingKeyCCSwitchDownloadURL, SettingKeyHideCcsImportButton,
+		SettingKeyWhiteLabelEnabled,
 	})
 	if err != nil || !ccSwitchDownloadEnabled(settings) {
 		return false, "", err
 	}
 	customURL = strings.TrimSpace(settings[SettingKeyCCSwitchDownloadURL])
+	if isTrueSettingValue(settings[SettingKeyWhiteLabelEnabled]) && hasBundledBrand(customURL) {
+		return false, "", nil
+	}
 	if err := ValidateCCSwitchDownloadURL(customURL); err != nil {
 		return false, "", err
 	}

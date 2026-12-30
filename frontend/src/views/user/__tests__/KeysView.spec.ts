@@ -321,13 +321,21 @@ describe('user KeysView column settings', () => {
     try {
       const importButton = getButtonByText(wrapper, 'keys.importToCcSwitch')
       await importButton.trigger('click')
-      expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
+      const dialog = wrapper.get('[role="dialog"]')
+      expect(dialog.text().includes('consoleGuide.codexEnableHint')).toBe(platform === 'openai')
+      if (platform === 'openai') {
+        expect(dialog.find('figure img').exists()).toBe(false)
+        await getButtonByText(wrapper, 'consoleGuide.showExample').trigger('click')
+        expect(dialog.get('figure img').attributes('src')).toContain('cc-enable-codex')
+        expect(dialog.get('figcaption').text()).toContain('consoleGuide.enableCodex')
+      }
       await wrapper.get('[data-test="close-dialog"]').trigger('click')
       expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
       expect(open).not.toHaveBeenCalled()
 
       await importButton.trigger('click')
       expect(wrapper.get('[role="dialog"]').find('select').exists()).toBe(false)
+      expect(wrapper.find('[role="dialog"] figure img').exists()).toBe(false)
       if (platform === 'openai') {
         const recommended = 'keys.ccsClientSelect.recommended'
         expect(getButtonByText(wrapper, 'keys.ccsClientSelect.codexHttp').text()).toContain(recommended)
@@ -385,6 +393,7 @@ describe('user KeysView column settings', () => {
       const dialogText = wrapper.get('[role="dialog"]').text()
       expect(dialogText).toContain('keys.ccsClientSelect.claudeCode')
       expect(dialogText).toContain('keys.ccsClientSelect.codexHttp')
+      expect(dialogText).toContain('consoleGuide.codexEnableHint')
       expect(dialogText).toContain('keys.ccsClientSelect.geminiCli')
       expect(dialogText).not.toContain('keys.ccsClientSelect.codexWebSocket')
       expect(dialogText).not.toContain('keys.ccsClientSelect.recommended')

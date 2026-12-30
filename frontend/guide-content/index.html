@@ -55,13 +55,13 @@
   <a class="btn primary" href="https://www.aifxo.com/keys" target="_blank" rel="noopener noreferrer">打开 API 密钥页 ↗</a>
 </div>
 <ol>
-  <li>在运行 Codex 的电脑上安装并打开 <strong>CC Switch</strong>。已安装的用户直接打开即可。</li>
+  <li>在运行 Codex 的电脑上安装并打开 <strong>CC Switch</strong>。<strong>使用 CC Switch 4.0.64 及以上版本，请先在「应用」中启用 Codex。</strong></li>
   <li>在本站「API 密钥」页找到 <strong>GPT 分组</strong>的密钥，点击同一行的<strong>「导入到 CCS」</strong>。还没有密钥？先<a href="#start-key">创建密钥</a>。</li>
   <li>在「选择 Codex 传输方式」中点击 <strong>Codex CLI (HTTP)</strong>。桌面版和插件也选这一项，无需另装 CLI。</li>
   <li>允许浏览器打开 CC Switch，核对供应商为 <strong>AIFXO</strong>、接口域名为 <code>api.aifxo.com</code>。若有「导入后立即切换到这个供应商」开关，打开后点击「导入」。</li>
   <li>在 CC Switch 左侧选择 <strong>Codex</strong>。确认 AIFXO 显示<strong>「使用中」</strong>。若还未启用，点击该行的「切换」。</li>
 </ol>
-<div data-gallery="site-cc-import,cc-active" data-captions="找到 GPT 分组的密钥，点击同一行的「导入到 CCS」|在 CC Switch 的 Codex 页面确认 AIFXO 显示「使用中」"></div>
+<div data-gallery="cc-enable-codex,site-cc-import,cc-active" data-captions="点击左下角的「应用」，打开 Codex 右侧的开关|找到 GPT 分组的密钥，点击同一行的「导入到 CCS」|在 CC Switch 的 Codex 页面确认 AIFXO 显示「使用中」"></div>
 <h2 id="codex-check">3. 重启 Codex 并验证</h2>
 <p>重新打开 ChatGPT 中的 Codex、编辑器插件或 CLI。新建任务，发送「请只回复 OK」。收到回复后，在本站<a href="https://www.aifxo.com/usage" target="_blank" rel="noopener noreferrer">使用记录</a>中核对刚才的密钥、时间和模型。</p>
 <p class="note"><strong>查到对应请求就已接入成功。</strong>即使模型列表显示「自定义」，也无需再改配置文件。</p>
@@ -98,10 +98,11 @@
 <div class="tab-panel" id="tools-switch-panel">
 <h2 id="tools-switch">CC Switch</h2><p>先从 <a href="https://ccswitch.io/zh/" target="_blank" rel="noopener noreferrer">CC Switch 官网</a>下载安装并打开。</p>
 <h3 id="tools-cc-import">从网站一键导入（推荐）</h3>
+<p>使用 CC Switch 4.0.64 及以上版本，请先在「应用」中启用 Codex。</p>
 <p>打开本站<a href="https://www.aifxo.com/keys" target="_blank" rel="noopener noreferrer">API 密钥页</a>，在目标密钥所在行点击<strong>「导入到 CCS」</strong>。接入 Codex 时，使用 GPT 分组或支持 Codex 的混合分组密钥，选择 <strong>Codex CLI (HTTP)</strong>。</p>
 <p>允许浏览器打开 CC Switch，核对并导入 AIFXO。确认对应客户端下的 AIFXO 显示「使用中」后，重启客户端并验证请求。</p>
 <div class="actions"><a class="btn primary" href="#codex-cc">查看 Codex 一键配置步骤 →</a><a href="#usage-cc">配置额度查询 →</a></div>
-<div data-gallery="site-cc-import,cc-active" data-captions="在 GPT 分组的密钥所在行点击「导入到 CCS」|导入后在 Codex 下确认 AIFXO 处于使用中"></div>
+<div data-gallery="cc-enable-codex,site-cc-import,cc-active" data-captions="点击左下角的「应用」，打开 Codex 右侧的开关|在 GPT 分组的密钥所在行点击「导入到 CCS」|导入后在 Codex 下确认 AIFXO 处于使用中"></div>
 <h3 id="tools-cc-manual">无法一键导入时，在 CC Switch 中添加供应商</h3><ol><li>左侧选择 <strong>Codex</strong>，点击右上角「添加供应商」。已有 AIFXO 配置时，点击该行的编辑图标。</li><li>名称填写 <strong>AIFXO</strong>；官网链接填写 <code>https://www.aifxo.com/</code>。</li><li>填入自己的本站 API Key。按下图界面，API 请求地址填写 <code>https://api.aifxo.com/v1</code>。</li><li>需要时点击「获取模型列表」，选择当前 Key 可用的模型，保存并启用 AIFXO 配置。</li><li>重启 Codex，发送短消息，再到本站使用记录确认请求。</li></ol><div data-gallery="cc-add,cc-fields" data-captions="左侧选择 Codex，点击添加供应商；已有配置可点编辑图标|填写官网链接、本站 API Key 和 API 请求地址，然后保存。此图为已有 AIFXO 配置的编辑页"></div><p class="note">官网链接用于打开网页，API 请求地址用于调用模型。客户端自动补 /v1 时只填 <code>https://api.aifxo.com</code>。<strong class="important-text">最终请求不能出现 <code>/v1/v1</code>。</strong></p>
 </div>
 <div class="tab-panel" id="tools-aifxo-panel" hidden>

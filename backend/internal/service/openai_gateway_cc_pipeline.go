@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
@@ -49,13 +50,17 @@ func (f *flushBeforeUpstreamRead) Read(p []byte) (int, error) {
 
 // newUpstreamSSEScanner 构造读取上游 SSE 流的行扫描器，按配置放大单行上限。
 func (s *OpenAIGatewayService) newUpstreamSSEScanner(r io.Reader) *bufio.Scanner {
+	return newBoundedUpstreamSSEScanner(r, s.cfg)
+}
+
+func newBoundedUpstreamSSEScanner(r io.Reader, cfg *config.Config) *bufio.Scanner {
 	scanner := bufio.NewScanner(r)
 	maxLineSize := defaultMaxLineSize
-	if s.cfg != nil && s.cfg.Gateway.MaxLineSize > 0 {
-		maxLineSize = s.cfg.Gateway.MaxLineSize
+	if cfg != nil && cfg.Gateway.MaxLineSize > 0 {
+		maxLineSize = cfg.Gateway.MaxLineSize
 	}
 	scanner.Buffer(make([]byte, 0, 64*1024), maxLineSize)
-	scanner.Split(newBoundedSSESplit(s.cfg, maxLineSize, nil))
+	scanner.Split(newBoundedSSESplit(cfg, maxLineSize, nil))
 	return scanner
 }
 
@@ -69,6 +74,9 @@ func (s *OpenAIGatewayService) newStreamHeaderWriter(c *gin.Context, upstream ht
 			return
 		}
 		headersWritten = true
+		if c.GetBool(geminiCompatHeartbeatKey) && gatewaySSEStarted(c) {
+			return
+		}
 		if s.responseHeaderFilter != nil {
 			responseheaders.WriteFilteredHeaders(c.Writer.Header(), upstream, s.responseHeaderFilter)
 		}
@@ -284,7 +292,7 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
 	}
-	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+	resp, err := s.doChatUpstreamWithGeminiHeartbeat(c, upstreamReq, proxyURL, account)
 	if err != nil {
 		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
 	}
@@ -373,7 +381,8 @@ func (s *OpenAIGatewayService) scanCCStream(
 	// 读间隔上限：上游返回 200 后挂住 SSE（不发数据也不断连）时结束读取，
 	// 与原生 Responses / Chat 流路径共用 gateway.stream_data_interval_timeout。
 	streamInterval := anthropicNativeStreamInterval(s.cfg)
-	if streamInterval <= 0 {
+	heartbeat := geminiCompatHeartbeatInterval(c, s.cfg)
+	if streamInterval <= 0 && heartbeat <= 0 {
 		for scanner.Scan() {
 			if handleLine(scanner.Text()) {
 				break
@@ -383,6 +392,7 @@ func (s *OpenAIGatewayService) scanCCStream(
 	} else {
 		pump := newAnthropicNativeLinePump(scanner, streamInterval, s.cfg)
 		defer pump.stop()
+		pump.enableHeartbeat(heartbeat, func() bool { return writeGeminiCompatHeartbeat(c) })
 		for {
 			line, rerr := pump.next()
 			if rerr != nil {
@@ -391,8 +401,17 @@ func (s *OpenAIGatewayService) scanCCStream(
 				}
 				break
 			}
+			// Converted Responses events are emitted as complete SSE frames.
+			// Ignored upstream comments must not suppress our downstream beat.
+			var before int
+			if heartbeat > 0 {
+				before = c.Writer.Size()
+			}
 			if handleLine(line) {
 				break
+			}
+			if heartbeat > 0 && c.Writer.Size() != before {
+				pump.resetHeartbeat()
 			}
 		}
 	}

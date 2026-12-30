@@ -154,7 +154,15 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAI(
 		}
 		requestIDHeader = idHeader
 
-		resp, err = s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
+		resp, err = func() (*http.Response, error) {
+			// Some OAuth calls request SSE from Gemini but return JSON to the
+			// client. Only the downstream protocol permits emitting comments.
+			if clientStream {
+				stop := startGeminiCompatHeartbeat(c, s.cfg)
+				defer stop()
+			}
+			return s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
+		}()
 		if err != nil {
 			return nil, s.handleUpstreamTransportError(ctx, c, account, err)
 		}
@@ -218,7 +226,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAI(
 	if requestID == "" {
 		requestID = resp.Header.Get("x-goog-request-id")
 	}
-	if requestID != "" {
+	if requestID != "" && !c.Writer.Written() {
 		c.Header("x-request-id", requestID)
 	}
 
@@ -563,14 +571,16 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 	isOAuth bool,
 	opts geminiOpenAIForwardOptions,
 ) (*geminiStreamResult, error) {
-	if s.responseHeaderFilter != nil {
-		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	if !gatewaySSEStarted(c) {
+		if s.responseHeaderFilter != nil {
+			responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+		}
+		c.Writer.Header().Set("Content-Type", "text/event-stream")
+		c.Writer.Header().Set("Cache-Control", "no-cache")
+		c.Writer.Header().Set("Connection", "keep-alive")
+		c.Writer.Header().Set("X-Accel-Buffering", "no")
+		c.Writer.WriteHeader(http.StatusOK)
 	}
-	c.Writer.Header().Set("Content-Type", "text/event-stream")
-	c.Writer.Header().Set("Cache-Control", "no-cache")
-	c.Writer.Header().Set("Connection", "keep-alive")
-	c.Writer.Header().Set("X-Accel-Buffering", "no")
-	c.Writer.WriteHeader(http.StatusOK)
 
 	flusher, ok := c.Writer.(http.Flusher)
 	if !ok {
@@ -613,7 +623,9 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 		return false
 	}
 
+	var pump *anthropicNativeLinePump
 	emitResponsesEvents := func(responsesEvents []apicompat.ResponsesStreamEvent) bool {
+		before := c.Writer.Size()
 		for _, resEvt := range responsesEvents {
 			if opts.protocol == geminiOpenAIProtocolResponses {
 				payload, err := json.Marshal(resEvt)
@@ -655,6 +667,9 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 			}
 		}
 		flusher.Flush()
+		if pump != nil && c.Writer.Size() > before {
+			pump.resetHeartbeat()
+		}
 		return false
 	}
 
@@ -711,9 +726,32 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 		return disconnected
 	}
 
-	reader := newBoundedSSELineReader(resp.Body, s.cfg)
+	var readLine func() (string, error)
+	if interval := geminiCompatHeartbeatInterval(c, s.cfg); interval > 0 {
+		// Keep all writes on this goroutine, between complete converted SSE
+		// events. Upstream comments alone do not keep the downstream alive.
+		// Preserve the existing native stream's lack of a fixed read deadline.
+		pump = newAnthropicNativeLinePump(newBoundedUpstreamSSEScanner(resp.Body, s.cfg), 0, s.cfg)
+		defer pump.stop()
+		pump.enableHeartbeat(interval, func() bool {
+			if !writeGeminiCompatHeartbeat(c) {
+				clientDisconnect = true
+				_ = resp.Body.Close()
+				return false
+			}
+			return true
+		})
+		// The upstream HTTP request already carries ctx. Process buffered
+		// usage before its read error, even if the client just disconnected.
+		readLine = pump.next
+	} else {
+		readLine = newBoundedSSELineReader(resp.Body, s.cfg).ReadLineString
+	}
 	for {
-		line, err := reader.ReadLineString()
+		line, err := readLine()
+		if clientDisconnect && err != nil {
+			return streamResult(), nil
+		}
 		if len(line) > 0 {
 			trimmed := strings.TrimRight(line, "\r\n")
 			if strings.HasPrefix(trimmed, "data:") {
@@ -736,10 +774,15 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 						if fr := extractGeminiFinishReason(geminiResp); fr != "" {
 							finishReason = fr
 						}
-						grounding.Observe(geminiResp)
 						if u := counters.observe(rawBytes); u != nil {
 							usage = *u
 						}
+						if clientDisconnect {
+							// A failed heartbeat closed the body. Keep accounting for
+							// already queued usage, without emitting or saving more events.
+							continue
+						}
+						grounding.Observe(geminiResp)
 
 						for _, part := range extractGeminiParts(geminiResp) {
 							if text, ok := part["text"].(string); ok && isGeminiThoughtPart(part) {

@@ -368,8 +368,9 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 	// 启用时由行泵 goroutine 读上游，flush 改在本 goroutine 的读循环里做，
 	// 不能再挂在上游 Read 上（否则与写客户端并发）。
 	streamInterval := anthropicNativeStreamInterval(s.cfg)
+	heartbeat := geminiCompatHeartbeatInterval(c, s.cfg)
 	var upstreamBody io.Reader = &flushBeforeUpstreamRead{r: resp.Body, flush: flushToClient}
-	if streamInterval > 0 {
+	if streamInterval > 0 || heartbeat > 0 {
 		upstreamBody = resp.Body
 	}
 	scanner := s.newUpstreamSSEScanner(upstreamBody)
@@ -437,7 +438,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 	}
 
 	var scanErr error
-	if streamInterval <= 0 {
+	if streamInterval <= 0 && heartbeat <= 0 {
 		for scanner.Scan() {
 			handleLine(scanner.Text())
 		}
@@ -445,6 +446,19 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 	} else {
 		pump := newAnthropicNativeLinePump(scanner, streamInterval, s.cfg)
 		defer pump.stop()
+		frameOpen := false
+		pump.enableHeartbeat(heartbeat, func() bool {
+			if clientDisconnected || terminal.sawDone {
+				return false
+			}
+			// A comment with a trailing blank line would terminate a partially
+			// forwarded SSE event. Wait for the upstream event separator.
+			if frameOpen {
+				return true
+			}
+			clientDisconnected = !writeGeminiCompatHeartbeat(c)
+			return !clientDisconnected
+		})
 		for {
 			line, rerr := pump.next()
 			if rerr != nil {
@@ -454,6 +468,12 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				break
 			}
 			handleLine(line)
+			if heartbeat > 0 && clientOutputStarted {
+				frameOpen = line != ""
+				if !frameOpen {
+					pump.resetHeartbeat()
+				}
+			}
 			// 已到达的行处理完、即将等待上游时统一 flush，语义同 flushBeforeUpstreamRead。
 			if len(pump.events) == 0 {
 				flushToClient()

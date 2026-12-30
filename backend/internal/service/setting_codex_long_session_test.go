@@ -19,22 +19,24 @@ func TestCodexLongSessionPolicyAndMetrics(t *testing.T) {
 	svc := NewSettingService(repo, &config.Config{})
 	cfg, err := svc.GetCodexLongSession(ctx)
 	require.NoError(t, err)
-	require.Equal(t, CodexLongSessionPolicy{"smart", 10, 20, 50, 96}, cfg.ForGroup(17))
+	require.Equal(t, CodexLongSessionPolicy{Mode: "smart", StatsMiB: 10, SoftMiB: 60, HardMiB: 96, RecoveryMiB: 128, HistoryImagesEnabled: true, HistoryImagesMiB: 80, ForwardBudgetMiB: 512}, cfg.ForGroup(17))
 	fallback, err := (*SettingService)(nil).GetCodexLongSession(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "off", fallback.Global.Mode)
 	for _, p := range []CodexLongSessionPolicy{
-		{"bad", 1, 2, 3, 4}, {"smart", 0, 1, 2, 3}, {"smart", 2, 1, 2, 3}, {"smart", 1, 3, 2, 3}, {"observe", 1, 2, 3, 2}, {"off", 1, 2, 3, 97},
+		{Mode: "bad", StatsMiB: 1, SoftMiB: 2, HardMiB: 3, RecoveryMiB: 4}, {Mode: "smart", StatsMiB: 0, SoftMiB: 1, HardMiB: 2, RecoveryMiB: 3}, {Mode: "smart", StatsMiB: 2, SoftMiB: 1, HardMiB: 2, RecoveryMiB: 3}, {Mode: "smart", StatsMiB: 1, SoftMiB: 3, HardMiB: 2, RecoveryMiB: 3}, {Mode: "observe", StatsMiB: 1, SoftMiB: 2, HardMiB: 3, RecoveryMiB: 2}, {Mode: "off", StatsMiB: 1, SoftMiB: 2, HardMiB: 3, RecoveryMiB: 129},
+		{Mode: "smart", StatsMiB: 10, SoftMiB: 60, HardMiB: 97, RecoveryMiB: 128},
 	} {
 		require.Error(t, pairSettings(p).Validate())
 	}
-	cfg = pairSettings(CodexLongSessionPolicy{"observe", 10, 20, 50, 96})
-	cfg.Groups["21"] = CodexLongSessionPolicy{"smart", 1, 2, 3, 4}
+	cfg = pairSettings(CodexLongSessionPolicy{Mode: "observe", StatsMiB: 10, SoftMiB: 20, HardMiB: 50, RecoveryMiB: 96})
+	cfg.Groups["21"] = CodexLongSessionPolicy{Mode: "smart", StatsMiB: 1, SoftMiB: 2, HardMiB: 3, RecoveryMiB: 4}
 	require.NoError(t, svc.SetCodexLongSession(ctx, cfg))
 	got, err := svc.GetCodexLongSession(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "observe", got.ForGroup(17).Mode)
 	require.Equal(t, "smart", got.ForGroup(21).Mode)
+	require.Equal(t, cfg, got, "missing fields in stored policies must not inherit lossy processing or a new quota")
 	ws := svc.WithCodexWebSocketPolicy(ctx, 21, got.ForGroup(21))
 	require.True(t, CodexLongSessionActive(ws))
 	delete(cfg.Groups, "21")
@@ -73,5 +75,27 @@ func TestCodexLongSessionV2RequiresOneItemAndTerminal(t *testing.T) {
 		observeCodexCompactEvent(c, "response.completed", nil)
 		MarkCodexHTTPSuccess(c)
 		require.Equal(t, n == 1, CodexHTTPCompleted(ctx))
+	}
+}
+
+func TestCodexLongSessionSummaryMetadataIsOnlyAHint(t *testing.T) {
+	for _, tc := range []struct {
+		header, body string
+		skip         bool
+	}{
+		{`{"request_kind":"compaction"}`, `{}`, true},
+		{`{"request_kind":"turn"}`, `{}`, false},
+		{"", `{"client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"compaction\"}"}}`, true},
+		{"", `{"client_metadata":{"request_kind":"compaction"}}`, true},
+		{"", `{"client_metadata":{"x-codex-turn-state":"opaque"}}`, true},
+		{"", `{"client_metadata":{"compaction":{"trigger":"auto"}}}`, true},
+		{"", `{"client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"turn\"}"}}`, false},
+	} {
+		h := http.Header{}
+		if tc.header != "" {
+			h.Set("X-Codex-Turn-Metadata", tc.header)
+		}
+		require.Equal(t, tc.skip, ProtectCodexTurnMetadata(h, []byte(tc.body)))
+		require.False(t, IsCodexRecoveryEnvelope([]byte(tc.body), false))
 	}
 }

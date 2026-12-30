@@ -425,6 +425,12 @@ func NewOpenAIGatewayHandler(
 	}
 }
 
+// CanResizeCodexHistory checks all routable accounts before any image rewrite.
+// The selected account is checked again because the pool can change mid-turn.
+func (h *OpenAIGatewayHandler) CanResizeCodexHistory(ctx context.Context, groupID *int64) bool {
+	return h != nil && h.gatewayService != nil && h.gatewayService.CanResizeCodexHistory(ctx, groupID)
+}
+
 // Responses handles OpenAI Responses API endpoint
 // POST /openai/v1/responses
 func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
@@ -484,6 +490,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 
 	setOpsRequestContext(c, "", false)
 	sessionHashBody := body
+	originalImages := middleware2.CodexOriginalForReview(c)
+	if originalImages != nil {
+		sessionHashBody = originalImages
+	}
 	body, ok = h.normalizeOpenAIResponsesCompactRequest(c, reqLog, body)
 	if !ok {
 		return
@@ -609,7 +619,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	setOpsRequestContext(c, reqModel, reqStream)
 	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(reqStream, false)))
 
-	if decision := h.checkContentModeration(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, reqModel, body); decision != nil && !decision.Allowed {
+	reviewBody := body
+	if originalImages != nil {
+		reviewBody = originalImages
+	}
+	if decision := h.checkContentModeration(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, reqModel, reviewBody); decision != nil && !decision.Allowed {
 		h.openAIContentModerationError(c, decision)
 		return
 	}
@@ -817,7 +831,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	)
 	getRequestPayloadHash := func() string {
 		if !requestPayloadHashComputed {
-			requestPayloadHashValue = service.HashUsageRequestPayload(body)
+			// Optional previews may be skipped on a busy instance. Keep the
+			// same billing fingerprint for the same client payload either way.
+			hashBody := body
+			if service.CodexPolicyFromContext(c.Request.Context()).HistoryImagesEnabled && !nativeV2 && !legacyCompact {
+				hashBody = sessionHashBody
+			}
+			requestPayloadHashValue = service.HashUsageRequestPayload(hashBody)
 			requestPayloadHashComputed = true
 		}
 		return requestPayloadHashValue
@@ -964,6 +984,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			zap.Float64("load_skew", scheduleDecision.LoadSkew),
 		)
 		account := selection.Account
+		if originalImages != nil && !h.gatewayService.CanResizeCodexAccount(account) {
+			releaseCompositePoolSelection(selection)
+			h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "server_error", "The selected route no longer supports history previews.", streamStarted)
+			return
+		}
 		if videoRead && (!h.gatewayService.IsCodexVideoReadBridgeEnabled(selectionCtx, account, apiKey) || h.gatewayService.IsOpenAIOAuthRoutedToPlugin(account)) {
 			failedAccountIDs[account.ID] = struct{}{}
 			if selection.ReleaseFunc != nil {

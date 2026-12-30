@@ -50,6 +50,7 @@ type Metric = CodexLongSessionMetric | 'compact_rate'
 const sections = {
   traffic: ['requests', 'large_requests', 'soft_candidates', 'soft_hints', 'rejected_413', 'upstream_413', 'ws_rejected', 'duplicates', 'busy'],
   transfer: ['raw_bytes', 'decoded_bytes', 'ws_message_bytes', 'history_image_bytes', 'forwarded_bytes', 'transfer_before_bytes', 'transfer_saved_bytes', 'transfer_compressed', 'transfer_415'],
+  forwarding: ['history_images_reduced', 'history_images_saved_bytes', 'forward_busy', 'forward_too_large'],
   timing: ['avg_read_ms', 'avg_decode_ms', 'avg_queue_ms', 'avg_upload_ms', 'avg_compress_ms', 'avg_first_ms'],
   compaction: ['compact_attempts', 'compact_success', 'compact_failed', 'compact_rate', 'compact_pairs', 'compact_before_bytes', 'compact_after_bytes'],
   delta: ['delta_hit', 'delta_skip', 'delta_fallback', 'delta_failed', 'delta_saved_bytes']

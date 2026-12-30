@@ -1,6 +1,8 @@
 package middleware
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -8,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -30,6 +33,8 @@ type codexEntry struct {
 }
 
 type codexAdmission struct {
+	forwardBytes         int64
+	canResize            func(context.Context, *int64) bool
 	recovery, discarding chan struct{}
 	mu                   sync.Mutex
 	operations, windows  map[[32]byte]*codexEntry
@@ -114,6 +119,7 @@ func codexDigest(key *service.APIKey, kind, session, id string) [32]byte {
 }
 
 func rejectCodexSize(c *gin.Context) {
+	c.Header("X-Should-Retry", "false")
 	c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": gin.H{"type": "invalid_request_error", "code": "request_too_large", "message": recoveryMessage}})
 }
 
@@ -129,8 +135,11 @@ func codexPath(path string) (bool, bool) {
 
 // Install after authentication and before the first body-consuming middleware.
 // The proxy marker can only tighten a limit, never grant recovery or routing.
-func CodexLongSession(settings *service.SettingService, gatewayMax int64) gin.HandlerFunc {
+func CodexLongSession(settings *service.SettingService, gatewayMax int64, eligibleRoutes ...func(context.Context, *int64) bool) gin.HandlerFunc {
 	admission := newCodexAdmission()
+	if len(eligibleRoutes) == 1 {
+		admission.canResize = eligibleRoutes[0]
+	}
 	return func(c *gin.Context) {
 		r := c.Request
 		matched, explicit := codexPath(r.URL.Path)
@@ -138,7 +147,12 @@ func CodexLongSession(settings *service.SettingService, gatewayMax int64) gin.Ha
 			c.Next()
 			return
 		}
-		guarded := r.Header.Get(recoveryGuard) == "1"
+		guard := r.Header.Get(recoveryGuard)
+		// A legacy proxy must never silently acquire the upgraded limits.
+		if len(r.Header.Values(recoveryGuard)) > 1 {
+			guard = "1"
+		}
+		guarded := guard != ""
 		r.Header.Del(recoveryGuard)
 		key, ok := GetAPIKeyFromContext(c)
 		eligible := ok && key != nil && key.Group != nil && key.Group.Platform == service.PlatformOpenAI
@@ -164,7 +178,7 @@ func CodexLongSession(settings *service.SettingService, gatewayMax int64) gin.Ha
 			c.Next()
 			return
 		}
-		admission.http(c, key, p, official, explicit, guarded, gatewayMax)
+		admission.http(c, key, p, official, explicit, guard, gatewayMax)
 	}
 }
 
@@ -182,6 +196,50 @@ func ActivateSmallCodexTurn(c *gin.Context, model string) {
 	}
 	ctx := service.WithCodexLongSession(c.Request.Context(), p)
 	c.Request = c.Request.WithContext(service.WithCodexHTTPState(ctx, false, false))
+}
+
+const codexOriginalImagesKey = "codex_original_images_for_review"
+
+func CodexOriginalForReview(c *gin.Context) []byte {
+	original, _ := c.Get(codexOriginalImagesKey)
+	b, _ := original.([]byte)
+	return b
+}
+
+func codexImageRequestSafe(r *http.Request, body []byte) bool {
+	if !bytes.Contains(body, []byte("data:image/")) || !utf8.Valid(body) || r.URL.RawQuery != "" || len(r.Trailer) != 0 {
+		return false
+	}
+	if auth := r.Header.Get("Authorization"); auth != "" && !strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+		return false
+	}
+	for name := range r.Header {
+		k := strings.ToLower(name)
+		if strings.Contains(k, "signature") || strings.Contains(k, "digest") || strings.HasSuffix(k, "-sha256") ||
+			k == "content-md5" || k == "x-sub2api-first-token" || k == "x-codex-turn-state" {
+			return false
+		}
+	}
+	_, conflict := requestmodel.ConflictingField(r.Header.Get("Content-Type"), body)
+	return !conflict
+}
+
+// All guarded HTTP aliases use one instance counter. A group can impose
+// a tighter limit without spawning a separate pool for every key.
+func (a *codexAdmission) reserveForward(n, budget int64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if n > budget-a.forwardBytes {
+		return false
+	}
+	a.forwardBytes += n
+	return true
+}
+
+func (a *codexAdmission) releaseForward(n int64) {
+	a.mu.Lock()
+	a.forwardBytes -= n
+	a.mu.Unlock()
 }
 
 func (a *codexAdmission) pendingPair(c *gin.Context, key *service.APIKey) bool {
@@ -217,7 +275,7 @@ func codexTurnSession(c *gin.Context) string {
 // discard slots let a busy recovery report 429 without waiting for inference.
 func (a *codexAdmission) discard(c *gin.Context, limits *httputil.BodyReadLimits, guarded bool) {
 	r := c.Request
-	if !guarded || r.ProtoMajor != 1 || r.ContentLength <= limits.RawBytes || r.ContentLength > 96<<20 || r.Context().Err() != nil {
+	if !guarded || r.ProtoMajor != 1 || r.ContentLength <= limits.RawBytes || r.ContentLength > httputil.MaxExplicitDecodedBodySize || r.Context().Err() != nil {
 		return
 	}
 	select {
@@ -231,9 +289,15 @@ func (a *codexAdmission) discard(c *gin.Context, limits *httputil.BodyReadLimits
 	limits.Read += time.Since(start)
 }
 
-func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.CodexLongSessionPolicy, official, explicit, guarded bool, gatewayMax int64) {
+func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.CodexLongSessionPolicy, official, explicit bool, guard string, gatewayMax int64) {
+	guarded, v2 := guard != "", guard == "2"
 	r := c.Request
 	smart := p.Mode == "smart"
+	// Old proxies (and unrecognized guard values) keep their original
+	// recovery ceiling, even if the group now allows larger V2 requests.
+	if guarded && !v2 {
+		p.RecoveryMiB = min(p.RecoveryMiB, 96)
+	}
 	maxBytes := int64(0)
 	// Custom thresholds below the prior route limits only apply after
 	// the model and operation have been classified. Keep other models' budgets.
@@ -251,7 +315,13 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 			maxBytes = 50 << 20
 			decodedMax = maxBytes
 		}
-		threshold = min(threshold, int64(50<<20))
+		if !v2 || !smart {
+			threshold = min(threshold, int64(50<<20))
+		} else if p.HistoryImagesEnabled && official && !explicit {
+			// Raw upload headroom is for safe re-encoding only. The ordinary
+			// post-rewrite and verified remote compaction caps still apply.
+			maxBytes, decodedMax = httputil.MaxExplicitDecodedBodySize, httputil.MaxExplicitDecodedBodySize
+		}
 	}
 	if gatewayMax > 0 {
 		if maxBytes > 0 {
@@ -353,7 +423,8 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 	sample.Compact = explicit || trigger
 	// A post-compact turn must consume its pair at admission, not after
 	// potentially minutes of streaming or a concurrent compaction.
-	small := !sample.Compact && limits.Decode == 0 && n < p.StatsMiB<<20 && n <= threshold && limits.RawBytes <= threshold && !reserved
+	checkBudget := smart && p.ForwardBudgetMiB > 0 && n >= 8<<20
+	small := (!guarded || (n <= 50<<20 && limits.RawBytes <= 50<<20)) && !checkBudget && !sample.Compact && limits.Decode == 0 && n < p.StatsMiB<<20 && n <= threshold && limits.RawBytes <= threshold && !reserved
 	if small && (!official || !a.pendingPair(c, key)) {
 		if official {
 			c.Set(smallCodexTurnKey, p)
@@ -386,10 +457,41 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 		stats := &requestmodel.ResponseInputStats{}
 		c.Set(codexInputStatsKey, stats)
 		r = r.WithContext(service.WithCodexInputStats(r.Context(), stats))
-		defer func() { sample.HistoryImages = stats.HistoryImageBytes }()
+		defer func() {
+			sample.HistoryImages = stats.HistoryImageBytes + sample.ImageSavings
+		}()
 	}
-	sample.Soft = n >= p.SoftMiB<<20 && !sample.Compact && n <= p.HardMiB<<20 && !service.CodexCompactionHint(doc)
+	protectHistory := !sample.Compact && (n >= p.SoftMiB<<20 || (p.HistoryImagesEnabled && n >= p.HistoryImagesMiB<<20)) && service.ProtectCodexTurnMetadata(r.Header, doc)
+	sample.Soft = n >= p.SoftMiB<<20 && !sample.Compact && n <= p.HardMiB<<20 && !protectHistory
 	session = codexTurnSession(c)
+	// Check immutable limits before spending memory or CPU on image work.
+	canResize := smart && official && p.HistoryImagesEnabled && !sample.Compact && !protectHistory &&
+		n >= p.HistoryImagesMiB<<20 && n <= httputil.MaxExplicitDecodedBodySize && limits.RawBytes <= httputil.MaxExplicitDecodedBodySize &&
+		(!extended || v2) && a.canResize != nil && codexImageRequestSafe(r, doc)
+	if extended && !canResize && (n > p.RecoveryMiB<<20 || limits.RawBytes > p.RecoveryMiB<<20) {
+		sample.Rejected = true
+		rejectCodexSize(c)
+		return
+	}
+	if canResize && a.canResize(r.Context(), key.GroupID) {
+		next, count, reason := service.ReduceCodexHistoryImages(r.Context(), body, p.HistoryImagesMiB<<20)
+		c.Header("X-Sub2api-History-Images", reason)
+		if count > 0 && int64(len(next)) <= threshold {
+			sample.ImagesReduced = int64(count)
+			sample.ImageSavings = n - int64(len(next))
+			// Keep original bytes for moderation and session identity. Replace
+			// only the per-request replay reader, never the client history.
+			c.Set(codexOriginalImagesKey, body)
+			defer c.Set(codexOriginalImagesKey, nil)
+			requestmodel.ResetRequestBody(r, next)
+			extended = false
+		} else if extended && (reason == "budget" || reason == "busy") {
+			sample.Busy = true
+			c.Header("Retry-After", "1")
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "server_error", "code": "history_images_busy", "message": "Image processing capacity is busy."}})
+			return
+		}
+	}
 	// Some clients reinstall user images together with a new checkpoint.
 	// If this exact set has already failed the ordinary size check, a second
 	// paid V2 compaction won't make those same retained bytes fit.
@@ -407,6 +509,7 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 			}
 			if block {
 				sample.Rejected, sample.Duplicate = true, sample.Compact
+				c.Header("X-Should-Retry", "false")
 				c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": gin.H{
 					"type": "invalid_request_error", "code": "retained_images_too_large",
 					"message": "Codex kept the original user images after compaction. Do not repeat /compact. Keep the original thread and resume a smaller copy or start a new thread with the required images.",
@@ -429,6 +532,31 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 			rejectCodexBusy(c)
 			return
 		}
+	}
+	// A projected ordinary turn must not hold the single recovery slot while
+	// the model streams. The ingress memory reservation remains in effect.
+	if reserved && !extended {
+		<-a.recovery
+		reserved = false
+	}
+	// ResetRequestBody sets the exact prepared JSON length for both chunked
+	// and encoded uploads. The original bytes remain charged to ingress.
+	// Hold a single forwarding reservation across account retries and SSE.
+	if checkBudget && r.ContentLength >= 8<<20 {
+		charge, budget := 4*r.ContentLength, p.ForwardBudgetMiB<<20
+		if charge > budget {
+			sample.Rejected, sample.ForwardTooLarge = true, true
+			c.Header("X-Should-Retry", "false")
+			c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": gin.H{"type": "invalid_request_error", "code": "responses_forward_too_large", "message": "Request exceeds the forwarding memory budget. Reduce the history or attachments."}})
+			return
+		}
+		if !a.reserveForward(charge, budget) {
+			sample.Busy, sample.ForwardBusy = true, true
+			c.Header("Retry-After", "1")
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "server_error", "code": "responses_forward_busy", "message": "Large request capacity is busy. Try again later."}})
+			return
+		}
+		defer a.releaseForward(charge)
 	}
 	ctx := service.WithCodexLongSession(r.Context(), p)
 	ctx = service.WithCodexHTTPState(ctx, sample.Compact, n >= p.StatsMiB<<20)

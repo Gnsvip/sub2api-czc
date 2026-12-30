@@ -62,7 +62,9 @@
               </div>
               <div>
                 <p class="text-xs font-medium text-gray-500 dark:text-gray-400">
-                  {{ t('admin.dashboard.rangeRequests', { range: rangeLabel }) }}
+                  {{ activeDatePreset === 'today'
+                    ? t('admin.dashboard.todayRequests')
+                    : t('admin.dashboard.rangeRequests', { range: rangeLabel }) }}
                 </p>
                 <p class="text-xl font-bold text-gray-900 dark:text-white">
                   {{ rangeUsage?.requests ?? '—' }}
@@ -105,7 +107,9 @@
               </div>
               <div class="min-w-0">
                 <p class="text-xs font-medium text-gray-500 dark:text-gray-400">
-                  {{ t('admin.dashboard.rangeTokens', { range: rangeLabel }) }}
+                  {{ activeDatePreset === 'today'
+                    ? t('admin.dashboard.todayTokens')
+                    : t('admin.dashboard.rangeTokens', { range: rangeLabel }) }}
                 </p>
                 <p class="text-xl font-bold text-gray-900 dark:text-white">
                   {{ rangeUsage ? formatTokens(rangeUsage.tokens) : '—' }}
@@ -348,6 +352,7 @@ import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Icon from '@/components/icons/Icon.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import Select from '@/components/common/Select.vue'
+import { formatDateLocalInput } from '@/utils/format'
 import {
   buildUsageRangeQuery,
   createLast24HoursRange,
@@ -390,15 +395,19 @@ const rankingLimit = 12
 
 // Date range
 const granularity = ref<'day' | 'hour'>('hour')
-const defaultRange = createLast24HoursRange()
-const startDate = ref(defaultRange.start)
-const endDate = ref(defaultRange.end)
-const activeDatePreset = ref<string | null>(LAST_24_HOURS_PRESET)
-const exactTimeRange = ref<ExactUsageTimeRange | null>({
-  start_time: defaultRange.start_time,
-  end_time: defaultRange.end_time
-})
-const refreshRollingRange = () => {
+const defaultDate = formatDateLocalInput(new Date())
+const startDate = ref(defaultDate)
+const endDate = ref(defaultDate)
+const activeDatePreset = ref<string | null>('today')
+const exactTimeRange = ref<ExactUsageTimeRange | null>(null)
+const refreshDatePreset = () => {
+  if (activeDatePreset.value === 'today') {
+    // A dashboard left open overnight should refresh to the new local day.
+    const today = formatDateLocalInput(new Date())
+    startDate.value = today
+    endDate.value = today
+    return
+  }
   if (activeDatePreset.value !== LAST_24_HOURS_PRESET) return
   const range = createLast24HoursRange()
   startDate.value = range.start
@@ -763,7 +772,7 @@ const loadUserSpendingRanking = async () => {
 }
 
 const loadDashboardStats = async () => {
-  refreshRollingRange()
+  refreshDatePreset()
   await Promise.all([
     loadDashboardSnapshot(true),
     loadUsersTrend(),
@@ -772,7 +781,7 @@ const loadDashboardStats = async () => {
 }
 
 const loadChartData = async () => {
-  refreshRollingRange()
+  refreshDatePreset()
   await Promise.all([
     loadDashboardSnapshot(false),
     loadUsersTrend(),

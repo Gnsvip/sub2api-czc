@@ -23,7 +23,7 @@ func CodexLongSessionMetrics() map[string]any {
 	codexTotals.Lock()
 	defer codexTotals.Unlock()
 	result := make(map[string]any)
-	for _, name := range []string{"requests", "large_requests", "soft_candidates", "soft_hints", "rejected_413", "upstream_413", "duplicates", "busy", "raw_bytes", "decoded_bytes", "history_image_bytes", "forwarded_bytes", "transfer_before_bytes", "transfer_saved_bytes", "transfer_compressed", "transfer_415", "delta_hit", "delta_skip", "delta_fallback", "delta_failed", "delta_saved_bytes", "compact_attempts", "compact_success", "compact_failed", "compact_before_bytes", "compact_after_bytes", "compact_pairs", "ws_message_bytes", "ws_rejected"} {
+	for _, name := range []string{"requests", "large_requests", "soft_candidates", "soft_hints", "rejected_413", "upstream_413", "duplicates", "busy", "raw_bytes", "decoded_bytes", "history_image_bytes", "forwarded_bytes", "transfer_before_bytes", "transfer_saved_bytes", "transfer_compressed", "transfer_415", "delta_hit", "delta_skip", "delta_fallback", "delta_failed", "delta_saved_bytes", "compact_attempts", "compact_success", "compact_failed", "compact_before_bytes", "compact_after_bytes", "compact_pairs", "ws_message_bytes", "ws_rejected", "history_images_reduced", "history_images_saved_bytes", "forward_busy", "forward_too_large"} {
 		result[name] = codexTotals.counters[name]
 	}
 	for _, stage := range []string{"read", "decode", "queue", "upload", "first", "compress"} {
@@ -108,6 +108,8 @@ func RecordCodexDelta(ctx context.Context, outcome string, before, after int64) 
 }
 
 type CodexIngressSample struct {
+	ImagesReduced, ImageSavings                                               int64
+	ForwardBusy, ForwardTooLarge                                              bool
 	Raw, Decoded, HistoryImages                                               int64
 	Read, Decode                                                              time.Duration
 	Large, Soft, Hint, Duplicate, Busy, Rejected, WebSocket, Compact, Success bool
@@ -119,6 +121,14 @@ func (s CodexIngressSample) Record(c *gin.Context) {
 	defer codexTotals.Unlock()
 	m := codexTotals.counters
 	m["requests"]++
+	m["history_images_reduced"] += s.ImagesReduced
+	m["history_images_saved_bytes"] += s.ImageSavings
+	if s.ForwardBusy {
+		m["forward_busy"]++
+	}
+	if s.ForwardTooLarge {
+		m["forward_too_large"]++
+	}
 	if s.WebSocket {
 		m["ws_message_bytes"] += s.Decoded
 	} else {

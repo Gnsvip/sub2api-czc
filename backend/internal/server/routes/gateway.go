@@ -222,7 +222,7 @@ func RegisterGatewayRoutes(
 	gateway.Use(middleware.GatewayConversationTracker())
 	gateway.GET("/sub2api/billing", h.Gateway.KeyBillingInfo)
 	gateway.POST("/sub2api/first-token", h.OpenAIGateway.FirstTokenRelayControl)
-	codexSessions := middleware.CodexLongSession(settingService, cfg.Gateway.MaxBodySize)
+	codexSessions := middleware.CodexLongSession(settingService, cfg.Gateway.MaxBodySize, h.OpenAIGateway.CanResizeCodexHistory)
 	gateway.Use(codexSessions)
 	gateway.Use(groupModelAllowlist)
 	gateway.Use(rejectConflictingFields)

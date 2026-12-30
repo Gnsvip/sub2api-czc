@@ -537,6 +537,9 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			attemptCtx = compositePoolAttemptContext(attemptCtx, account)
 		}
 		attemptCtx = compositePoolReasoningEffortContext(attemptCtx, c, schedAPIKey, account, body, false)
+		if reqStream && groupPlatform == service.PlatformGemini && (geminiKey || account.Platform == service.PlatformGemini) {
+			service.EnableGeminiCompatHeartbeat(c)
+		}
 		if account.Platform == service.PlatformGemini {
 			if h.geminiCompatService == nil {
 				h.responsesStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Gemini compatibility service is not configured", streamStarted)

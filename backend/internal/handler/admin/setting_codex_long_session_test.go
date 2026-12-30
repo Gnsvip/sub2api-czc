@@ -60,7 +60,7 @@ func TestCodexLongSessionSettingsRoundTrip(t *testing.T) {
 	repo := &codexSettingsRepo{}
 	repo.values = map[string]string{service.SettingKeyRegistrationEnabled: "false"}
 	r := codexSettingsRouter(repo)
-	const initial = `{"global":{"mode":"smart","stats_mib":10,"soft_mib":20,"hard_mib":50,"recovery_mib":96},"groups":{}}`
+	const initial = `{"global":{"mode":"smart","stats_mib":10,"soft_mib":60,"hard_mib":96,"recovery_mib":128,"history_images_enabled":true,"history_images_mib":80,"forward_budget_mib":512},"groups":{}}`
 	const saved = `{"global":{"mode":"observe","stats_mib":8,"soft_mib":15,"hard_mib":40,"recovery_mib":80},"groups":{"17":{"mode":"smart","stats_mib":2,"soft_mib":5,"hard_mib":30,"recovery_mib":96}}}`
 	get := func(router http.Handler) string {
 		return string(codexSettingsHTTP(t, router, http.MethodGet, codexLongSessionPath, "", http.StatusOK))
@@ -78,13 +78,18 @@ func TestCodexLongSessionSettingsRoundTrip(t *testing.T) {
 
 	for _, bad := range []string{
 		`{`, `{}`,
+		strings.Replace(initial, `"forward_budget_mib":512`, `"forward_budget_mib":31`, 1),
+		strings.Replace(initial, `"forward_budget_mib":512`, `"forward_budget_mib":65537`, 1),
+		strings.Replace(initial, `"history_images_mib":80`, `"history_images_mib":97`, 1),
+		strings.Replace(initial, `"history_images_mib":80`, `"history_images_mib":9`, 1),
 		strings.Replace(saved, `"observe"`, `"unknown"`, 1),
 		strings.Replace(saved, `"stats_mib":8`, `"stats_mib":0`, 1),
 		strings.Replace(saved, `"soft_mib":15`, `"soft_mib":7`, 1),
 		strings.Replace(saved, `"hard_mib":40`, `"hard_mib":39.5`, 1),
 		strings.Replace(saved, `"17"`, `"0"`, 1),
 		strings.Replace(saved, `"hard_mib":30`, `"hard_mib":4`, 1),
-		strings.Replace(saved, `"recovery_mib":96`, `"recovery_mib":97`, 1),
+		strings.Replace(initial, `"hard_mib":96`, `"hard_mib":97`, 1),
+		strings.Replace(saved, `"recovery_mib":96`, `"recovery_mib":129`, 1),
 		strings.Replace(saved, `"recovery_mib":96`, `"recovery_mib":29`, 1),
 	} {
 		repo.lastUpdates = nil
@@ -105,7 +110,7 @@ func TestCodexLongSessionMetricsAllowlist(t *testing.T) {
 	allowed := strings.Fields(`requests large_requests soft_candidates soft_hints rejected_413 upstream_413 duplicates busy
  raw_bytes decoded_bytes history_image_bytes forwarded_bytes transfer_before_bytes transfer_saved_bytes transfer_compressed transfer_415
  delta_hit delta_skip delta_fallback delta_failed delta_saved_bytes compact_attempts compact_success compact_failed
- compact_before_bytes compact_after_bytes compact_pairs ws_message_bytes ws_rejected`)
+ compact_before_bytes compact_after_bytes compact_pairs ws_message_bytes ws_rejected history_images_reduced history_images_saved_bytes forward_busy forward_too_large`)
 	for _, stage := range []string{"read", "decode", "queue", "upload", "first", "compress"} {
 		allowed = append(allowed, "avg_"+stage+"_ms", stage+"_samples")
 	}

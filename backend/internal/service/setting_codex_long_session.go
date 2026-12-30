@@ -17,6 +17,11 @@ type CodexLongSessionPolicy struct {
 	SoftMiB     int64  `json:"soft_mib"`
 	HardMiB     int64  `json:"hard_mib"`
 	RecoveryMiB int64  `json:"recovery_mib"`
+	// Omitted fields preserve legacy installations without enrolling them in
+	// lossy image processing or introducing a new forwarding quota.
+	HistoryImagesEnabled bool  `json:"history_images_enabled,omitempty"`
+	HistoryImagesMiB     int64 `json:"history_images_mib,omitempty"`
+	ForwardBudgetMiB     int64 `json:"forward_budget_mib,omitempty"`
 }
 
 type CodexLongSessionSettings struct {
@@ -25,17 +30,23 @@ type CodexLongSessionSettings struct {
 }
 
 func defaultCodexLongSessionSettings() CodexLongSessionSettings {
-	return CodexLongSessionSettings{Global: CodexLongSessionPolicy{"smart", 10, 20, 50, 96}, Groups: map[string]CodexLongSessionPolicy{}}
+	return CodexLongSessionSettings{Global: CodexLongSessionPolicy{
+		Mode: "smart", StatsMiB: 10, SoftMiB: 60, HardMiB: 96, RecoveryMiB: 128,
+		HistoryImagesEnabled: true, HistoryImagesMiB: 80, ForwardBudgetMiB: 512,
+	}, Groups: map[string]CodexLongSessionPolicy{}}
 }
 
 func (p CodexLongSessionPolicy) valid() bool {
 	return (p.Mode == "off" || p.Mode == "observe" || p.Mode == "smart") &&
-		p.StatsMiB >= 1 && p.StatsMiB <= p.SoftMiB && p.SoftMiB <= p.HardMiB && p.HardMiB <= p.RecoveryMiB && p.RecoveryMiB <= 96
+		p.StatsMiB >= 1 && p.StatsMiB <= p.SoftMiB && p.SoftMiB <= p.HardMiB && p.HardMiB <= 96 && p.HardMiB <= p.RecoveryMiB && p.RecoveryMiB <= 128 &&
+		p.HistoryImagesMiB >= 0 && p.HistoryImagesMiB <= 96 &&
+		(!p.HistoryImagesEnabled || (p.StatsMiB <= p.HistoryImagesMiB && p.HistoryImagesMiB <= p.HardMiB)) &&
+		(p.ForwardBudgetMiB == 0 || (p.ForwardBudgetMiB >= 32 && p.ForwardBudgetMiB <= 65536))
 }
 
 func (s CodexLongSessionSettings) Validate() error {
 	if !s.Global.valid() || s.Groups == nil || len(s.Groups) > 4096 {
-		return errors.New("invalid Codex policy: require a mode, groups and 1 <= stats <= soft <= hard <= recovery <= 96 MiB")
+		return errors.New("invalid Codex policy: require a mode, groups and 1 <= stats <= soft <= hard <= 96 MiB and hard <= recovery <= 128 MiB, enabled image threshold between stats and hard, forwarding budget 0 or 32-65536 MiB")
 	}
 	for id, p := range s.Groups {
 		n, err := strconv.ParseInt(id, 10, 64)

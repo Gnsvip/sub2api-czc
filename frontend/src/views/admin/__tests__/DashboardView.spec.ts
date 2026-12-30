@@ -165,7 +165,41 @@ describe('admin DashboardView', () => {
     }
   })
 
-  it('uses one exact rolling 24-hour range for every default dashboard request', async () => {
+  it('defaults to the local calendar day and refreshes all views together after midnight', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 7, 20, 23, 59))
+    const wrapper = mountDashboard()
+    await flushPromises()
+    await vi.dynamicImportSettled()
+
+    const checkToday = (day: string, count: number) => {
+      const range = { start_date: day, end_date: day }
+      for (const load of [getSnapshotV2, getUserUsageTrend, getUserSpendingRanking]) {
+        expect(load).toHaveBeenCalledTimes(count)
+        const request = load.mock.calls[count - 1][0]
+        expect(request).toMatchObject(range)
+        expect(request.start_time).toBeUndefined()
+        expect(request.end_time).toBeUndefined()
+      }
+      const picker = wrapper.findComponent({ name: 'DateRangePicker' })
+      expect(picker.props()).toMatchObject({ startDate: day, endDate: day })
+      expect(wrapper.get('[data-testid="range-tokens"]').text()).toContain('admin.dashboard.todayTokens')
+      expect(wrapper.get('[data-testid="range-requests"]').text()).toContain('admin.dashboard.todayRequests')
+    }
+    checkToday('2026-08-20', 1)
+    vi.setSystemTime(new Date(2026, 7, 21, 0, 1))
+    await wrapper.findAll('button').find(button => button.text() === 'common.refresh')!.trigger('click')
+    await flushPromises()
+    checkToday('2026-08-21', 2)
+
+    wrapper.findComponent({ name: 'ModelDistributionChart' }).vm.$emit('ranking-click', { user_id: 42 })
+    expect(routerPush).toHaveBeenCalledWith({
+      path: '/admin/usage',
+      query: { user_id: '42', start_date: '2026-08-21', end_date: '2026-08-21' }
+    })
+  })
+
+  it('uses one exact rolling 24-hour range when explicitly selected', async () => {
     vi.useFakeTimers()
     const now = new Date('2026-08-20T14:45:25.123Z')
     vi.setSystemTime(now)
@@ -173,6 +207,13 @@ describe('admin DashboardView', () => {
     const wrapper = mountDashboard()
     await flushPromises()
     await vi.dynamicImportSettled()
+    getSnapshotV2.mockClear()
+    getUserUsageTrend.mockClear()
+    getUserSpendingRanking.mockClear()
+    wrapper.findComponent({ name: 'DateRangePicker' }).vm.$emit('change', {
+      startDate: '2026-08-19', endDate: '2026-08-20', preset: 'last24Hours'
+    })
+    await flushPromises()
 
     const expectedRange = {
       start_time: new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString(),
@@ -222,11 +263,11 @@ describe('admin DashboardView', () => {
     await flushPromises()
     const tokens = wrapper.get('[data-testid="range-tokens"]')
     const requests = wrapper.get('[data-testid="range-requests"]')
-    expect(tokens.text()).toContain('dates.last24Hours')
+    expect(tokens.text()).toContain('admin.dashboard.todayTokens')
     expect(tokens.text()).toContain('214.24M')
     expect(tokens.text()).toContain('$16.46 / $28.00 / $42.00')
     expect(tokens.text()).not.toContain('176.42M')
-    expect(requests.text()).toContain('dates.last24Hours')
+    expect(requests.text()).toContain('admin.dashboard.todayRequests')
     expect(requests.text()).toContain('456')
     expect(wrapper.text()).toContain('4.10B')
 
@@ -234,11 +275,12 @@ describe('admin DashboardView', () => {
       { model: 'first', requests: 180, total_tokens: 176520000, actual_cost: 35.37, account_cost: 168.94, cost: 333.23 }
     ] })
     const picker = wrapper.findComponent({ name: 'DateRangePicker' })
-    picker.vm.$emit('change', { startDate: '2026-08-20', endDate: '2026-08-20', preset: 'today' })
+    picker.vm.$emit('change', { startDate: '2026-08-19', endDate: '2026-08-20', preset: 'last24Hours' })
     await flushPromises()
-    expect(tokens.text()).toContain('dates.today')
+    expect(tokens.text()).toContain('dates.last24Hours')
     expect(tokens.text()).toContain('176.52M')
     expect(tokens.text()).toContain('$35.37 / $168.94 / $333.23')
+    expect(requests.text()).toContain('dates.last24Hours')
     expect(requests.text()).toContain('180')
     expect(getSnapshotV2).toHaveBeenCalledTimes(2)
     expect(getSnapshotV2).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -285,10 +327,11 @@ describe('admin DashboardView', () => {
 
   it('keeps the expanded model aligned with rolling, today and same-day refresh snapshots', async () => {
     vi.useFakeTimers()
-    const now = new Date('2026-08-20T14:45:25.123Z')
+    const now = new Date(2026, 7, 20, 14, 45, 25, 123)
     vi.setSystemTime(now)
     const model = 'model-a'
     const models = [{ model, requests: 10, total_tokens: 1000, actual_cost: 1620 }]
+    getSnapshotV2.mockResolvedValueOnce({ stats: createDashboardStats(), models: [], trend: [] })
     getSnapshotV2.mockResolvedValueOnce({
       stats: createDashboardStats(), trend: [], models: [{ ...models[0], actual_cost: 6500 }]
     })
@@ -304,13 +347,17 @@ describe('admin DashboardView', () => {
     const wrapper = mountDashboard(false)
     await flushPromises()
     await vi.dynamicImportSettled()
+    wrapper.findComponent({ name: 'DateRangePicker' }).vm.$emit('change', {
+      startDate: '2026-08-19', endDate: '2026-08-20', preset: 'last24Hours'
+    })
+    await flushPromises()
     expect(getUserBreakdown).not.toHaveBeenCalled()
     await wrapper.get('td[title="model-a"]').trigger('click')
     await flushPromises()
     const initial = getUserBreakdown.mock.calls[0][0]
     expect(initial).toMatchObject({
       model, model_source: 'requested',
-      start_time: '2026-08-19T14:45:25.123Z', end_time: now.toISOString()
+      start_time: new Date(now.getTime() - 86_400_000).toISOString(), end_time: now.toISOString()
     })
     expect(initial.start_date).toBeUndefined()
     expect(initial.end_date).toBeUndefined()

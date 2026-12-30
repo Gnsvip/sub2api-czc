@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"net/http"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
@@ -27,6 +28,41 @@ func CodexHistoricalImageBytes(body []byte) int64 {
 func CodexCompactionHint(body []byte) bool {
 	return (bytes.Contains(body, []byte("request_kind")) || JSONMayEscapePlainASCII(body)) &&
 		strings.EqualFold(parseRawJSONView(body).Get("request_kind").Str, "compaction")
+}
+
+// Client-generated summaries can use a normal Responses path. A hint may
+// suppress an advisory or an optional rewrite, never admit an oversized turn.
+// Do not parse an arbitrarily large stringified protocol envelope.
+func ProtectCodexTurnMetadata(headers http.Header, body []byte) bool {
+	protected := func(metadata gjson.Result) bool {
+		return strings.EqualFold(metadata.Get("request_kind").Str, "compaction") ||
+			metadata.Get("compaction").Exists() || metadata.Get("x-codex-turn-state").Exists()
+	}
+	skip := func(raw string) bool {
+		return len(raw) > 64<<10 || !gjson.Valid(raw) || protected(gjson.Parse(raw))
+	}
+	for _, v := range headers.Values("x-codex-turn-metadata") {
+		if skip(v) {
+			return true
+		}
+	}
+	if headers.Get("x-codex-turn-state") != "" || CodexCompactionHint(body) {
+		return true
+	}
+	cm := parseRawJSONView(body).Get("client_metadata")
+	if !cm.Exists() {
+		return false
+	}
+	if !cm.IsObject() || len(cm.Raw) > 128<<10 || protected(cm) {
+		return true
+	}
+	if m := cm.Get("x-codex-turn-metadata"); m.Exists() {
+		if m.IsObject() {
+			return protected(m)
+		}
+		return m.Type != gjson.String || skip(m.Str)
+	}
+	return false
 }
 
 // IsCodexTextModel is used after the handler has independently excluded

@@ -1902,6 +1902,9 @@ export interface CodexLongSessionPolicy {
   soft_mib: number;
   hard_mib: number;
   recovery_mib: number;
+  history_images_enabled?: boolean;
+  history_images_mib?: number;
+  forward_budget_mib?: number;
 }
 
 export interface CodexLongSessionSettings {
@@ -1913,6 +1916,7 @@ export type CodexLongSessionMetric =
   | "requests" | "large_requests" | "soft_candidates" | "soft_hints"
   | "rejected_413" | "upstream_413" | "duplicates" | "busy" | "ws_rejected" | "ws_message_bytes"
   | "raw_bytes" | "decoded_bytes" | "history_image_bytes" | "forwarded_bytes"
+  | "history_images_reduced" | "history_images_saved_bytes" | "forward_busy" | "forward_too_large"
   | "transfer_before_bytes" | "transfer_saved_bytes" | "transfer_compressed" | "transfer_415"
   | "delta_hit" | "delta_skip" | "delta_fallback" | "delta_failed" | "delta_saved_bytes"
   | "compact_attempts" | "compact_success" | "compact_failed"

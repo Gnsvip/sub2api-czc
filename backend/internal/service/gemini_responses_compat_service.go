@@ -203,7 +203,6 @@ func (s *GeminiMessagesCompatService) writeGeminiResponsesJSON(
 }
 
 func (s *GeminiMessagesCompatService) writeGeminiResponsesError(c *gin.Context, status int, errType, code, param, message string) error {
-	MarkResponseCommitted(c)
 	errBody := gin.H{
 		"type":    errType,
 		"message": message,
@@ -216,7 +215,7 @@ func (s *GeminiMessagesCompatService) writeGeminiResponsesError(c *gin.Context, 
 	if param != "" {
 		errBody["param"] = param
 	}
-	c.JSON(status, gin.H{
+	writeOpenAIResponsesErrorJSON(c, status, gin.H{
 		"error": errBody,
 	})
 	return fmt.Errorf("%s", message)

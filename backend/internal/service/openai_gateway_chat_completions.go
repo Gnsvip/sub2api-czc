@@ -595,7 +595,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		cacheDiagnosticAttempt := cacheDiagnostic.upstreamRequest(account, upstreamReq)
 		timing := newOpenAIForwardTiming(c, upstreamReq, account)
 		upstreamReq = upstreamReq.WithContext(timing.context(upstreamReq.Context()))
-		resp, err = s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+		resp, err = s.doChatUpstreamWithGeminiHeartbeat(c, upstreamReq, proxyURL, account)
 		timing.markResponse(resp, err)
 		cacheDiagnosticAttempt.upstreamResponse(resp, err)
 		if nativeChat.preSendFallback(err) {

@@ -46,6 +46,9 @@ type anthropicNativeLinePump struct {
 	timer       *time.Timer
 	interval    time.Duration
 	queueBudget *sseQueueBudget
+	heartbeat   *time.Ticker
+	beatEvery   time.Duration
+	writeBeat   func() bool
 }
 
 // newAnthropicNativeLinePump 启动泵 goroutine；调用方 defer pump.stop()。
@@ -100,18 +103,49 @@ func (p *anthropicNativeLinePump) nextOrClientGone(clientGone <-chan struct{}) (
 	if p.timer != nil {
 		timeoutCh = p.timer.C
 	}
-	select {
-	case ev, ok := <-p.events:
-		return p.deliver(ev, ok)
-	case <-timeoutCh:
+	var beatCh <-chan time.Time
+	if p.heartbeat != nil {
+		beatCh = p.heartbeat.C
+	}
+	for {
 		select {
 		case ev, ok := <-p.events:
 			return p.deliver(ev, ok)
-		default:
-			return "", errAnthropicNativeStreamIdle
+		case <-timeoutCh:
+			select {
+			case ev, ok := <-p.events:
+				return p.deliver(ev, ok)
+			default:
+				return "", errAnthropicNativeStreamIdle
+			}
+		case <-clientGone:
+			return "", errAnthropicNativeClientGone
+		case <-beatCh:
+			// Only the downstream writer runs this callback. A comment must
+			// never renew the upstream read deadline or count as a line.
+			if !p.writeBeat() {
+				p.heartbeat.Stop()
+				p.heartbeat = nil
+				beatCh = nil
+			}
 		}
-	case <-clientGone:
-		return "", errAnthropicNativeClientGone
+	}
+}
+
+// enableHeartbeat is optional. Returning false stops the downstream timer but
+// keeps the upstream reader alive for usage collection.
+func (p *anthropicNativeLinePump) enableHeartbeat(interval time.Duration, write func() bool) {
+	if interval > 0 && write != nil && p.heartbeat == nil {
+		p.heartbeat = time.NewTicker(interval)
+		p.beatEvery = interval
+		p.writeBeat = write
+	}
+}
+
+// resetHeartbeat is called on downstream output, not on upstream activity.
+func (p *anthropicNativeLinePump) resetHeartbeat() {
+	if p.heartbeat != nil {
+		p.heartbeat.Reset(p.beatEvery)
 	}
 }
 
@@ -155,6 +189,9 @@ func (p *anthropicNativeLinePump) resetTimer() {
 // 调用方关闭 resp.Body（间隔超时分支已做）才能真正退出。
 func (p *anthropicNativeLinePump) stop() {
 	close(p.done)
+	if p.heartbeat != nil {
+		p.heartbeat.Stop()
+	}
 	if p.timer != nil {
 		if !p.timer.Stop() {
 			select {

@@ -148,6 +148,9 @@ jobs:
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
+      - name: Gemini streaming heartbeat, failover and error boundaries
+        working-directory: backend
+        run: go test -tags=unit -race ./internal/service ./internal/handler -run '^TestGeminiCompatHeartbeat' -count=1 -v
       - name: First-token cancellation, relay and reconciliation races
         working-directory: backend
         run: go test -tags=unit -race ./internal/service -run 'FirstToken|FirstOutput' -count=1

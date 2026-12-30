@@ -45,7 +45,7 @@ func sessionRouter(t *testing.T, p service.CodexLongSessionPolicy, budget int64,
 	svc := service.NewSettingService(&sessionSettingsRepo{}, &config.Config{})
 	require.NoError(t, svc.SetCodexLongSession(context.Background(), service.CodexLongSessionSettings{Global: p, Groups: map[string]service.CodexLongSessionPolicy{}}))
 	r := gin.New()
-	r.Use(RequestBodyLimit(128<<20, httputil.NewBodyMemoryBudget(budget)))
+	r.Use(RequestBodyLimit(256<<20, httputil.NewBodyMemoryBudget(budget)))
 	r.Use(func(c *gin.Context) {
 		k := &service.APIKey{ID: 3, UserID: 5, Group: &service.Group{ID: 1, Platform: service.PlatformOpenAI}}
 		if c.GetHeader("Test-Group") == "2" {
@@ -60,7 +60,7 @@ func sessionRouter(t *testing.T, p service.CodexLongSessionPolicy, budget int64,
 		k.GroupID = &k.Group.ID
 		c.Set(string(ContextKeyAPIKey), k)
 	})
-	r.Use(CodexLongSession(svc, 128<<20, checks...), GroupModelAllowlist(), RejectConflictingRequestFields())
+	r.Use(CodexLongSession(svc, 256<<20, checks...), GroupModelAllowlist(), RejectConflictingRequestFields())
 	for _, path := range []string{"/responses", "/v1/responses", "/backend-api/codex/responses", "/responses/compact", "/v1/responses/compact", "/v1/responses/input_tokens", "/v1/images/edits"} {
 		r.POST(path, next)
 	}
@@ -320,7 +320,7 @@ func TestCodexLongSessionSmallTurnClassification(t *testing.T) {
 }
 
 func TestCodexLongSessionGuardCompatibility(t *testing.T) {
-	p := service.CodexLongSessionPolicy{Mode: "smart", StatsMiB: 60, SoftMiB: 62, HardMiB: 72, RecoveryMiB: 96}
+	p := service.CodexLongSessionPolicy{Mode: "smart", StatsMiB: 60, SoftMiB: 62, HardMiB: 96, RecoveryMiB: 128}
 	r, _ := sessionRouter(t, p, 256<<20, func(c *gin.Context) {
 		require.Empty(t, c.GetHeader(recoveryGuard))
 		c.Status(204)
@@ -341,6 +341,19 @@ func TestCodexLongSessionGuardCompatibility(t *testing.T) {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		require.Equal(t, tc.code, w.Code)
+	}
+	// A new group policy cannot expand a legacy proxy's recovery limit.
+	// Known-length requests must be rejected before attempting to parse JSON.
+	for _, markers := range [][]string{{"1"}, {"unknown"}, {"2", "1"}} {
+		req := codexUpload("/responses/compact", sessionBody(1024, false))
+		req.ContentLength = (96 << 20) + 1
+		for _, value := range markers {
+			req.Header.Add(recoveryGuard, value)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, 413, w.Code)
+		require.Equal(t, "false", w.Header().Get("X-Should-Retry"))
 	}
 }
 
@@ -446,4 +459,30 @@ func TestCodexLongSessionGuardedHistoryImages(t *testing.T) {
 	allow = false
 	run("2", false, 413)
 	require.Equal(t, 1, calls)
+
+	// The same older tool screenshot pushes both original inputs over 8 MiB.
+	// After resizing, only the second one still exceeds the forwarding quota.
+	p.HardMiB, p.RecoveryMiB, p.ForwardBudgetMiB = 12, 16, 32
+	var received int
+	r, _ = sessionRouter(t, p, 128<<20, func(c *gin.Context) {
+		received++
+		require.Greater(t, len(CodexOriginalForReview(c)), 8<<20)
+		require.Less(t, c.Request.ContentLength, int64(8<<20))
+		c.Status(http.StatusOK)
+	}, func(context.Context, *int64) bool { return true })
+	for _, tc := range []struct{ padding, status int }{{5, 200}, {7, 413}} {
+		payload := bytes.Replace(data, []byte(`"now"`), []byte(`"`+strings.Repeat("x", tc.padding<<20)+`"`), 1)
+		req := codexUpload("/v1/responses", payload)
+		req.ContentLength = -1
+		req.Header.Set(recoveryGuard, "2")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, "reduced", w.Header().Get("X-Sub2api-History-Images"))
+		require.Equal(t, tc.status, w.Code, w.Body.String())
+		if w.Code == 413 {
+			require.Contains(t, w.Body.String(), "responses_forward_too_large")
+			require.Equal(t, "false", w.Header().Get("X-Should-Retry"))
+		}
+	}
+	require.Equal(t, 1, received)
 }

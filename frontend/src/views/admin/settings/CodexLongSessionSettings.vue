@@ -34,7 +34,7 @@
           <label v-for="key in thresholds" :key="key" class="text-sm">
             {{ t('admin.settings.codexLongSession.' + key) }}
             <input
-              v-model.number="row.policy[key]" type="number" min="1" max="96" step="1"
+              v-model.number="row.policy[key]" type="number" min="1" :max="thresholdMax(key)" step="1"
               class="input mt-1 tabular-nums" :data-testid="key" :aria-invalid="!validThresholds(row.policy)"
               @keydown.enter.prevent
             />
@@ -158,9 +158,13 @@ const rows = computed(() => {
   ]
 })
 
+function thresholdMax(key: typeof thresholds[number]) {
+  return key === 'recovery_mib' ? 128 : 96
+}
+
 function validThresholds(policy: CodexLongSessionPolicy) {
   return modes.includes(policy.mode) && thresholds.every((key, i) =>
-    Number.isInteger(policy[key]) && policy[key] <= 96 && policy[key] >= (i ? policy[thresholds[i - 1]] : 1)
+    Number.isInteger(policy[key]) && policy[key] <= thresholdMax(key) && policy[key] >= (i ? policy[thresholds[i - 1]] : 1)
   )
 }
 
@@ -177,12 +181,12 @@ function validBudget(policy: EditablePolicy) {
 }
 
 function defaultHistorySize(policy: CodexLongSessionPolicy) {
-  return validThresholds(policy) ? Math.min(policy.hard_mib, Math.max(policy.stats_mib, 40)) : 40
+  return validThresholds(policy) ? Math.min(policy.hard_mib, Math.max(policy.stats_mib, 80)) : 80
 }
 
 function setHistoryImages(policy: EditablePolicy, enabled: boolean) {
-  // A cleared input is an empty string. Never save it in a hidden numeric field.
-  if (!enabled && !validHistory(policy)) policy.history_images_mib = defaultHistorySize(policy)
+  // Choose the initial threshold using the current limits, including unsaved edits.
+  if (!policy.history_images_mib || !validHistory(policy)) policy.history_images_mib = defaultHistorySize(policy)
   policy.history_images_enabled = enabled
 }
 
@@ -206,7 +210,7 @@ function normalizePolicy(policy: CodexLongSessionPolicy): EditablePolicy {
   return {
     ...policy,
     history_images_enabled: policy.history_images_enabled ?? false,
-    history_images_mib: policy.history_images_mib || defaultHistorySize(policy),
+    history_images_mib: policy.history_images_mib ?? 0,
     forward_budget_mib: policy.forward_budget_mib ?? 0
   }
 }

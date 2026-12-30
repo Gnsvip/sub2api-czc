@@ -14,8 +14,8 @@ vi.mock('vue-i18n', async () => ({
 
 const url = '/admin/settings/codex-long-session'
 const defaults = {
-  mode: 'smart', stats_mib: 10, soft_mib: 30, hard_mib: 72, recovery_mib: 96,
-  history_images_enabled: false, history_images_mib: 40, forward_budget_mib: 512
+  mode: 'smart', stats_mib: 10, soft_mib: 60, hard_mib: 96, recovery_mib: 128,
+  history_images_enabled: true, history_images_mib: 80, forward_budget_mib: 512
 }
 let wrapper: VueWrapper
 const el = (id: string) => wrapper.get('[data-testid="' + id + '"]')
@@ -52,6 +52,8 @@ describe('Codex long session settings', () => {
     await flushPromises()
     expect(get).toHaveBeenCalledWith(url)
     expect((globalField('mode').element as HTMLSelectElement).value).toBe('smart')
+    expect(globalField('history_images_enabled').attributes('aria-checked')).toBe('true')
+    expect((globalField('history_images_mib').element as HTMLInputElement).value).toBe('80')
     expect(getAll).toHaveBeenCalledWith('openai')
     expect(el('group-select').text()).not.toContain('Other')
     expect(el('save-policy').attributes('type')).toBe('button')
@@ -61,12 +63,12 @@ describe('Codex long session settings', () => {
     await el('add-group').trigger('click')
     expect(el('group-select').text()).not.toContain('OpenAI #8')
     await el('policy-8').get('[data-testid="mode"]').setValue('smart')
-    await el('policy-8').get('[data-testid="hard_mib"]').setValue('45')
+    await el('policy-8').get('[data-testid="hard_mib"]').setValue('85')
     await el('save-policy').trigger('click')
     await flushPromises()
     expect(put).toHaveBeenCalledWith(url, {
       global: { ...defaults, mode: 'observe' },
-      groups: { '8': { ...defaults, mode: 'smart', hard_mib: 45 } }
+      groups: { '8': { ...defaults, mode: 'smart', hard_mib: 85 } }
     })
     expect(wrapper.get('[role="status"]').exists()).toBe(true)
     await el('restore-default').trigger('click')
@@ -78,16 +80,22 @@ describe('Codex long session settings', () => {
   it('validates integer bounds, rejects inverted thresholds and accepts equality', async () => {
     wrapper = mount(CodexLongSessionSettings)
     await flushPromises()
+    expect(globalField('recovery_mib').attributes('max')).toBe('128')
+    expect(globalField('hard_mib').attributes('max')).toBe('96')
     for (const [field, value] of [
       ['stats_mib', '0'], ['soft_mib', '9'], ['hard_mib', '19'], ['recovery_mib', '49'],
-      ['recovery_mib', '97'], ['hard_mib', '42.5'], ['soft_mib', '']
+      ['recovery_mib', '129'], ['hard_mib', '97'], ['hard_mib', '84.5'], ['soft_mib', '']
     ] as const) {
       await globalField(field).setValue(value)
       expect(wrapper.get('[role="alert"]').exists()).toBe(true)
       expect(el('save-policy').attributes('disabled')).toBeDefined()
       await globalField(field).setValue(String(defaults[field]))
     }
-    await globalField('soft_mib').setValue('72')
+    await globalField('soft_mib').setValue('96')
+    for (const size of ['96', '97', '128']) {
+      await globalField('recovery_mib').setValue(size)
+      expect(el('save-policy').attributes('disabled')).toBeUndefined()
+    }
     await el('save-policy').trigger('click')
     await flushPromises()
     expect(put).toHaveBeenCalledTimes(1)
@@ -105,15 +113,26 @@ describe('Codex long session settings', () => {
     await el('save-policy').trigger('click')
     await flushPromises()
     expect(put).toHaveBeenCalledWith(url, {
-      global: { ...legacy, history_images_enabled: false, history_images_mib: 40, forward_budget_mib: 0 },
+      global: { ...legacy, history_images_enabled: false, history_images_mib: 0, forward_budget_mib: 0 },
       groups: { '8': { ...legacy, hard_mib: 28, history_images_enabled: true, history_images_mib: 28, forward_budget_mib: 0 } }
     })
+  })
+
+  it('initializes resizing at 80 MiB within the edited limits and keeps a saved threshold', async () => {
+    const legacy = { mode: 'smart', stats_mib: 10, soft_mib: 20, hard_mib: 50, recovery_mib: 96 }
+    get.mockResolvedValueOnce({ data: { global: legacy, groups: { '8': { ...legacy, history_images_mib: 40 } } } })
+    wrapper = mount(CodexLongSessionSettings)
+    await flushPromises()
+    await globalField('hard_mib').setValue('96')
+    await globalField('history_images_enabled').trigger('click')
+    expect((globalField('history_images_mib').element as HTMLInputElement).value).toBe('80')
+    await el('policy-8').get('[data-testid="history_images_enabled"]').trigger('click')
+    expect((el('policy-8').get('[data-testid="history_images_mib"]').element as HTMLInputElement).value).toBe('40')
   })
 
   it('copies the current resizing and forwarding options into independent group overrides', async () => {
     wrapper = mount(CodexLongSessionSettings)
     await flushPromises()
-    await globalField('history_images_enabled').trigger('click')
     await globalField('history_images_mib').setValue('38')
     await globalField('forward_budget_mib').setValue('256')
     await el('group-select').setValue('8')
@@ -131,8 +150,7 @@ describe('Codex long session settings', () => {
   it('checks resize boundaries while enabled and rejects invalid memory budgets', async () => {
     wrapper = mount(CodexLongSessionSettings)
     await flushPromises()
-    await globalField('history_images_enabled').trigger('click')
-    for (const size of ['9', '73', '10.5', '']) {
+    for (const size of ['9', '97', '10.5', '']) {
       await globalField('history_images_mib').setValue(size)
       expect(globalField('history_images_mib').attributes('aria-invalid')).toBe('true')
       expect(el('save-policy').attributes('disabled')).toBeDefined()
@@ -152,7 +170,9 @@ describe('Codex long session settings', () => {
     await globalField('history_images_enabled').trigger('click')
     await el('save-policy').trigger('click')
     await flushPromises()
-    expect(put).toHaveBeenCalledWith(url, { global: { ...defaults, forward_budget_mib: 65536 }, groups: {} })
+    expect(put).toHaveBeenCalledWith(url, {
+      global: { ...defaults, history_images_enabled: false, forward_budget_mib: 65536 }, groups: {}
+    })
   })
 
   it('does not overwrite failed reads, preserves unavailable groups and allows retrying a failed save', async () => {

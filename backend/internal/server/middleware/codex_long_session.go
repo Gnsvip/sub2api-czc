@@ -275,7 +275,7 @@ func codexTurnSession(c *gin.Context) string {
 // discard slots let a busy recovery report 429 without waiting for inference.
 func (a *codexAdmission) discard(c *gin.Context, limits *httputil.BodyReadLimits, guarded bool) {
 	r := c.Request
-	if !guarded || r.ProtoMajor != 1 || r.ContentLength <= limits.RawBytes || r.ContentLength > 128<<20 || r.Context().Err() != nil {
+	if !guarded || r.ProtoMajor != 1 || r.ContentLength <= limits.RawBytes || r.ContentLength > httputil.MaxExplicitDecodedBodySize || r.Context().Err() != nil {
 		return
 	}
 	select {
@@ -293,6 +293,11 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 	guarded, v2 := guard != "", guard == "2"
 	r := c.Request
 	smart := p.Mode == "smart"
+	// Old proxies (and unrecognized guard values) keep their original
+	// recovery ceiling, even if the group now allows larger V2 requests.
+	if guarded && !v2 {
+		p.RecoveryMiB = min(p.RecoveryMiB, 96)
+	}
 	maxBytes := int64(0)
 	// Custom thresholds below the prior route limits only apply after
 	// the model and operation have been classified. Keep other models' budgets.
@@ -315,7 +320,7 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 		} else if p.HistoryImagesEnabled && official && !explicit {
 			// Raw upload headroom is for safe re-encoding only. The ordinary
 			// post-rewrite and verified remote compaction caps still apply.
-			maxBytes, decodedMax = 128<<20, 128<<20
+			maxBytes, decodedMax = httputil.MaxExplicitDecodedBodySize, httputil.MaxExplicitDecodedBodySize
 		}
 	}
 	if gatewayMax > 0 {
@@ -418,8 +423,8 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 	sample.Compact = explicit || trigger
 	// A post-compact turn must consume its pair at admission, not after
 	// potentially minutes of streaming or a concurrent compaction.
-	needsBudget := smart && p.ForwardBudgetMiB > 0 && n >= 8<<20
-	small := (!guarded || (n <= 50<<20 && limits.RawBytes <= 50<<20)) && !needsBudget && !sample.Compact && limits.Decode == 0 && n < p.StatsMiB<<20 && n <= threshold && limits.RawBytes <= threshold && !reserved
+	checkBudget := smart && p.ForwardBudgetMiB > 0 && n >= 8<<20
+	small := (!guarded || (n <= 50<<20 && limits.RawBytes <= 50<<20)) && !checkBudget && !sample.Compact && limits.Decode == 0 && n < p.StatsMiB<<20 && n <= threshold && limits.RawBytes <= threshold && !reserved
 	if small && (!official || !a.pendingPair(c, key)) {
 		if official {
 			c.Set(smallCodexTurnKey, p)
@@ -461,19 +466,11 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 	session = codexTurnSession(c)
 	// Check immutable limits before spending memory or CPU on image work.
 	canResize := smart && official && p.HistoryImagesEnabled && !sample.Compact && !protectHistory &&
-		n >= p.HistoryImagesMiB<<20 && n <= 128<<20 && limits.RawBytes <= 128<<20 &&
+		n >= p.HistoryImagesMiB<<20 && n <= httputil.MaxExplicitDecodedBodySize && limits.RawBytes <= httputil.MaxExplicitDecodedBodySize &&
 		(!extended || v2) && a.canResize != nil && codexImageRequestSafe(r, doc)
 	if extended && !canResize && (n > p.RecoveryMiB<<20 || limits.RawBytes > p.RecoveryMiB<<20) {
 		sample.Rejected = true
 		rejectCodexSize(c)
-		return
-	}
-	// A successful preview cannot reduce the original allocation charge.
-	charge, budget := 4*n, p.ForwardBudgetMiB<<20
-	if needsBudget && charge > budget {
-		sample.Rejected, sample.ForwardTooLarge = true, true
-		c.Header("X-Should-Retry", "false")
-		c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": gin.H{"type": "invalid_request_error", "code": "responses_forward_too_large", "message": "Request exceeds the forwarding memory budget. Reduce the history or attachments."}})
 		return
 	}
 	if canResize && a.canResize(r.Context(), key.GroupID) {
@@ -542,9 +539,17 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 		<-a.recovery
 		reserved = false
 	}
-	if needsBudget {
-		// Charge the full decoded input (as measured before reduction) once,
-		// holding it across routing, account retries and the complete SSE.
+	// ResetRequestBody sets the exact prepared JSON length for both chunked
+	// and encoded uploads. The original bytes remain charged to ingress.
+	// Hold a single forwarding reservation across account retries and SSE.
+	if checkBudget && r.ContentLength >= 8<<20 {
+		charge, budget := 4*r.ContentLength, p.ForwardBudgetMiB<<20
+		if charge > budget {
+			sample.Rejected, sample.ForwardTooLarge = true, true
+			c.Header("X-Should-Retry", "false")
+			c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": gin.H{"type": "invalid_request_error", "code": "responses_forward_too_large", "message": "Request exceeds the forwarding memory budget. Reduce the history or attachments."}})
+			return
+		}
 		if !a.reserveForward(charge, budget) {
 			sample.Busy, sample.ForwardBusy = true, true
 			c.Header("Retry-After", "1")

@@ -22,8 +22,11 @@ const (
 	jsonUTF8BOMLen            = 3
 	// maxDecompressedBodySize limits the decompressed request body to 64 MB
 	// to prevent decompression bomb attacks.
-	maxDecompressedBodySize  = 64 << 20
-	maxRequestZstdWindowSize = 8 << 20
+	maxDecompressedBodySize = 64 << 20
+	// MaxExplicitDecodedBodySize bounds route-specific opt-ins. Ordinary
+	// readers without a policy still use the 64 MiB limit above.
+	MaxExplicitDecodedBodySize = 256 << 20
+	maxRequestZstdWindowSize   = 8 << 20
 )
 
 // PrereadBody 回填已读取完成的请求体：作为 io.ReadCloser 可被再次顺序消费
@@ -333,8 +336,8 @@ func decompressRequestBodyWithBudget(ctx context.Context, encoding string, raw [
 
 func decompressBodyLimited(ctx context.Context, encoding string, raw []byte, limits *BodyReadLimits) (requestBodyBuffer, error) {
 	maxDecoded := int64(maxDecompressedBodySize)
-	if limits != nil && limits.MaxDecoded > 0 && limits.MaxDecoded <= 96<<20 {
-		maxDecoded = limits.MaxDecoded
+	if limits != nil && limits.MaxDecoded > 0 {
+		maxDecoded = min(limits.MaxDecoded, int64(MaxExplicitDecodedBodySize))
 	}
 	var reader io.Reader
 	switch encoding {

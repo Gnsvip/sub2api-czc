@@ -19,12 +19,13 @@ func TestCodexLongSessionPolicyAndMetrics(t *testing.T) {
 	svc := NewSettingService(repo, &config.Config{})
 	cfg, err := svc.GetCodexLongSession(ctx)
 	require.NoError(t, err)
-	require.Equal(t, CodexLongSessionPolicy{Mode: "smart", StatsMiB: 10, SoftMiB: 30, HardMiB: 72, RecoveryMiB: 96, HistoryImagesMiB: 40, ForwardBudgetMiB: 512}, cfg.ForGroup(17))
+	require.Equal(t, CodexLongSessionPolicy{Mode: "smart", StatsMiB: 10, SoftMiB: 60, HardMiB: 96, RecoveryMiB: 128, HistoryImagesEnabled: true, HistoryImagesMiB: 80, ForwardBudgetMiB: 512}, cfg.ForGroup(17))
 	fallback, err := (*SettingService)(nil).GetCodexLongSession(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "off", fallback.Global.Mode)
 	for _, p := range []CodexLongSessionPolicy{
-		{Mode: "bad", StatsMiB: 1, SoftMiB: 2, HardMiB: 3, RecoveryMiB: 4}, {Mode: "smart", StatsMiB: 0, SoftMiB: 1, HardMiB: 2, RecoveryMiB: 3}, {Mode: "smart", StatsMiB: 2, SoftMiB: 1, HardMiB: 2, RecoveryMiB: 3}, {Mode: "smart", StatsMiB: 1, SoftMiB: 3, HardMiB: 2, RecoveryMiB: 3}, {Mode: "observe", StatsMiB: 1, SoftMiB: 2, HardMiB: 3, RecoveryMiB: 2}, {Mode: "off", StatsMiB: 1, SoftMiB: 2, HardMiB: 3, RecoveryMiB: 97},
+		{Mode: "bad", StatsMiB: 1, SoftMiB: 2, HardMiB: 3, RecoveryMiB: 4}, {Mode: "smart", StatsMiB: 0, SoftMiB: 1, HardMiB: 2, RecoveryMiB: 3}, {Mode: "smart", StatsMiB: 2, SoftMiB: 1, HardMiB: 2, RecoveryMiB: 3}, {Mode: "smart", StatsMiB: 1, SoftMiB: 3, HardMiB: 2, RecoveryMiB: 3}, {Mode: "observe", StatsMiB: 1, SoftMiB: 2, HardMiB: 3, RecoveryMiB: 2}, {Mode: "off", StatsMiB: 1, SoftMiB: 2, HardMiB: 3, RecoveryMiB: 129},
+		{Mode: "smart", StatsMiB: 10, SoftMiB: 60, HardMiB: 97, RecoveryMiB: 128},
 	} {
 		require.Error(t, pairSettings(p).Validate())
 	}
@@ -35,6 +36,7 @@ func TestCodexLongSessionPolicyAndMetrics(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "observe", got.ForGroup(17).Mode)
 	require.Equal(t, "smart", got.ForGroup(21).Mode)
+	require.Equal(t, cfg, got, "missing fields in stored policies must not inherit lossy processing or a new quota")
 	ws := svc.WithCodexWebSocketPolicy(ctx, 21, got.ForGroup(21))
 	require.True(t, CodexLongSessionActive(ws))
 	delete(cfg.Groups, "21")

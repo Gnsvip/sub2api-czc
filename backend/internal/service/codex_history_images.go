@@ -25,7 +25,7 @@ func ReduceCodexHistoryImages(ctx context.Context, body []byte, targetBytes int6
 	if ctx.Err() != nil {
 		return body, 0, "canceled"
 	}
-	if len(body) > 128<<20 {
+	if len(body) > httputil.MaxExplicitDecodedBodySize {
 		return body, 0, "protected"
 	}
 	select {

@@ -60,7 +60,7 @@ func TestCodexLongSessionSettingsRoundTrip(t *testing.T) {
 	repo := &codexSettingsRepo{}
 	repo.values = map[string]string{service.SettingKeyRegistrationEnabled: "false"}
 	r := codexSettingsRouter(repo)
-	const initial = `{"global":{"mode":"smart","stats_mib":10,"soft_mib":30,"hard_mib":72,"recovery_mib":96,"history_images_mib":40,"forward_budget_mib":512},"groups":{}}`
+	const initial = `{"global":{"mode":"smart","stats_mib":10,"soft_mib":60,"hard_mib":96,"recovery_mib":128,"history_images_enabled":true,"history_images_mib":80,"forward_budget_mib":512},"groups":{}}`
 	const saved = `{"global":{"mode":"observe","stats_mib":8,"soft_mib":15,"hard_mib":40,"recovery_mib":80},"groups":{"17":{"mode":"smart","stats_mib":2,"soft_mib":5,"hard_mib":30,"recovery_mib":96}}}`
 	get := func(router http.Handler) string {
 		return string(codexSettingsHTTP(t, router, http.MethodGet, codexLongSessionPath, "", http.StatusOK))
@@ -80,15 +80,16 @@ func TestCodexLongSessionSettingsRoundTrip(t *testing.T) {
 		`{`, `{}`,
 		strings.Replace(initial, `"forward_budget_mib":512`, `"forward_budget_mib":31`, 1),
 		strings.Replace(initial, `"forward_budget_mib":512`, `"forward_budget_mib":65537`, 1),
-		strings.Replace(initial, `"history_images_mib":40`, `"history_images_enabled":true,"history_images_mib":73`, 1),
-		strings.Replace(initial, `"history_images_mib":40`, `"history_images_enabled":true,"history_images_mib":9`, 1),
+		strings.Replace(initial, `"history_images_mib":80`, `"history_images_mib":97`, 1),
+		strings.Replace(initial, `"history_images_mib":80`, `"history_images_mib":9`, 1),
 		strings.Replace(saved, `"observe"`, `"unknown"`, 1),
 		strings.Replace(saved, `"stats_mib":8`, `"stats_mib":0`, 1),
 		strings.Replace(saved, `"soft_mib":15`, `"soft_mib":7`, 1),
 		strings.Replace(saved, `"hard_mib":40`, `"hard_mib":39.5`, 1),
 		strings.Replace(saved, `"17"`, `"0"`, 1),
 		strings.Replace(saved, `"hard_mib":30`, `"hard_mib":4`, 1),
-		strings.Replace(saved, `"recovery_mib":96`, `"recovery_mib":97`, 1),
+		strings.Replace(initial, `"hard_mib":96`, `"hard_mib":97`, 1),
+		strings.Replace(saved, `"recovery_mib":96`, `"recovery_mib":129`, 1),
 		strings.Replace(saved, `"recovery_mib":96`, `"recovery_mib":29`, 1),
 	} {
 		repo.lastUpdates = nil

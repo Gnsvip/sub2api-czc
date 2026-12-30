@@ -31,14 +31,14 @@ type CodexLongSessionSettings struct {
 
 func defaultCodexLongSessionSettings() CodexLongSessionSettings {
 	return CodexLongSessionSettings{Global: CodexLongSessionPolicy{
-		Mode: "smart", StatsMiB: 10, SoftMiB: 30, HardMiB: 72, RecoveryMiB: 96,
-		HistoryImagesMiB: 40, ForwardBudgetMiB: 512,
+		Mode: "smart", StatsMiB: 10, SoftMiB: 60, HardMiB: 96, RecoveryMiB: 128,
+		HistoryImagesEnabled: true, HistoryImagesMiB: 80, ForwardBudgetMiB: 512,
 	}, Groups: map[string]CodexLongSessionPolicy{}}
 }
 
 func (p CodexLongSessionPolicy) valid() bool {
 	return (p.Mode == "off" || p.Mode == "observe" || p.Mode == "smart") &&
-		p.StatsMiB >= 1 && p.StatsMiB <= p.SoftMiB && p.SoftMiB <= p.HardMiB && p.HardMiB <= p.RecoveryMiB && p.RecoveryMiB <= 96 &&
+		p.StatsMiB >= 1 && p.StatsMiB <= p.SoftMiB && p.SoftMiB <= p.HardMiB && p.HardMiB <= 96 && p.HardMiB <= p.RecoveryMiB && p.RecoveryMiB <= 128 &&
 		p.HistoryImagesMiB >= 0 && p.HistoryImagesMiB <= 96 &&
 		(!p.HistoryImagesEnabled || (p.StatsMiB <= p.HistoryImagesMiB && p.HistoryImagesMiB <= p.HardMiB)) &&
 		(p.ForwardBudgetMiB == 0 || (p.ForwardBudgetMiB >= 32 && p.ForwardBudgetMiB <= 65536))
@@ -46,7 +46,7 @@ func (p CodexLongSessionPolicy) valid() bool {
 
 func (s CodexLongSessionSettings) Validate() error {
 	if !s.Global.valid() || s.Groups == nil || len(s.Groups) > 4096 {
-		return errors.New("invalid Codex policy: require a mode, groups and 1 <= stats <= soft <= hard <= recovery <= 96 MiB, enabled image threshold between stats and hard, forwarding budget 0 or 32-65536 MiB")
+		return errors.New("invalid Codex policy: require a mode, groups and 1 <= stats <= soft <= hard <= 96 MiB and hard <= recovery <= 128 MiB, enabled image threshold between stats and hard, forwarding budget 0 or 32-65536 MiB")
 	}
 	for id, p := range s.Groups {
 		n, err := strconv.ParseInt(id, 10, 64)

@@ -112,7 +112,7 @@ function paramsFromDeeplink(deeplink: string): URLSearchParams {
 
 describe('ccswitchImport utils', () => {
   it('defaults OpenAI CC Switch imports to the current Codex model', () => {
-    expect(OPENAI_CC_SWITCH_CODEX_MODEL).toBe('gpt-6.1-sol')
+    expect(OPENAI_CC_SWITCH_CODEX_MODEL).toBe('gpt-6.3-astra')
   })
 
   it('defaults Grok Build imports to the current Grok model', () => {
@@ -137,7 +137,8 @@ describe('ccswitchImport utils', () => {
     }))
     const { config } = JSON.parse(atob(params.get('config') || '')) as { config: string }
     const [root, provider] = config.split('[model_providers.sub2api]\n')
-    expect(root).toContain('model = "gpt-6.1-sol"')
+    expect(params.get('model')).toBe(OPENAI_CC_SWITCH_CODEX_MODEL)
+    expect(root).toContain(`model = "${OPENAI_CC_SWITCH_CODEX_MODEL}"`)
     expect(root).toContain('model_auto_compact_token_limit = 18000\n')
     if (mode === 'tools') {
       expect(provider).toContain('capabilities.remote_compaction = "v2"\n')
@@ -166,10 +167,13 @@ describe('ccswitchImport utils', () => {
     { platform: 'openai', clientType: 'codex-websocket', codexLongSession: 'tools' },
     { platform: 'openai', clientType: 'codex-websocket', codexLongSession: 'pasted' },
     { platform: 'composite', clientType: 'codex-http', codexLongSession: 'tools' },
-    { platform: 'composite', clientType: 'codex-http', codexLongSession: 'pasted' }
+    { platform: 'composite', clientType: 'codex-http', codexLongSession: 'pasted' },
+    { platform: 'composite', clientType: 'codex-websocket', codexLongSession: 'default' }
   ] as const)('preserves default settings on $platform $clientType without eligible opt-in', (selection) => {
     const params = paramsFromDeeplink(buildCcSwitchImportDeeplink({ ...baseInput, ...selection }))
     const { config } = JSON.parse(atob(params.get('config') || '')) as { config: string }
+    expect(params.get('model')).toBe(OPENAI_CC_SWITCH_CODEX_MODEL)
+    expect(config).toContain(`model = "${OPENAI_CC_SWITCH_CODEX_MODEL}"`)
     expect(config).not.toContain('model_auto_compact_token_limit')
     expect(config).not.toContain('remote_compaction')
     expect(config).not.toContain('request_max_retries')

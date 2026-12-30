@@ -149,6 +149,7 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
     const retries = longSession ? 'request_max_retries = 0\nstream_max_retries = 0\n' : ''
     const codexConfig = `model_provider = "sub2api"
 model = ${JSON.stringify(config.model)}
+model_reasoning_effort = "medium"
 web_search = "live"
 ${longSession ? 'model_auto_compact_token_limit = 18000\n' : ''}
 [model_providers.sub2api]

@@ -711,17 +711,23 @@ test('console switches between single pages and retains appearance and read stat
   await expect(link).toHaveText('下载安装包')
   await expect(system).toHaveCount(0)
   await expect(backupLink).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath('console-download-custom.png'), animations: 'disabled' })
   const [customFile] = await Promise.all([page.waitForEvent('download', { timeout: 5000 }), link.click()])
   expect(await customFile.failure()).toBeNull()
   expect(downloads).toEqual([installer, backupInstaller, latestInstaller, customInstaller])
 
   await go('/security-records')
   downloadMode = 'hidden'
-  await Promise.all([page.waitForResponse('**/user/cc-switch/installers'), go('/connect')])
+  const [disabledResponse] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/user/cc-switch/installers')),
+    go('/connect')
+  ])
+  expect((await disabledResponse.json()).data.disabled).toBe(true)
   await expect(page.locator('main')).toContainText('导入到 CCS')
   await expect(page.locator('main [download]')).toHaveCount(0)
   await expect(help).toHaveCount(0)
   await expect(system).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath('console-download-hidden.png'), animations: 'disabled' })
   downloadMode = 'auto'
   await page.locator('main a[href="/keys"]').click()
   await expect(page).toHaveURL(/\/keys$/)

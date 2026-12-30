@@ -101,6 +101,20 @@ func TestGeminiCompatHeartbeatChatFallbackReadDeadline(t *testing.T) {
 	})
 }
 
+type geminiHeartbeatFlushRecorder struct {
+	gin.ResponseWriter
+	ctx          *gin.Context
+	start        time.Time
+	beforeOutput []time.Duration
+}
+
+func (w *geminiHeartbeatFlushRecorder) Flush() {
+	w.ResponseWriter.Flush()
+	if w.Size() > 0 && OpenAICompactKeepaliveAdjustedWrittenSize(w.ctx) == -1 {
+		w.beforeOutput = append(w.beforeOutput, time.Since(w.start))
+	}
+}
+
 func TestGeminiCompatHeartbeatChatFromResponsesIgnoresUpstreamComments(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		rec := httptest.NewRecorder()
@@ -112,36 +126,33 @@ func TestGeminiCompatHeartbeatChatFromResponsesIgnoresUpstreamComments(t *testin
 		svc := &OpenAIGatewayService{cfg: cfg}
 		reader, writer := io.Pipe()
 		defer reader.Close()
-		defer writer.Close()
 		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: reader}
 		const model = "gemini-4-carbon"
-		var result *OpenAIForwardResult
-		var err error
 		start := time.Now()
-		done := make(chan struct{})
+		// Inspect flushes on the handler's goroutine only. The simulated
+		// upstream owns the pipe writer and never reads the Gin response.
+		flushes := &geminiHeartbeatFlushRecorder{ResponseWriter: c.Writer, ctx: c, start: start}
+		c.Writer = flushes
 		go func() {
-			defer close(done)
-			result, err = svc.handleChatStreamingResponse(resp, c, rawChatCompletionsTestAccount(),
-				model, model, model, start, nil)
-		}()
-		synctest.Wait()
-		for second := 1; second <= 27; second++ {
-			time.Sleep(time.Second)
-			if second%4 == 0 {
-				_, writeErr := io.WriteString(writer, ": ping\n\n")
-				require.NoError(t, writeErr)
+			defer writer.Close()
+			for i := 0; i < 6; i++ {
+				time.Sleep(4 * time.Second)
+				if _, err := io.WriteString(writer, ": ping\n\n"); err != nil {
+					return
+				}
 			}
-			synctest.Wait()
-			require.Equal(t, strings.Repeat(":\n\n", second/10), rec.Body.String(), "second %d", second)
-			require.Equal(t, -1, OpenAICompactKeepaliveAdjustedWrittenSize(c))
-		}
-		_, writeErr := io.WriteString(writer, `data: {"type":"response.output_text.delta","delta":"hello"}`+"\n\n"+
-			`data: {"type":"response.completed","response":{"id":"resp_gemini","status":"completed","usage":{"input_tokens":5,"output_tokens":1}}}`+"\n\n")
-		require.NoError(t, writeErr)
-		require.NoError(t, writer.Close())
-		<-done
+			time.Sleep(3 * time.Second)
+			_, _ = io.WriteString(writer, `data: {"type":"response.output_text.delta","delta":"hello"}`+"\n\n"+
+				`data: {"type":"response.completed","response":{"id":"resp_gemini","status":"completed","usage":{"input_tokens":5,"output_tokens":1}}}`+"\n\n")
+		}()
+		result, err := svc.handleChatStreamingResponse(resp, c, rawChatCompletionsTestAccount(),
+			model, model, model, start, nil)
 		require.NoError(t, err)
 		require.NotNil(t, result)
+		require.Equal(t, []time.Duration{10 * time.Second, 20 * time.Second}, flushes.beforeOutput)
+		const beats = ":\n\n:\n\n"
+		require.True(t, strings.HasPrefix(rec.Body.String(), beats))
+		require.Equal(t, rec.Body.Len()-len(beats), OpenAICompactKeepaliveAdjustedWrittenSize(c))
 		require.NotNil(t, result.FirstTokenMs)
 		require.Equal(t, 27000, *result.FirstTokenMs)
 		require.Equal(t, 5, result.Usage.InputTokens)

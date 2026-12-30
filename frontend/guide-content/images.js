@@ -19,6 +19,7 @@ export const IMAGES={
   "aifxo-usage": { src: new URL("./images/aifxo-usage.webp", import.meta.url).href, width: 1102, height: 872 },
   "cc-add": { src: new URL("./images/cc-add.webp", import.meta.url).href, width: 891, height: 595 },
   "cc-active": { src: new URL("./images/cc-active.webp", import.meta.url).href, width: 880, height: 149 },
+  "cc-enable-codex": { src: new URL("./images/cc-enable-codex.webp", import.meta.url).href, width: 1196, height: 546 },
   "cc-fields": { src: new URL("./images/cc-fields.webp", import.meta.url).href, width: 889, height: 593 },
   "cc-usage-menu": { src: new URL("./images/cc-usage-menu.webp", import.meta.url).href, width: 888, height: 591 },
   "cc-usage-settings": { src: new URL("./images/cc-usage-settings.webp", import.meta.url).href, width: 883, height: 593 },

@@ -490,9 +490,9 @@ test('white label keeps local contact and guide links isolated across guest and 
       'user/cc-switch/installers': { disabled: true }, 'usage/stats': {}, 'groups/available': [],
       'pelican-tests/visibility': { visible: false }, 'keys': { items: [], total: 0 },
       'settings/guide': published
-        ? { display_mode: 'custom', version: 1, has_custom_content: true,
+        ? { display_mode: 'custom', version: 1, updated_at: '2026-12-20T00:00:00Z', has_custom_content: true,
             chapters: [{ slug: 'first', title: '本站接入', content: '## 本站接入\n\n请使用独立站的 API 地址。' }] }
-        : { display_mode: 'bundled', version: 0, has_custom_content: false, chapters: [] },
+        : { display_mode: 'disabled', version: 0, updated_at: '', has_custom_content: false, chapters: [] },
     }
     return json(route, { code: 0, data: data[path] ?? {} })
   })
@@ -516,6 +516,7 @@ test('white label keeps local contact and guide links isolated across guest and 
   published = true
   await page.goto('/guide?example=published')
   await expect(page.locator('[data-test="guide-content"]')).toContainText('请使用独立站的 API 地址。')
+  await expect(page.locator('header a[href="/home"]')).toContainText(site.site_name)
   await checkBrand()
   for (const path of ['/login', '/register']) {
     await page.goto(path)

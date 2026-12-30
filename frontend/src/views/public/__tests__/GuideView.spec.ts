@@ -197,11 +197,13 @@ describe('GuideView', () => {
       ...window.__APP_CONFIG__, white_label_enabled: true, white_label_custom_guide: true,
     } as typeof window.__APP_CONFIG__
     getPublicGuide.mockResolvedValue(customGuide)
-    const wrapper = mount(GuideView, { global: { stubs: { RouterLink: true } } })
+    const wrapper = mount(GuideView, {
+      global: { stubs: { RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } },
+    })
     await flushPromises()
     expect(wrapper.find('iframe').exists()).toBe(false)
     expect(wrapper.get('#setup').text()).toBe('自定义接入步骤')
-    expect(wrapper.text()).toContain('测试站点')
+    expect(wrapper.get('header a[href="/home"]').text()).toContain('测试站点')
     wrapper.unmount()
   })
 

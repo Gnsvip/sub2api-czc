@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"encoding/json"
 	"runtime"
 	"testing"
 
@@ -85,6 +86,46 @@ func TestLegacyIngressNativeFastPathKeepsValidation(t *testing.T) {
 	require.True(t, changed)
 	require.False(t, gjson.GetBytes(out, "messages").Exists())
 	require.Equal(t, "keep", gjson.GetBytes(out, "input").String())
+}
+
+func TestOpenAIForwardLargeJSONMatchesLegacy(t *testing.T) {
+	const prefix = `{"model":"old","stream":true,"mod\u0065l":"new","input":[{"text":"<&>\u2028\u2029","numbers":[9007199254740993,1e+999,-0,2.50],"n":1,"n":2}],"blob":"`
+	const suffix = `","invalid_utf8":"` + "\xff" + `"}`
+	for _, size := range []int{1<<20 - 1, 1 << 20, 2 << 20} {
+		body := append([]byte(prefix), bytes.Repeat([]byte{'A'}, size-len(prefix)-len(suffix))...)
+		body = append(body, suffix...)
+		var want map[string]any
+		require.NoError(t, decodeOpenAIJSONUseNumber(body, &want))
+		got, err := getOpenAIRequestBodyMap(nil, body)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+		require.Equal(t, "new", got["model"])
+
+		got["store"] = false
+		got["extra"] = json.RawMessage(`{"b":"<raw>", "a": 1}`)
+		legacy, err := marshalOpenAIUpstreamJSON(got)
+		require.NoError(t, err)
+		encoded, err := marshalOpenAIForwardJSON(got, len(body))
+		require.NoError(t, err)
+		require.True(t, bytes.Equal(legacy, encoded), "encoded bytes differ for %d bytes", size)
+		ordered := restoreOpenAIUpstreamJSONTopLevelOrder(body, encoded)
+		keys := openAIUpstreamJSONTopLevelKeys(ordered)
+		clear(body)
+		clear(encoded)
+		require.True(t, bytes.HasPrefix(ordered, []byte(`{"model":"new","stream":true,"input":`)))
+		clear(ordered)
+		require.Equal(t, []string{"model", "stream", "input", "blob", "invalid_utf8", "store", "extra"}, keys)
+	}
+}
+
+func TestOpenAIForwardLargeJSONRejectsMalformed(t *testing.T) {
+	padding := bytes.Repeat([]byte{' '}, 1<<20)
+	for _, invalid := range []string{`{"input":`, `[]`, `{"key":01}`, `{}{}`, `{"input":[]} trailing`} {
+		_, err := getOpenAIRequestBodyMap(nil, append(padding, invalid...))
+		require.Error(t, err, "invalid request %q", invalid)
+	}
+	_, err := marshalOpenAIForwardJSON(map[string]any{"bad": json.Number("1e")}, len(padding))
+	require.Error(t, err)
 }
 
 func BenchmarkOpenAILargeNativeRequest(b *testing.B) {

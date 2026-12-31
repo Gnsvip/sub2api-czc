@@ -340,21 +340,28 @@ func collectUnifiedModerationResponsesInput(input gjson.Result, path string, out
 	case input.IsArray():
 		index := 0
 		input.ForEach(func(_, item gjson.Result) bool {
-			role := normalizeModerationRole(item.Get("role").String())
-			if role == "" {
-				role = roleForContentType(item.Get("type").String())
-			}
-			collectUnifiedModerationValue(item, role, path+"."+itoa(index), "text", out)
+			collectUnifiedModerationResponseItem(item, path+"."+itoa(index), out)
 			index++
 			return true
 		})
 	case input.IsObject():
-		role := normalizeModerationRole(input.Get("role").String())
-		if role == "" {
-			role = roleForContentType(input.Get("type").String())
-		}
-		collectUnifiedModerationValue(input, role, path, "text", out)
+		collectUnifiedModerationResponseItem(input, path, out)
 	}
+}
+
+// Retain the same role fallback and traversal order. Share the bounded field
+// index so missing role/type keys cannot rescan a large screenshot or tool result.
+func collectUnifiedModerationResponseItem(item gjson.Result, path string, out *[]ContentModerationFragment) {
+	fields := indexModerationObject(item)
+	role := normalizeModerationRole(fields.Get("role").String())
+	if role == "" {
+		role = roleForContentType(fields.Get("type").String())
+	}
+	if item.IsObject() {
+		collectUnifiedModerationObject(fields, role, path, "text", out)
+		return
+	}
+	collectUnifiedModerationValue(item, role, path, "text", out)
 }
 
 func collectUnifiedModerationGeminiContents(contents gjson.Result, path string, out *[]ContentModerationFragment) {
@@ -387,32 +394,35 @@ func collectUnifiedModerationValue(value gjson.Result, role, path, kind string, 
 			return true
 		})
 	case value.IsObject():
-		fields := indexModerationObject(value)
-		typeName := strings.ToLower(strings.TrimSpace(fields.Get("type").String()))
-		objectRole := role
-		if objectRole == "" {
-			objectRole = roleForContentType(typeName)
+		collectUnifiedModerationObject(indexModerationObject(value), role, path, kind, out)
+	}
+}
+
+func collectUnifiedModerationObject(fields moderationObject, role, path, kind string, out *[]ContentModerationFragment) {
+	typeName := strings.ToLower(strings.TrimSpace(fields.Get("type").String()))
+	objectRole := role
+	if objectRole == "" {
+		objectRole = roleForContentType(typeName)
+	}
+	for _, field := range []string{"text", "prompt", "instructions", "description", "filename", "file_name", "fileName", "url", "uri", "file_url", "fileUrl", "file_uri", "fileUri"} {
+		if child := fields.Get(field); child.Exists() {
+			collectUnifiedModerationValue(child, objectRole, path+"."+field, fieldKind(field), out)
 		}
-		for _, field := range []string{"text", "prompt", "instructions", "description", "filename", "file_name", "fileName", "url", "uri", "file_url", "fileUrl", "file_uri", "fileUri"} {
-			if child := fields.Get(field); child.Exists() {
-				collectUnifiedModerationValue(child, objectRole, path+"."+field, fieldKind(field), out)
-			}
+	}
+	if objectRole == "tool" || typeName == "tool" || typeName == "function" || strings.Contains(typeName, "tool_") || strings.Contains(typeName, "function_") {
+		if child := fields.Get("name"); child.Exists() {
+			collectUnifiedModerationValue(child, "tool", path+".name", "tool", out)
 		}
-		if objectRole == "tool" || typeName == "tool" || typeName == "function" || strings.Contains(typeName, "tool_") || strings.Contains(typeName, "function_") {
-			if child := fields.Get("name"); child.Exists() {
-				collectUnifiedModerationValue(child, "tool", path+".name", "tool", out)
+	}
+	for _, field := range []string{"content", "parts", "input", "output", "arguments", "function", "source", "image_url", "file", "files", "attachments", "file_data", "fileData"} {
+		if child := fields.Get(field); child.Exists() {
+			childKind := kind
+			if strings.Contains(strings.ToLower(field), "url") || strings.Contains(strings.ToLower(field), "uri") {
+				childKind = "url"
+			} else if field == "file" || field == "files" || field == "attachments" || field == "file_data" || field == "fileData" {
+				childKind = "file"
 			}
-		}
-		for _, field := range []string{"content", "parts", "input", "output", "arguments", "function", "source", "image_url", "file", "files", "attachments", "file_data", "fileData"} {
-			if child := fields.Get(field); child.Exists() {
-				childKind := kind
-				if strings.Contains(strings.ToLower(field), "url") || strings.Contains(strings.ToLower(field), "uri") {
-					childKind = "url"
-				} else if field == "file" || field == "files" || field == "attachments" || field == "file_data" || field == "fileData" {
-					childKind = "file"
-				}
-				collectUnifiedModerationValue(child, objectRole, path+"."+field, childKind, out)
-			}
+			collectUnifiedModerationValue(child, objectRole, path+"."+field, childKind, out)
 		}
 	}
 }

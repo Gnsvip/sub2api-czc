@@ -7,6 +7,7 @@ import (
 	_ "image/gif"  // register GIF header decoder for image.DecodeConfig
 	_ "image/jpeg" // register JPEG header decoder for image.DecodeConfig
 	_ "image/png"  // register PNG header decoder for image.DecodeConfig
+	"io"
 	"math"
 	"strings"
 
@@ -37,10 +38,12 @@ func estimateInlineImageTokens(data string) int64 {
 		return 0
 	}
 	trimmed := strings.TrimRight(data, "=")
+	var encoded io.Reader = strings.NewReader(trimmed)
 	if rem := len(trimmed) % 4; rem != 0 {
-		trimmed += strings.Repeat("=", 4-rem)
+		// Do not copy an entire screenshot to append one or two padding bytes.
+		encoded = io.MultiReader(encoded, strings.NewReader("==="[:4-rem]))
 	}
-	cfg, _, err := image.DecodeConfig(base64.NewDecoder(base64.StdEncoding, strings.NewReader(trimmed)))
+	cfg, _, err := image.DecodeConfig(base64.NewDecoder(base64.StdEncoding, encoded))
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
 		return imageTokenFallback
 	}
@@ -63,59 +66,109 @@ func imageTokensForDimensions(width, height int) int64 {
 	return tokens
 }
 
-// estimateJSONTokensWithImages applies len/4 to a JSON value while charging
-// inline images (data:image/... URLs, or base64 "data" next to an image
-// media_type/mime_type) by pixel area.
-func estimateJSONTokensWithImages(raw []byte) int {
-	if len(raw) == 0 {
-		return 0
+// estimateJSONTokensAndEncryptedBytes returns separate counts because the
+// context budget rounds per item while the reservation rounds the whole body.
+// All views are synchronous; no body, image or derived text is retained.
+func estimateJSONTokensAndEncryptedBytes(raw []byte) (int, int) {
+	// Preserve the old literal-key gate for encrypted replay data. Escaped
+	// media fields/URLs must still take the full path.
+	encrypted := bytes.Contains(raw, []byte("\"encrypted_content\""))
+	if !encrypted && !bytes.Contains(raw, []byte("data:")) &&
+		!bytes.Contains(raw, []byte("\"data\"")) && !bytes.Contains(raw, []byte("\"file_data\"")) &&
+		!bytes.Contains(raw, []byte("\\u")) {
+		return len(raw) / estimateBytesPerToken, 0
 	}
-	imageBytes, imageTokens := scanJSONInlineImages(gjson.ParseBytes(raw))
-	textBytes := int64(len(raw)) - imageBytes
-	if textBytes < 0 {
-		textBytes = 0
+	var stats inlinePayloadEstimate
+	stats.scan(parseRawJSONView(raw))
+	if !encrypted {
+		stats.encryptedBytes = 0
 	}
-	return int(textBytes/estimateBytesPerToken + imageTokens)
+	return max(0, len(raw)-stats.payloadBytes)/estimateBytesPerToken + stats.tokens, stats.encryptedBytes
 }
 
-func scanJSONInlineImages(node gjson.Result) (imageBytes, imageTokens int64) {
-	if !node.IsArray() && !node.IsObject() {
-		return 0, 0
+type inlinePayloadEstimate struct {
+	payloadBytes, tokens, encryptedBytes int
+}
+
+func (s *inlinePayloadEstimate) addString(name string, raw gjson.Result, imageData, base64Data bool) {
+	value := raw.Str
+	switch {
+	case strings.HasPrefix(value, "data:image/") || (imageData && value != ""):
+		s.tokens += int(estimateInlineImageTokens(value))
+	case isInlineBase64Blob(name, value, base64Data):
+		s.tokens += int(inlineBlobTokens(len(value)))
+	default:
+		return
 	}
-	mediaType := ""
-	if node.IsObject() {
-		for _, key := range []string{"media_type", "mime_type", "mimeType"} {
-			if v := node.Get(key); v.Type == gjson.String {
-				mediaType = strings.ToLower(v.String())
-				break
+	s.payloadBytes += len(raw.Raw)
+}
+
+// Walk each container once. In particular, looking up each possible MIME key
+// separately with Get would rescan entire arrays of historical screenshots.
+func (s *inlinePayloadEstimate) scan(node gjson.Result) {
+	if !node.IsObject() && !node.IsArray() {
+		return
+	}
+	var data gjson.Result
+	var duplicateData, base64Data bool
+	var seen uint8
+	mediaPriority := 4
+	var imageData bool
+	node.ForEach(func(key, child gjson.Result) bool {
+		name := key.Str
+		// As with gjson.Get, the first occurrence of a metadata key wins,
+		// including null. MIME field precedence is independent of key order.
+		priority := 0
+		switch name {
+		case "type":
+			if seen&1 == 0 {
+				base64Data = child.Str == "base64"
+				seen |= 1
+			}
+		case "media_type":
+			priority = 1
+		case "mime_type":
+			priority = 2
+		case "mimeType":
+			priority = 3
+		}
+		if priority > 0 && priority < mediaPriority && seen&(1<<priority) == 0 {
+			seen |= 1 << priority
+			if child.Type == gjson.String {
+				mediaPriority = priority
+				imageData = strings.HasPrefix(strings.ToLower(child.Str), "image/")
 			}
 		}
-	}
-	sourceIsBase64 := node.IsObject() && node.Get("type").String() == "base64"
-	node.ForEach(func(key, child gjson.Result) bool {
-		if child.Type == gjson.String {
-			value := child.String()
-			if strings.HasPrefix(value, "data:image/") || (key.String() == "data" && strings.HasPrefix(mediaType, "image/") && value != "") {
-				imageBytes += int64(len(child.Raw))
-				imageTokens += estimateInlineImageTokens(value)
-				return true
-			}
-			// Other inline base64 payloads (PDF input_file.file_data, data:
-			// URLs of any type, Anthropic base64 document sources) are billed
-			// by their decoded content, not their base64 length. Charge a
-			// capped flat estimate so a large PDF cannot trip the budget.
-			if isInlineBase64Blob(key.String(), value, sourceIsBase64) {
-				imageBytes += int64(len(child.Raw))
-				imageTokens += inlineBlobTokens(len(value))
+		if child.Type != gjson.String {
+			if child.Type == gjson.JSON {
+				s.scan(child)
 			}
 			return true
 		}
-		b, t := scanJSONInlineImages(child)
-		imageBytes += b
-		imageTokens += t
+		switch name {
+		case "encrypted_content":
+			s.encryptedBytes += len(child.Raw)
+		case "data":
+			// Sibling metadata can appear after the payload.
+			duplicateData = duplicateData || data.Type == gjson.String
+			data = child
+			return true
+		}
+		s.addString(name, child, false, false)
 		return true
 	})
-	return imageBytes, imageTokens
+	if duplicateData {
+		// Preserve duplicate field behavior without retaining a list of
+		// attacker-controlled size. Only ambiguous objects need a second pass.
+		node.ForEach(func(key, child gjson.Result) bool {
+			if key.Str == "data" && child.Type == gjson.String {
+				s.addString("data", child, imageData, base64Data)
+			}
+			return true
+		})
+	} else if data.Type == gjson.String {
+		s.addString("data", data, imageData, base64Data)
+	}
 }
 
 const inlineBlobTokenCap int64 = imageTokenFallback
@@ -162,8 +215,8 @@ func InflightEffectiveBodyBytes(body []byte) int {
 	if !gjson.ValidBytes(body) {
 		return len(body)
 	}
-	tokens := int64(estimateJSONTokensWithImages(body))
-	tokens -= int64(codexSynthesisEncryptedContentBytes(body) / estimateBytesPerToken)
+	tokens, encryptedBytes := estimateJSONTokensAndEncryptedBytes(body)
+	tokens -= encryptedBytes / estimateBytesPerToken
 	if tokens < 0 {
 		tokens = 0
 	}

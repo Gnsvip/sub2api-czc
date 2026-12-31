@@ -15,6 +15,79 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func codexSynthesisEstimatedTokens(input []any) int {
+	return (*codexItemEstimates)(nil).estimatedTokens(input)
+}
+
+func TestCodexSynthesisAttemptItemReuse(t *testing.T) {
+	memo := new(codexItemEstimates)
+	first := json.RawMessage(`{"encrypted_content":"` + strings.Repeat("x", 70<<10) + `"}`)
+	next := json.RawMessage(`{"content":"` + strings.Repeat("y", 70<<10) + `"}`)
+	for _, input := range [][]any{{first}, {first, first}, {first, next}, {next, first}} {
+		require.Equal(t, codexSynthesisEstimatedTokens(input), memo.estimatedTokens(input))
+	}
+	require.Len(t, memo.items, 2)
+	_, _, _, err := memo.trimToBudget([]any{next}, codexSynthContextLimits{Hard: 100}, nil)
+	require.ErrorIs(t, err, ErrCodexSynthContextWindowExceeded)
+	_, _, _, err = memo.trimToBudget([]any{next}, codexSynthContextLimits{Hard: 100000}, nil)
+	require.NoError(t, err)
+}
+
+// Existing behavior tests only need the retained items and the decision.
+func codexSynthesisTrimToBudget(input []any, limits codexSynthContextLimits, skillsItem json.RawMessage) ([]any, bool, error) {
+	kept, truncated, _, err := (*codexItemEstimates)(nil).trimToBudget(input, limits, skillsItem)
+	return kept, truncated, err
+}
+
+type codexBudgetCountedMessage struct {
+	raw      string
+	marshals int
+}
+
+func (m *codexBudgetCountedMessage) MarshalJSON() ([]byte, error) {
+	m.marshals++
+	return []byte(m.raw), nil
+}
+
+func TestCodexSynthesisBudgetReusesHistoryEstimate(t *testing.T) {
+	skills := json.RawMessage(`{"content_item_kinds":["host_skills.instructions"]}`)
+	permission := json.RawMessage(`{"content_item_kinds":["permissions.instructions"],"encrypted_content":"12345"}`)
+	replay := json.RawMessage(`{"type":"reasoning","encrypted_content":"x"}`)
+	user := &codexBudgetCountedMessage{raw: `{"role":"user","content":"hello"}`}
+	// Round the encrypted lengths independently (seven bytes and three bytes).
+	want := 1 + len(user.raw)/4 + len(replay)/4 + len(permission)/4 - 7/4
+	input := []any{skills, permission, skills, permission, replay, user}
+	limits := codexSynthContextLimits{Advertised: want, Hard: want}
+	kept, trimmed, estimate, err := (*codexItemEstimates)(nil).trimToBudget(input, limits, skills)
+	require.NoError(t, err)
+	require.True(t, trimmed)
+	require.Equal(t, []any{permission, replay, user}, kept)
+	require.Equal(t, want, estimate)
+	require.Equal(t, 1, user.marshals, "removing optional items must not re-encode the retained history")
+
+	user.marshals = 0
+	_, trimmed, estimate, err = (*codexItemEstimates)(nil).trimToBudget(kept, limits, nil)
+	require.NoError(t, err)
+	require.False(t, trimmed)
+	require.Equal(t, want, estimate)
+	require.Equal(t, 1, user.marshals, "soft and hard limits must use the same estimate")
+}
+
+func TestCodexSynthesisBudgetRejectionDoesNotReencodeHistoryForLog(t *testing.T) {
+	account := newCodexSynthTestAccount(7704, AccountTypeOAuth)
+	account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{
+		Source: "test",
+		Models: map[string]UpstreamModelMetadata{
+			"gpt-6.1-sol": {ID: "gpt-6.1-sol", ContextWindow: 1, MaxContextWindow: 1},
+		},
+	})
+	user := &codexBudgetCountedMessage{raw: `{"role":"user","content":"hello"}`}
+	request := map[string]any{"input": []any{user}}
+	_, err := synthesizeCodexOAuthRequest(request, account, "gpt-6.1-sol", codexSynthOptions{})
+	require.ErrorIs(t, err, ErrCodexSynthContextWindowExceeded)
+	require.Equal(t, 1, user.marshals)
+}
+
 // gpt-6.1-sol is advertised on /models with a 500k window (872k max). The
 // synthesis budget must use the same numbers, not the pinned 272k catalog
 // value minus a 25% reserve (~204k), or clients never compact before the

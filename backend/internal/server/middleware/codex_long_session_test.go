@@ -211,7 +211,7 @@ func TestCodexLongSessionRecoveryCapacity(t *testing.T) {
 	}
 	code := send("/v1/responses/compact")
 	close(release)
-	require.Equal(t, 429, code)
+	require.Equal(t, 200, code, "a separate recovery must make progress while the first is blocked")
 	require.Equal(t, 200, <-done)
 	require.Equal(t, 200, send("/v1/responses"))
 	r, _ = sessionRouter(t, sessionPolicy("smart"), 1<<20, func(c *gin.Context) { t.Error("budget bypassed") })
@@ -443,6 +443,7 @@ func TestCodexLongSessionGuardedHistoryImages(t *testing.T) {
 	run := func(guard string, signed bool, want int) {
 		req := codexUpload("/responses", data)
 		req.Header.Set(recoveryGuard, guard)
+		req.Header.Set("X-Codex-Turn-Metadata", `{"request_kind":"turn","turn_id":"history"}`)
 		if signed {
 			req.Header.Set("Content-Digest", "test")
 		}

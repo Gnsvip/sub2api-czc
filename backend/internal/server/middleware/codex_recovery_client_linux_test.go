@@ -3,6 +3,7 @@
 package middleware
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -68,9 +69,9 @@ func TestCodexLongSessionRealClient(t *testing.T) {
 				_ = json.Unmarshal([]byte(req.Header.Get("X-Codex-Turn-Metadata")), &meta)
 				_, kind := meta["request_kind"]
 				_, turn := meta["turn_id"]
-				t.Logf("guard2 bytes=%d idempotency=%t client_request_id=%t request_kind=%t compact_kind=%t turn_id=%t turn_state=%t",
+				t.Logf("guard2 bytes=%d idempotency=%t client_request_id=%t request_kind=%t ordinary_kind=%t compact_kind=%t turn_id=%t turn_state=%t",
 					req.ContentLength, req.Header.Get("Idempotency-Key") != "", req.Header.Get("X-Client-Request-Id") != "",
-					kind, string(meta["request_kind"]) == `"compaction"`, turn, req.Header.Get("X-Codex-Turn-State") != "")
+					kind, string(meta["request_kind"]) == `"turn"`, string(meta["request_kind"]) == `"compaction"`, turn, req.Header.Get("X-Codex-Turn-State") != "")
 			}
 			r.ServeHTTP(w, req)
 		}))
@@ -137,6 +138,7 @@ server { listen 127.0.0.1:%d; location / { proxy_pass %s; } }
 	if template := os.Getenv("CODEX_CC_TEST_CONFIG"); template != "" {
 		args = append(args, "--config", template)
 	}
+	before := service.CodexLongSessionMetrics()["early_413"].(int64)
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "python3", args...)
@@ -148,6 +150,28 @@ server { listen 127.0.0.1:%d; location / { proxy_pass %s; } }
 	require.NoError(t, err)
 	require.NoError(t, readErr)
 	require.GreaterOrEqual(t, strings.Count(string(raw), " 413 "), 2)
+	require.Greater(t, service.CodexLongSessionMetrics()["early_413"].(int64), before, "99 MiB ordinary turn was not stopped at admission")
+	probeSlowCodexTurn(t, guardedV2)
 	require.EqualValues(t, 12, edgeCalls.Load())
 	require.EqualValues(t, 12, innerCalls.Load())
+}
+
+// Do not finish the advertised upload. Nginx must return the gateway's
+// decision without first buffering 99.4 MiB or reaching the model.
+func probeSlowCodexTurn(t *testing.T, port int) {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 2*time.Second)
+	require.NoError(t, err)
+	defer conn.Close()
+	require.NoError(t, conn.SetDeadline(time.Now().Add(9*time.Second)))
+	start := time.Now()
+	const advertised = 104207485
+	_, err = fmt.Fprintf(conn, "POST /v1/responses HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nUser-Agent: codex_cli_rs/0.179.0\r\nAuthorization: Bearer sk-loopback-only\r\nX-Codex-Turn-Metadata: {\"turn_id\":\"slow-test\",\"request_kind\":\"turn\"}\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", advertised, strings.Repeat(" ", 64<<10))
+	require.NoError(t, err)
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	require.NoError(t, err)
+	defer res.Body.Close()
+	require.Equal(t, http.StatusRequestEntityTooLarge, res.StatusCode)
+	require.Equal(t, "false", res.Header.Get("X-Should-Retry"))
+	t.Logf("early decision: announced=%d sent=65536 status=%d elapsed_ms=%d", advertised, res.StatusCode, time.Since(start).Milliseconds())
 }

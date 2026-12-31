@@ -117,3 +117,69 @@ func TestMinPositive(t *testing.T) {
 	require.Zero(t, minPositive(0, 0))
 	require.Equal(t, uint64(3), minPositive(0, 5, 3, 0))
 }
+
+func TestMemoryHeadroomCgroups(t *testing.T) {
+	root := t.TempDir()
+	self := filepath.Join(t.TempDir(), "cgroup")
+	read := func() memoryHeadroom {
+		var h memoryHeadroom
+		h.includeCgroups(root, self)
+		return h
+	}
+	writeFile(t, self, "0::/slice/app\n5:cpu,memory:/slice/app\n")
+	writeFile(t, filepath.Join(root, "memory.max"), "max\n")
+	writeFile(t, filepath.Join(root, "memory.current"), "900\n")
+	writeFile(t, filepath.Join(root, "memory", "memory.limit_in_bytes"), "9223372036854771712\n")
+	writeFile(t, filepath.Join(root, "memory", "memory.usage_in_bytes"), "800\n")
+	require.False(t, read().known)
+
+	// A higher parent limit still constrains the app when siblings are busy.
+	writeFile(t, filepath.Join(root, "slice", "memory.max"), "1000\n")
+	writeFile(t, filepath.Join(root, "slice", "memory.current"), "950\n")
+	writeFile(t, filepath.Join(root, "slice", "app", "memory.max"), "400\n")
+	writeFile(t, filepath.Join(root, "slice", "app", "memory.current"), "150\n")
+	require.Equal(t, memoryHeadroom{50, true}, read())
+	require.Equal(t, uint64(400), cgroupMemoryLimit(root, self))
+
+	v1 := filepath.Join(root, "memory", "slice")
+	writeFile(t, filepath.Join(v1, "memory.limit_in_bytes"), "500\n")
+	require.Equal(t, memoryHeadroom{50, true}, read())
+	writeFile(t, filepath.Join(v1, "memory.usage_in_bytes"), "480\n")
+	require.Equal(t, memoryHeadroom{20, true}, read())
+	writeFile(t, filepath.Join(v1, "memory.usage_in_bytes"), "501\n")
+	require.Equal(t, memoryHeadroom{0, true}, read())
+}
+
+func TestMemoryHeadroomMissingOrExhausted(t *testing.T) {
+	root := t.TempDir()
+	self := filepath.Join(t.TempDir(), "missing")
+	writeFile(t, filepath.Join(root, "memory.max"), "100\n")
+	var h memoryHeadroom
+	h.includeCgroups(root, self)
+	require.False(t, h.known)
+	for _, invalid := range []string{"-1", "18446744073709551616", "invalid"} {
+		writeFile(t, filepath.Join(root, "memory.current"), invalid)
+		h.includeCgroups(root, self)
+		require.False(t, h.known)
+	}
+	writeFile(t, filepath.Join(root, "memory.current"), "0")
+	h.includeCgroups(root, self)
+	require.Equal(t, memoryHeadroom{100, true}, h)
+	writeFile(t, filepath.Join(root, "memory.current"), "100")
+	h.includeCgroups(root, self)
+	h.include(800)
+	require.Equal(t, memoryHeadroom{0, true}, h)
+}
+
+func TestMemoryHeadroomGo(t *testing.T) {
+	var h memoryHeadroom
+	h.includeGo(math.MaxInt64, 500, 10)
+	h.includeGo(-1, 500, 10)
+	h.includeGo(600, 100, 101)
+	require.False(t, h.known)
+	h.include(400)
+	h.includeGo(1000, 800, 100)
+	require.Equal(t, memoryHeadroom{300, true}, h)
+	h.includeGo(1000, math.MaxUint64, 0)
+	require.Equal(t, memoryHeadroom{0, true}, h)
+}

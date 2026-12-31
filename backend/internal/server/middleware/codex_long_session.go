@@ -34,6 +34,8 @@ type codexEntry struct {
 
 type codexAdmission struct {
 	forwardBytes         int64
+	forwardByUser        map[int64]int64
+	autoBudgetMiB        func() int64
 	canResize            func(context.Context, *int64) bool
 	recovery, discarding chan struct{}
 	mu                   sync.Mutex
@@ -41,7 +43,11 @@ type codexAdmission struct {
 }
 
 func newCodexAdmission() *codexAdmission {
-	return &codexAdmission{recovery: make(chan struct{}, 1), discarding: make(chan struct{}, 2), operations: make(map[[32]byte]*codexEntry), windows: make(map[[32]byte]*codexEntry)}
+	return &codexAdmission{
+		forwardByUser: make(map[int64]int64), autoBudgetMiB: service.CodexAutoForwardBudgetMiB,
+		recovery: make(chan struct{}, 1), discarding: make(chan struct{}, 2),
+		operations: make(map[[32]byte]*codexEntry), windows: make(map[[32]byte]*codexEntry),
+	}
 }
 
 // Keep only bounded digests. Never evict an active operation, including when
@@ -224,21 +230,32 @@ func codexImageRequestSafe(r *http.Request, body []byte) bool {
 	return !conflict
 }
 
-// All guarded HTTP aliases use one instance counter. A group can impose
-// a tighter limit without spawning a separate pool for every key.
-func (a *codexAdmission) reserveForward(n, budget int64) bool {
+// All keys, groups and aliases share the same ledger, even across a policy
+// change. Only automatic policies enforce the per-user share. Allow one
+// otherwise valid large turn when the user has no reservations yet.
+func (a *codexAdmission) reserveForward(user, n, budget int64, auto bool) (ok, userBusy bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if n > budget-a.forwardBytes {
-		return false
+		return false, false
+	}
+	if used := a.forwardByUser[user]; auto && used > 0 && n > budget/2-used {
+		return false, true
 	}
 	a.forwardBytes += n
-	return true
+	a.forwardByUser[user] += n
+	service.AddCodexForwardInFlight(n)
+	return true, false
 }
 
-func (a *codexAdmission) releaseForward(n int64) {
+func (a *codexAdmission) releaseForward(user, n int64) {
 	a.mu.Lock()
 	a.forwardBytes -= n
+	a.forwardByUser[user] -= n
+	if a.forwardByUser[user] == 0 {
+		delete(a.forwardByUser, user)
+	}
+	service.AddCodexForwardInFlight(-n)
 	a.mu.Unlock()
 }
 
@@ -423,7 +440,7 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 	sample.Compact = explicit || trigger
 	// A post-compact turn must consume its pair at admission, not after
 	// potentially minutes of streaming or a concurrent compaction.
-	checkBudget := smart && p.ForwardBudgetMiB > 0 && n >= 8<<20
+	checkBudget := smart && (p.ForwardBudgetAuto || p.ForwardBudgetMiB > 0) && n >= 8<<20
 	small := (!guarded || (n <= 50<<20 && limits.RawBytes <= 50<<20)) && !checkBudget && !sample.Compact && limits.Decode == 0 && n < p.StatsMiB<<20 && n <= threshold && limits.RawBytes <= threshold && !reserved
 	if small && (!official || !a.pendingPair(c, key)) {
 		if official {
@@ -544,19 +561,24 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 	// Hold a single forwarding reservation across account retries and SSE.
 	if checkBudget && r.ContentLength >= 8<<20 {
 		charge, budget := 4*r.ContentLength, p.ForwardBudgetMiB<<20
-		if charge > budget {
+		if p.ForwardBudgetAuto {
+			// Pressure is temporary, including a zero allowance. Return a
+			// retryable busy result instead of disabling the guard or a 413.
+			budget = a.autoBudgetMiB() << 20
+		} else if charge > budget {
 			sample.Rejected, sample.ForwardTooLarge = true, true
 			c.Header("X-Should-Retry", "false")
 			c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": gin.H{"type": "invalid_request_error", "code": "responses_forward_too_large", "message": "Request exceeds the forwarding memory budget. Reduce the history or attachments."}})
 			return
 		}
-		if !a.reserveForward(charge, budget) {
+		if ok, userBusy := a.reserveForward(key.UserID, charge, budget, p.ForwardBudgetAuto); !ok {
 			sample.Busy, sample.ForwardBusy = true, true
+			sample.ForwardUserBusy = userBusy
 			c.Header("Retry-After", "1")
 			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "server_error", "code": "responses_forward_busy", "message": "Large request capacity is busy. Try again later."}})
 			return
 		}
-		defer a.releaseForward(charge)
+		defer a.releaseForward(key.UserID, charge)
 	}
 	ctx := service.WithCodexLongSession(r.Context(), p)
 	ctx = service.WithCodexHTTPState(ctx, sample.Compact, n >= p.StatsMiB<<20)

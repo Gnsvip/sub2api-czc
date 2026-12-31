@@ -637,6 +637,7 @@ export default {
         discounted: '折后金额',
         received: '应核对实收',
         total: '合计到账',
+        balanceChange: '预计余额变化',
         noCharge: '仅在本站登记，不向支付平台或银行发起收款或核验流水。',
         review: '核对补单',
         confirmTitle: '确认收款并入账',

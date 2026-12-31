@@ -453,6 +453,7 @@ test('手动补单按用户 ID 搜索并在核实收款后才入账', async ({ p
   await page.locator('#manual-amount').fill('100')
   await page.getByRole('button', { name: '核对补单' }).click()
   await expect(page.getByText(/无法按外部流水查重/).first()).toBeVisible()
+  await expect(page.getByText('$20.00 → $240.00')).toBeVisible()
   const confirm = page.getByRole('button', { name: '确认补单并入账' })
   await expect(confirm).toBeDisabled()
   await expect(page.getByText(/101\.50/).first()).toBeVisible()

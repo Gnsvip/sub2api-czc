@@ -110,6 +110,7 @@ describe('manual recharge entry', () => {
   it('shows the server quote and submits the original amount once with a reusable idempotency key', async () => {
     const w = await reviewOrder()
     expect(api.get).not.toHaveBeenCalled()
+    expect(w.text()).toContain('$5.00 → $110.00')
     for (const displayed of ['¥100.00', '¥90.00', '¥0.90', '¥90.90', '+$5.00', '$105.00']) {
       expect(w.text()).toContain(displayed)
     }

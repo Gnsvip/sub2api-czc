@@ -101,6 +101,10 @@
           <div class="flex items-center justify-between gap-4 font-semibold">
             <dt>{{ t('payment.admin.manual.total') }}</dt><dd class="text-xl text-primary-700 dark:text-primary-400">{{ usd(quote.amount) }}</dd>
           </div>
+          <div v-if="review && selected" class="flex flex-wrap justify-between gap-1 text-xs text-gray-500 dark:text-gray-400">
+            <dt>{{ t('payment.admin.manual.balanceChange') }}</dt>
+            <dd>{{ usd(selected.balance) }} → {{ usd(selected.balance + quote.amount) }}</dd>
+          </div>
         </dl>
         <div v-else-if="quoteError" role="alert" class="flex items-center justify-between gap-3 text-red-600 dark:text-red-400">
           {{ quoteError }}

@@ -613,6 +613,7 @@ export default {
         discounted: 'Discounted amount',
         received: 'Payment to verify',
         total: 'Total credit',
+        balanceChange: 'Estimated balance change',
         noCharge: 'Local record only. No payment or verification request is sent to a provider or bank.',
         review: 'Review order',
         confirmTitle: 'Confirm receipt and credit',

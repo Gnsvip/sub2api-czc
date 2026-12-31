@@ -117,6 +117,7 @@ jobs:
           go test -tags=integration ./internal/repository -run 'TestOpsRepositoryGetOpenAITokenStats_WeightsRateByDuration|TestAccountPassthroughFilterBulk|TestContentModeration|TestTiboAutoGroup|TestMigrationsRunner_|TestChannelUltrafast|TestChannelMonitorV2IdleProbeIsolation|Test.*Billing|Test.*Subscription|Test.*AccountAutoReset|Test.*GroupModel|TestGeminiCachedContentRepository_|TestNativeReasoningReplayRedisIntegration|TestGroupUsageRollup|TestSchedulerSnapshot|TestSchedulerCache|TestAPIKeyRepo.*OpenAI' -skip '^TestUserSubscriptionRepoSuite$' -count=1 -json > "$RUNNER_TEMP/integration-tests.jsonl"
           go test -tags=integration ./internal/repository -run '^TestUserSubscriptionRepoSuite$' -count=1 -json > "$RUNNER_TEMP/subscription-tests.jsonl"
           go test -tags=integration ./internal/repository -run '^TestFirstTokenLedger' -count=1 -json > "$RUNNER_TEMP/first-token-ledger.jsonl"
+          go test -tags=integration ./internal/repository -run '^TestManualRechargeConcurrentReceiptCreditsOnce$|^TestUserRepoSuite$/^TestListWithFilters_IdentityOnly$' -count=1 -v
           go test -tags=integration ./internal/repository -run '^TestAccountRepoSuite$/^Test(Delete|SetError|SetSchedulable|Update)' -count=1 -json > "$RUNNER_TEMP/account-delete-tests.jsonl"
       - name: Usage-log TTL and customized routing database round trip
         if: success() || failure()

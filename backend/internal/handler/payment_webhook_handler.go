@@ -130,6 +130,11 @@ func (h *PaymentWebhookHandler) handleNotify(c *gin.Context, providerKey string)
 	}
 
 	if err := h.paymentService.HandlePaymentNotification(c.Request.Context(), notification, resolvedProviderKey); err != nil {
+		if errors.Is(err, service.ErrManualRechargeConflict) {
+			// The receipt and the conflict audit have already been committed.
+			writeSuccessResponse(c, resolvedProviderKey)
+			return
+		}
 		// Unknown order: ack with 2xx so the provider stops retrying. This
 		// guards against foreign environments whose webhook endpoints are
 		// (mis)configured to point at us — without a 2xx, the provider will

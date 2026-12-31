@@ -57,6 +57,23 @@ export interface UpdatePaymentConfigRequest {
   help_text?: string
 }
 
+export interface ManualRechargeRequest {
+  user_id: number
+  amount: number
+  payment_type: 'alipay' | 'wxpay' | 'bank_transfer'
+}
+
+export interface ManualRechargeQuote extends ManualRechargeRequest {
+  quote_id: string
+  currency: string
+  base_amount: number
+  pay_base: number
+  fee_rate: number
+  fee_amount: number
+  bonus_amount: number
+  pay_amount: number
+}
+
 export interface OrderAuditLog {
   id: number
   action: string
@@ -96,6 +113,19 @@ export const adminPaymentAPI = {
   },
 
   // ==================== Orders ====================
+
+  quoteManualRecharge(data: ManualRechargeRequest, signal?: AbortSignal) {
+    return apiClient.post<ManualRechargeQuote>('/admin/payment/orders/manual/quote', data, { signal })
+  },
+
+  createManualRecharge(
+    data: ManualRechargeRequest & { payment_trade_no: string; quote_id: string },
+    idempotencyKey: string
+  ) {
+    return apiClient.post<PaymentOrder>('/admin/payment/orders/manual', data, {
+      headers: { 'Idempotency-Key': idempotencyKey }
+    })
+  },
 
   /** Get all orders (paginated, with filters) */
   getOrders(params?: {

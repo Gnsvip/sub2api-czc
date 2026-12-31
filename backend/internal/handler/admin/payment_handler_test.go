@@ -2,13 +2,80 @@ package admin
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
 )
+
+func TestManualRechargeRequiresAdminSessionAndIdempotencyKey(t *testing.T) {
+	const body = `{"user_id":7,"amount":25,"payment_type":"bank_transfer","payment_trade_no":"  receipt-1  ","quote_id":"quote","actor_id":12,"client_ip":"untrusted","src_host":"untrusted"}`
+	newRequest := func(method, role string, actor int64) (*gin.Context, *httptest.ResponseRecorder) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "https://panel.example.com/api/v1/admin/payment/orders/manual", strings.NewReader(body))
+		c.Set("auth_method", method)
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: actor})
+		c.Set(string(middleware.ContextKeyUserRole), role)
+		return c, w
+	}
+	h := new(PaymentHandler)
+	for _, action := range []gin.HandlerFunc{h.QuoteManualRecharge, h.CreateManualRecharge} {
+		for _, tc := range []struct {
+			method, role string
+			actor        int64
+		}{
+			{service.AuditAuthMethodAdminAPIKey, service.RoleAdmin, 3},
+			{service.AuditAuthMethodJWT, service.RoleUser, 3},
+			{service.AuditAuthMethodJWT, service.RoleAdmin, 0},
+		} {
+			c, w := newRequest(tc.method, tc.role, tc.actor)
+			action(c)
+			require.Equal(t, http.StatusForbidden, w.Code)
+		}
+	}
+	c, w := newRequest(service.AuditAuthMethodJWT, service.RoleAdmin, 3)
+	h.CreateManualRecharge(c)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "IDEMPOTENCY_KEY_REQUIRED")
+	require.NotContains(t, w.Body.String(), "receipt-1")
+
+	c, _ = newRequest(service.AuditAuthMethodJWT, service.RoleAdmin, 3)
+	req, ok := bindManualRecharge(c, true)
+	require.True(t, ok)
+	input := req.input(c)
+	require.Equal(t, int64(3), input.ActorID)
+	require.Equal(t, int64(7), input.UserID)
+	require.Equal(t, "receipt-1", input.PaymentTradeNo)
+	require.Equal(t, "panel.example.com", input.SrcHost)
+	require.NotEqual(t, "untrusted", input.ClientIP)
+	c, _ = newRequest(service.AuditAuthMethodJWT, service.RoleAdmin, 3)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/payment/orders/manual", strings.NewReader(`{"user_id":7,"amount":25,"payment_type":"bank_transfer","quote_id":"quote"}`))
+	c.Request.Header.Set("Idempotency-Key", "local-receipt")
+	req, ok = bindManualRecharge(c, true)
+	require.True(t, ok)
+	require.Empty(t, req.input(c).PaymentTradeNo)
+	require.Equal(t, "local-receipt", req.input(c).IdempotencyKey)
+}
+
+func TestManualRechargeAdminReceipt(t *testing.T) {
+	provider := service.ManualPaymentProviderKey
+	got := sanitizeAdminPaymentOrderForResponse(&dbent.PaymentOrder{
+		ProviderKey: &provider, PaymentType: "wxpay", PaymentTradeNo: "receipt-1",
+		ProviderSnapshot: map[string]any{"fee_amount": 0.0},
+	})
+	require.True(t, got.Manual)
+	require.Equal(t, "receipt-1", got.PaymentTradeNo)
+	require.NotNil(t, got.FeeAmount)
+	require.Zero(t, *got.FeeAmount)
+}
 
 func TestSanitizeAdminPaymentOrderForResponseAddsCurrency(t *testing.T) {
 	now := time.Now()

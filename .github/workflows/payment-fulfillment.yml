@@ -1,0 +1,58 @@
+name: Payment fulfillment
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev-czc]
+    paths:
+      - 'backend/internal/service/payment*.go'
+      - 'backend/internal/repository/payment*.go'
+      - 'backend/internal/handler/**/payment*.go'
+      - 'frontend/src/components/**/payment/**'
+      - '.github/workflows/payment-fulfillment.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  payment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CI: 'true'
+      GOMAXPROCS: '3'
+      GOFLAGS: '-p=3'
+      GOMEMLIMIT: 3GiB
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Payment receipts, access controls and callbacks
+        working-directory: backend
+        run: go test -tags=unit ./internal/service ./internal/handler ./internal/handler/admin ./internal/server/routes -run '^Test(ManualRecharge|ManualPaymentOrder|VerifyOrderPublic|ResolveOrderPublic|PaymentNotification|RetryFulfillment|ExecuteBalanceFulfillment)' -count=1 -v
+      - name: Concurrent settlement and recipient lookup on PostgreSQL
+        working-directory: backend
+        run: go test -tags=integration ./internal/repository -run '^TestManualRechargeConcurrentReceiptCreditsOnce$|^TestUserRepoSuite$/^TestListWithFilters_IdentityOnly$' -count=1 -v
+  checkout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 9.15.9
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm --dir frontend install --frozen-lockfile
+      - name: Recipient search, confirmation and order views
+        working-directory: frontend
+        run: pnpm exec vitest run --maxWorkers=2 --minWorkers=1 ManualRechargeDialog.spec.ts ManualOrderDisplay.spec.ts

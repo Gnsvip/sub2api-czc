@@ -111,7 +111,7 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	}
 	resp, err := s.invokeProvider(ctx, order, req, cfg, limitAmount, payAmountStr, payAmount, plan, sel)
 	if err != nil {
-		_, _ = s.entClient.PaymentOrder.UpdateOneID(order.ID).
+		_, _ = s.entClient.PaymentOrder.Update().Where(paymentorder.IDEQ(order.ID), paymentorder.StatusEQ(OrderStatusPending), paymentorder.PaidAtIsNil()).
 			SetStatus(OrderStatusFailed).
 			Save(ctx)
 		return nil, err
@@ -220,6 +220,17 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 	if plan != nil {
 		b.SetPlanID(plan.ID).SetSubscriptionGroupID(plan.GroupID).SetSubscriptionDays(psComputeValidityDays(plan.ValidityDays, plan.ValidityUnit))
 	}
+	order, err := savePaymentOrder(ctx, tx, b, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit order transaction: %w", err)
+	}
+	return order, nil
+}
+
+func savePaymentOrder(ctx context.Context, tx *dbent.Tx, b *dbent.PaymentOrderCreate, cfg *PaymentConfig) (*dbent.PaymentOrder, error) {
 	order, err := b.Save(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("create order: %w", err)
@@ -234,9 +245,6 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 		if _, err = tx.Client().ExecContext(ctx, "INSERT INTO payment_order_contents (order_id, content) VALUES ($1, $2)", order.ID, content); err != nil {
 			return nil, fmt.Errorf("save order content: %w", err)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit order transaction: %w", err)
 	}
 	return order, nil
 }
@@ -475,14 +483,7 @@ func (s *PaymentService) invokeProvider(ctx context.Context, order *dbent.Paymen
 		return nil, classifyCreatePaymentError(req, sel.ProviderKey, err)
 	}
 	sanitizeCreatePaymentResponseDetails(pr)
-	_, err = s.entClient.PaymentOrder.UpdateOneID(order.ID).
-		SetNillablePaymentTradeNo(psNilIfEmpty(pr.TradeNo)).
-		SetNillablePayURL(psNilIfEmpty(pr.PayURL)).
-		SetNillableQrCode(psNilIfEmpty(pr.QRCode)).
-		SetNillableProviderInstanceID(psNilIfEmpty(sel.InstanceID)).
-		SetNillableProviderKey(psNilIfEmpty(sel.ProviderKey)).
-		Save(ctx)
-	if err != nil {
+	if err = s.persistPendingPaymentDetails(ctx, order.ID, pr, sel); err != nil {
 		return nil, fmt.Errorf("update order with payment details: %w", err)
 	}
 	s.writeAuditLog(ctx, order.ID, "ORDER_CREATED", fmt.Sprintf("user:%d", req.UserID), map[string]any{
@@ -502,6 +503,19 @@ func (s *PaymentService) invokeProvider(ctx context.Context, order *dbent.Paymen
 	resp.ResumeToken = resumeToken
 	resp.AlipayMobilePrecreateDeepLink = providerReq.AlipayMobilePrecreate && strings.TrimSpace(pr.QRCode) != ""
 	return resp, nil
+}
+
+// An early webhook can finish while the create call is returning. Never
+// replace a settled receipt with the provider's preliminary reference.
+func (s *PaymentService) persistPendingPaymentDetails(ctx context.Context, id int64, pr *payment.CreatePaymentResponse, sel *payment.InstanceSelection) error {
+	_, err := s.entClient.PaymentOrder.Update().Where(paymentorder.IDEQ(id), paymentorder.StatusEQ(OrderStatusPending), paymentorder.PaidAtIsNil()).
+		SetNillablePaymentTradeNo(psNilIfEmpty(pr.TradeNo)).
+		SetNillablePayURL(psNilIfEmpty(pr.PayURL)).
+		SetNillableQrCode(psNilIfEmpty(pr.QRCode)).
+		SetNillableProviderInstanceID(psNilIfEmpty(sel.InstanceID)).
+		SetNillableProviderKey(psNilIfEmpty(sel.ProviderKey)).
+		Save(ctx)
+	return err
 }
 
 func shouldUseAlipayMobilePrecreate(req CreateOrderRequest, cfg *PaymentConfig, sel *payment.InstanceSelection) bool {
@@ -900,6 +914,7 @@ func (s *PaymentService) AdminListOrders(ctx context.Context, userID int64, p Or
 	if p.Keyword != "" {
 		q = q.Where(paymentorder.Or(
 			paymentorder.OutTradeNoContainsFold(p.Keyword),
+			paymentorder.PaymentTradeNoContainsFold(p.Keyword),
 			paymentorder.UserEmailContainsFold(p.Keyword),
 			paymentorder.UserNameContainsFold(p.Keyword),
 		))

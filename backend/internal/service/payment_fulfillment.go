@@ -42,20 +42,26 @@ func (s *PaymentService) HandlePaymentNotification(ctx context.Context, n *payme
 	if n.Status != payment.NotificationStatusSuccess {
 		return nil
 	}
-	// Look up order by out_trade_no (the external order ID we sent to the provider)
-	order, err := s.entClient.PaymentOrder.Query().Where(paymentorder.OutTradeNo(n.OrderID)).Only(ctx)
+	order, err := s.lookupPaymentNotificationOrder(ctx, n.OrderID)
 	if err != nil {
-		// Fallback only for true legacy "sub2_N" DB-ID payloads when the
-		// current out_trade_no lookup genuinely did not find an order.
-		if oid, ok := parseLegacyPaymentOrderID(n.OrderID, err); ok {
-			return s.confirmPayment(ctx, oid, n.TradeNo, n.Amount, pk, n.Metadata)
-		}
 		if dbent.IsNotFound(err) {
 			return fmt.Errorf("%w: out_trade_no=%s", ErrOrderNotFound, n.OrderID)
 		}
 		return fmt.Errorf("lookup order failed for out_trade_no %s: %w", n.OrderID, err)
 	}
-	return s.confirmPayment(ctx, order.ID, n.TradeNo, n.Amount, pk, n.Metadata)
+	if IsManualPaymentOrder(order) {
+		return errManualPaymentGateway
+	}
+	return s.confirmPayment(ctx, order, n.TradeNo, n.Amount, pk, n.Metadata)
+}
+
+func (s *PaymentService) lookupPaymentNotificationOrder(ctx context.Context, outTradeNo string) (*dbent.PaymentOrder, error) {
+	order, err := s.entClient.PaymentOrder.Query().Where(paymentorder.OutTradeNo(outTradeNo)).Only(ctx)
+	// Fall back to a legacy "sub2_N" database ID only after an actual miss.
+	if oid, ok := parseLegacyPaymentOrderID(outTradeNo, err); ok {
+		return s.entClient.PaymentOrder.Get(ctx, oid)
+	}
+	return order, err
 }
 
 // ConfirmNotificationUpstream asks providers that implement
@@ -68,6 +74,18 @@ func (s *PaymentService) ConfirmNotificationUpstream(ctx context.Context, prov p
 	if !ok || n == nil || n.Status != payment.NotificationStatusSuccess {
 		return nil
 	}
+	var order *dbent.PaymentOrder
+	if s.entClient != nil {
+		var lookupErr error
+		order, lookupErr = s.lookupPaymentNotificationOrder(ctx, n.OrderID)
+		if lookupErr != nil && !dbent.IsNotFound(lookupErr) {
+			return fmt.Errorf("look up order before upstream confirmation: %w", lookupErr)
+		}
+		if IsManualPaymentOrder(order) {
+			// HandlePaymentNotification acknowledges this as a terminal callback.
+			return nil
+		}
+	}
 	notifiedTradeNo := n.TradeNo
 	finishProviderCall := servertiming.ObserveDependency(ctx, "payment")
 	err := confirmer.ConfirmNotification(ctx, n)
@@ -75,7 +93,7 @@ func (s *PaymentService) ConfirmNotificationUpstream(ctx context.Context, prov p
 	if err == nil {
 		return nil
 	}
-	if order, lookupErr := s.entClient.PaymentOrder.Query().Where(paymentorder.OutTradeNo(n.OrderID)).Only(ctx); lookupErr == nil {
+	if order != nil {
 		s.writeAuditLog(ctx, order.ID, "PAYMENT_UPSTREAM_UNCONFIRMED", prov.ProviderKey(), map[string]any{
 			"detail":  err.Error(),
 			"tradeNo": notifiedTradeNo,
@@ -104,12 +122,7 @@ func parseLegacyPaymentOrderID(orderID string, lookupErr error) (int64, bool) {
 	return oid, true
 }
 
-func (s *PaymentService) confirmPayment(ctx context.Context, oid int64, tradeNo string, paid float64, pk string, metadata map[string]string) error {
-	o, err := s.entClient.PaymentOrder.Get(ctx, oid)
-	if err != nil {
-		slog.Error("order not found", "orderID", oid)
-		return nil
-	}
+func (s *PaymentService) confirmPayment(ctx context.Context, o *dbent.PaymentOrder, tradeNo string, paid float64, pk string, metadata map[string]string) error {
 	instanceProviderKey := ""
 	if inst, instErr := s.getOrderProviderInstance(ctx, o); instErr == nil && inst != nil {
 		instanceProviderKey = inst.ProviderKey
@@ -202,10 +215,7 @@ func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, trad
 	// an expired order is recovered no matter how long ago it expired, the
 	// same as a cancelled one. Gateways such as EasyPay keep the hosted
 	// cashier open after our local expiry, so late payments are normal.
-	c, err := s.entClient.PaymentOrder.Update().Where(
-		paymentorder.IDEQ(o.ID),
-		paymentorder.StatusIn(OrderStatusPending, OrderStatusCancelled, OrderStatusExpired),
-	).SetStatus(OrderStatusPaid).SetPayAmount(paid).SetPaymentTradeNo(tradeNo).SetPaidAt(now).ClearFailedAt().ClearFailedReason().Save(ctx)
+	c, err := s.recordGatewayPayment(ctx, o, tradeNo, paid, now)
 	if err != nil {
 		return fmt.Errorf("update to PAID: %w", err)
 	}
@@ -230,6 +240,64 @@ func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, trad
 	return s.executeFulfillment(ctx, o.ID)
 }
 
+// Keep the reference check and transition in one transaction. Release the
+// lock before fulfillment, which uses its own transaction and retry lease.
+func (s *PaymentService) recordGatewayPayment(ctx context.Context, o *dbent.PaymentOrder, tradeNo string, paid float64, now time.Time) (int, error) {
+	tradeNo = strings.TrimSpace(tradeNo)
+	if tradeNo == "" {
+		tradeNo = strings.TrimSpace(o.PaymentTradeNo)
+	}
+	update := func(client *dbent.Client) (int, error) {
+		return client.PaymentOrder.Update().Where(
+			paymentorder.IDEQ(o.ID),
+			paymentorder.StatusIn(OrderStatusPending, OrderStatusCancelled, OrderStatusExpired),
+		).SetStatus(OrderStatusPaid).SetPayAmount(paid).SetPaymentTradeNo(tradeNo).SetPaidAt(now).ClearFailedAt().ClearFailedReason().Save(ctx)
+	}
+	if tradeNo == "" {
+		return update(s.entClient)
+	}
+	tx, err := s.entClient.Tx(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	number := manualOrderNumber(tradeNo)
+	if err := lockPaymentReference(ctx, tx, number); err != nil {
+		return 0, err
+	}
+	manualID, err := tx.PaymentOrder.Query().Where(paymentorder.OutTradeNoEQ(number)).OnlyID(ctx)
+	if err != nil && !dbent.IsNotFound(err) {
+		return 0, err
+	}
+	if err == nil {
+		// The manual receipt owns this payment. Stop polling the duplicate
+		// order, keep it out of revenue and link it to the credit for review.
+		count, err := tx.PaymentOrder.Update().Where(paymentorder.IDEQ(o.ID), paymentorder.PaidAtIsNil(),
+			paymentorder.StatusIn(OrderStatusPending, OrderStatusCancelled, OrderStatusExpired)).
+			SetStatus(OrderStatusFailed).SetFailedAt(now).SetFailedReason("MANUAL_RECHARGE_CONFLICT").
+			SetPaymentTradeNo(tradeNo).Save(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if count > 0 {
+			detail, _ := json.Marshal(map[string]int64{"manual_order_id": manualID})
+			if err := tx.PaymentAuditLog.Create().SetOrderID(strconv.FormatInt(o.ID, 10)).
+				SetAction("MANUAL_RECHARGE_CONFLICT").SetOperator("system").SetDetail(string(detail)).Exec(ctx); err != nil {
+				return 0, err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return 0, err
+		}
+		return 0, ErrManualRechargeConflict
+	}
+	count, err := update(tx.Client())
+	if err != nil {
+		return 0, err
+	}
+	return count, tx.Commit()
+}
+
 func (s *PaymentService) alreadyProcessed(ctx context.Context, o *dbent.PaymentOrder) error {
 	cur, err := s.entClient.PaymentOrder.Get(ctx, o.ID)
 	if err != nil {
@@ -239,6 +307,9 @@ func (s *PaymentService) alreadyProcessed(ctx context.Context, o *dbent.PaymentO
 	case OrderStatusCompleted, OrderStatusRefunded:
 		return nil
 	case OrderStatusFailed, OrderStatusPaid, OrderStatusRecharging:
+		if cur.Status == OrderStatusFailed && cur.PaidAt == nil {
+			return nil
+		}
 		return s.executeFulfillment(ctx, o.ID)
 	default:
 		return nil
@@ -318,6 +389,9 @@ func (s *PaymentService) ExecuteBalanceFulfillment(ctx context.Context, oid int6
 func (s *PaymentService) acquirePaymentFulfillmentLease(ctx context.Context, o *dbent.PaymentOrder) (*paymentFulfillmentLease, error) {
 	if o == nil {
 		return nil, infraerrors.BadRequest("INVALID_STATUS", "nil payment order")
+	}
+	if o.Status == OrderStatusFailed && psStringValue(o.FailedReason) == "MANUAL_RECHARGE_CONFLICT" {
+		return nil, ErrManualRechargeConflict
 	}
 
 	now := time.Now().UTC().Truncate(time.Microsecond)

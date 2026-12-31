@@ -6892,6 +6892,12 @@
                   <p id="cc-switch-download-url-hint" class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
                     {{ t("admin.settings.site.ccSwitchDownloadUrlHint") }}
                   </p>
+                  <template v-if="!form.cc_switch_download_url && !loadFailed">
+                    <p v-if="!savedCCSwitchAuto" class="mt-2 text-xs text-gray-500 dark:text-gray-400">
+                      {{ t("admin.settings.site.ccSwitchCache.saveFirst") }}
+                    </p>
+                    <CCSwitchCache v-else-if="activeTab === 'general' && visibility === 'visible'" class="mt-3" />
+                  </template>
                 </div>
               </div>
             </div>
@@ -9166,6 +9172,8 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, defineAsyncComponent, nextTick, onMounted, watch } from "vue";
+import { useDocumentVisibility } from "@vueuse/core";
+import CCSwitchCache from "./settings/CCSwitchCache.vue";
 import { deadlineFields, emptyFirstTokenTier, firstTokenForm, serializeFirstToken } from "./settings/firstTokenForm";
 import FirstTokenMetrics from "./settings/FirstTokenMetrics.vue";
 import { useRoute, useRouter } from "vue-router";
@@ -9304,6 +9312,7 @@ type SettingsTab =
   | "email"
   | "backup";
 const activeTab = ref<SettingsTab>("general");
+const visibility = useDocumentVisibility();
 // Keep visited panels mounted so switching tabs never discards unsaved edits.
 const visitedTabs = reactive(new Set<SettingsTab>(["general"]));
 const route = useRoute();
@@ -10357,6 +10366,7 @@ function applyCaptchaSelection(provider: CaptchaProviderSelection | null): void 
 // Hide the bundled guide as soon as white label is selected. Only expose it
 // again after the server confirms that the setting has been switched off.
 const savedWhiteLabel = ref(false);
+const savedCCSwitchAuto = ref(false);
 const whiteLabelPending = computed(() => form.white_label_enabled !== savedWhiteLabel.value);
 const whiteLabelProtected = computed(() =>
   loadFailed.value || form.white_label_enabled || savedWhiteLabel.value,
@@ -11422,6 +11432,7 @@ async function loadSettings() {
     savedWhiteLabel.value = form.white_label_enabled;
     form.cc_switch_download_enabled =
       settings.cc_switch_download_enabled ?? !settings.hide_ccs_import_button;
+    savedCCSwitchAuto.value = form.cc_switch_download_enabled && !form.cc_switch_download_url;
     // For this optional override, null explicitly selects per-account rates.
     if (settings.openai_oauth_scheduling_rate_multiplier === null) {
       form.openai_oauth_scheduling_rate_multiplier = null;
@@ -12262,6 +12273,7 @@ async function saveSettings() {
       }
     }
     savedWhiteLabel.value = form.white_label_enabled;
+    savedCCSwitchAuto.value = form.cc_switch_download_enabled && !form.cc_switch_download_url;
     rememberSecuritySwitches();
     if (updated.openai_oauth_scheduling_rate_multiplier === null) {
       form.openai_oauth_scheduling_rate_multiplier = null;

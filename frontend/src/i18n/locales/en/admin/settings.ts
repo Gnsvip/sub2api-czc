@@ -990,7 +990,21 @@ export default {
         ccSwitchDownload: 'Show CC Switch download',
         ccSwitchDownloadHint: 'Show the download in the Connection guide. The import button on the API Keys page has its own setting.',
         ccSwitchDownloadUrl: 'Custom download URL (optional)',
-        ccSwitchDownloadUrlHint: 'Leave blank to use the latest official release with GitHub as a backup. Enter a URL to show only that link for all operating systems.',
+        ccSwitchDownloadUrlHint: 'Leave blank to try this site first, then the official download. GitHub remains available as a backup. A custom URL stops local syncing and replaces all platform links.',
+        ccSwitchCache: {
+          title: 'Local installers',
+          schedule: 'Checks for stable releases every 6 hours and saves verified installers locally.',
+          saveFirst: 'Save settings to start syncing installers.',
+          check: 'Check for updates',
+          redownload: 'Download again',
+          ready: '{count}/{total} ready',
+          lastCheck: 'Last checked',
+          missing: 'Not cached',
+          refreshing: 'Checking and syncing installers…',
+          failed: 'The last sync did not finish successfully. Verified installers remain available.',
+          unavailable: 'Unable to retrieve the sync status. Refresh to try again.',
+          inactive: 'Installer syncing is disabled.'
+        },
         ccSwitchDownloadUrlInvalid: 'Enter a valid HTTPS URL without a username, password, whitespace, or backslashes.'
       },
       purchase: {

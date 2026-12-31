@@ -3,10 +3,14 @@
 package handler
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -247,4 +251,203 @@ func TestCCSwitchInstallersHonorsLiveSettingsBeforeReleaseCache(t *testing.T) {
 	require.Equal(t, direct, get().CustomURL)
 	values[service.SettingKeyCCSwitchDownloadURL] = ""
 	require.Equal(t, "5.2.3", get().Version)
+}
+
+func TestCCSwitchMirrorRefreshAndRestore(t *testing.T) {
+	const body = "synthetic installer"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+	version := "5.2.8"
+	offline, corrupt := false, false
+	downloads := 0
+	settings := service.NewSettingService(&staticHandlerSettingRepo{}, nil)
+	dir := t.TempDir()
+	transport := ccSwitchRoundTripper(func(r *http.Request) (*http.Response, error) {
+		require.Empty(t, r.Header.Get("Authorization"))
+		require.Empty(t, r.Header.Get("Cookie"))
+		if offline || r.URL.String() == ccSwitchGitHubLatest {
+			return &http.Response{StatusCode: 503, Body: http.NoBody}, nil
+		}
+		data := body
+		if r.URL.String() == ccSwitchOrigin+"/manifest.json" {
+			var files []map[string]any
+			for _, pkg := range ccSwitchPackages {
+				name := "CC-Switch-v" + version + "-" + pkg.suffix
+				files = append(files, map[string]any{
+					"platform": pkg.platform, "kind": pkg.kind, "arch": pkg.arch,
+					"name": name, "url": ccSwitchOrigin + "/v" + version + "/" + name,
+					"size": len(body), "sha256": digest,
+				})
+			}
+			raw, err := json.Marshal(map[string]any{"version": version, "tag": "v" + version, "files": files})
+			require.NoError(t, err)
+			data = string(raw)
+		} else {
+			downloads++
+			if corrupt && strings.HasSuffix(r.URL.Path, "-Windows.msi") {
+				data = strings.Repeat("x", len(body))
+			}
+		}
+		return &http.Response{StatusCode: 200, ContentLength: int64(len(data)), Body: io.NopCloser(strings.NewReader(data))}, nil
+	})
+	newMirror := func() *ccSwitchMirror {
+		return &ccSwitchMirror{dir: dir, settings: settings, ctx: context.Background(), transport: transport}
+	}
+	m := newMirror()
+	require.True(t, m.refresh(false))
+	require.Equal(t, 5, downloads)
+	require.True(t, m.refresh(false))
+	require.Equal(t, 5, downloads, "an unchanged release must not be downloaded again")
+	version = "5.2.9"
+	require.True(t, m.refresh(false))
+	version, corrupt = "5.2.10", true
+	require.False(t, m.refresh(false))
+	require.Equal(t, "5.2.9", m.catalog().Local["windows-x64"].Version)
+	require.Equal(t, "5.2.10", m.catalog().Local["windows-arm64"].Version)
+	corrupt = false
+	require.True(t, m.refresh(false))
+	require.Equal(t, 16, downloads)
+	require.True(t, m.refresh(true))
+	require.Equal(t, 21, downloads)
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 10, "two versions per platform and no incomplete files")
+	offline = true
+	restored := newMirror()
+	require.False(t, restored.refresh(false))
+	require.Equal(t, m.catalog().Local, restored.catalog().Local)
+	require.Equal(t, "5.2.10", restored.catalog().Local["windows-x64"].Version)
+	require.Equal(t, "5.2.9", restored.previous["windows-x64"].Version)
+}
+
+func TestCCSwitchVerifiedDownloadHonorsLivePolicy(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const target, body = "windows-x64", "verified"
+	values := map[string]string{}
+	settings := service.NewSettingService(&staticHandlerSettingRepo{values: values}, nil)
+	f := ccSwitchFile{Version: "5.2.3", Size: int64(len(body)), digest: fmt.Sprintf("%x", sha256.Sum256([]byte(body)))}
+	m := &ccSwitchMirror{dir: t.TempDir(), local: map[string]ccSwitchFile{target: f}}
+	h := &UserHandler{ccSwitchMirror: m}
+	h.ccSwitchInstallers.transport = ccSwitchRoundTripper(func(*http.Request) (*http.Response, error) {
+		t.Fatal("a local hit must not wait for the remote catalog")
+		return nil, nil
+	})
+	path := f.path(m.dir, target)
+	require.NoError(t, os.WriteFile(path, []byte(body), 0600))
+	request := func(handler gin.HandlerFunc, name, version, part string, authenticated bool) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/?version="+version, nil)
+		c.Params = gin.Params{{Key: "target", Value: name}}
+		if part != "" {
+			c.Request.Header.Set("Range", part)
+		}
+		if authenticated {
+			c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 7})
+		}
+		handler(c)
+		return rec
+	}
+	handle := h.DownloadCCSwitchInstaller(settings)
+	manifest := request(h.GetCCSwitchInstallers(settings), target, "", "", true)
+	require.Contains(t, manifest.Body.String(), `"local":{"windows-x64":{"version":"5.2.3","size":8}}`)
+	require.NotContains(t, manifest.Body.String(), f.digest)
+	require.Equal(t, 401, request(handle, target, "", "", false).Code)
+	require.Equal(t, 404, request(handle, "../windows-x64", "", "", true).Code)
+	require.Equal(t, 404, request(handle, target, "5.2.2", "", true).Code)
+	old := f
+	old.Version = "5.2.2"
+	m.previous = map[string]ccSwitchFile{target: old}
+	require.NoError(t, os.WriteFile(old.path(m.dir, target), []byte(body), 0600))
+	staleTab := request(handle, target, old.Version, "", true)
+	require.Equal(t, 200, staleTab.Code)
+	require.Contains(t, staleTab.Header().Get("Content-Disposition"), "CC-Switch-v5.2.2-Windows.msi")
+	full := request(handle, target, f.Version, "", true)
+	require.Equal(t, 200, full.Code)
+	require.Equal(t, "application/octet-stream", full.Header().Get("Content-Type"))
+	require.Equal(t, "8", full.Header().Get("Content-Length"))
+	require.Contains(t, full.Header().Get("Content-Disposition"), "CC-Switch-v5.2.3-Windows.msi")
+	require.Equal(t, body, full.Body.String())
+	part := request(handle, target, "", "bytes=1-3", true)
+	require.Equal(t, 206, part.Code)
+	require.Equal(t, "eri", part.Body.String())
+	values[service.SettingKeyCCSwitchDownloadEnabled] = "false"
+	require.Equal(t, 409, request(handle, target, "", "", true).Code)
+	values[service.SettingKeyCCSwitchDownloadEnabled] = "true"
+	values[service.SettingKeyCCSwitchDownloadURL] = "https://example.org/download"
+	require.Equal(t, 409, request(handle, target, "", "", true).Code)
+	values[service.SettingKeyCCSwitchDownloadURL] = ""
+	require.NoError(t, os.WriteFile(path, []byte("tampered"), 0600))
+	require.Equal(t, 404, request(handle, target, "", "", true).Code)
+	require.Equal(t, old, m.catalog().Local[target])
+	require.True(t, m.status(true).Failed)
+}
+
+func TestCCSwitchMirrorRejectsMismatchedOrUntrustedAssets(t *testing.T) {
+	const target = "windows-arm64"
+	official := ccSwitchInstallerList{Version: "5.2.4", Downloads: map[string]string{target: "official"}}
+	official.addVerified(target, 123, "invalid")
+	official.addVerified(target, ccSwitchMaxFileSize+1, strings.Repeat("a", 64))
+	require.Empty(t, official.verified)
+	src := strings.Replace(ccSwitchTestRelease, `"size":123`, `"size":123,"digest":"sha256:`+strings.Repeat("a", 64)+`"`, 1)
+	github := fetchCCSwitchGitHubInstallers(ccSwitchRoundTripper(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(src))}, nil
+	}))
+	f, urls := ccSwitchCandidate(target, official, github)
+	require.Len(t, urls, 1)
+	require.True(t, f.valid())
+	official.addVerified(target, 123, strings.Repeat("b", 64))
+	_, urls = ccSwitchCandidate(target, official, github)
+	require.Empty(t, urls)
+	require.ErrorIs(t, f.download(context.Background(), nil, t.TempDir(), target, "https://example.org/bad"), os.ErrInvalid)
+	origin := httptest.NewRequest("GET", github.Downloads[target], nil)
+	evil := httptest.NewRequest("GET", "https://release-assets.githubusercontent.com.example.org/bad", nil)
+	require.ErrorIs(t, ccSwitchRedirect(evil, []*http.Request{origin}), http.ErrUseLastResponse)
+}
+
+func TestCCSwitchAdminRefreshUsesSavedPolicyAndCoalescesRequests(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	values := map[string]string{service.SettingKeyCCSwitchDownloadURL: "https://example.org/custom"}
+	settings := service.NewSettingService(&staticHandlerSettingRepo{values: values}, nil)
+	started := make(chan struct{}, 2)
+	unblock := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := &ccSwitchMirror{
+		ctx: ctx, settings: settings, dir: t.TempDir(), local: map[string]ccSwitchFile{},
+		transport: ccSwitchRoundTripper(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == "dl.ccswitch.io" {
+				started <- struct{}{}
+				select {
+				case <-unblock:
+				case <-ctx.Done():
+				}
+			}
+			return &http.Response{StatusCode: 503, Body: http.NoBody}, nil
+		}),
+	}
+	handler := (&UserHandler{ccSwitchMirror: m}).CCSwitchCacheStatus(settings)
+	call := func(method string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(method, "/", strings.NewReader(`{"force":true}`))
+		handler(c)
+		return rec
+	}
+	require.Contains(t, call("GET").Body.String(), `"enabled":false`)
+	require.Equal(t, http.StatusConflict, call("POST").Code)
+	values[service.SettingKeyCCSwitchDownloadURL] = ""
+	require.Contains(t, call("GET").Body.String(), `"refreshing":false`)
+	require.Contains(t, call("POST").Body.String(), `"refreshing":true`)
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("background check did not start")
+	}
+	require.Contains(t, call("POST").Body.String(), `"refreshing":true`)
+	close(unblock)
+	require.Eventually(t, func() bool { return !m.status(true).Refreshing }, 2*time.Second, 10*time.Millisecond)
+	require.Empty(t, started)
+	status := m.status(true)
+	require.True(t, status.Failed)
+	require.NotNil(t, status.CheckedAt)
 }

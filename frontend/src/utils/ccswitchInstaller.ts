@@ -1,4 +1,4 @@
-import type { CcSwitchInstallers, CcSwitchRelease } from '@/api/user'
+import type { CcSwitchInstallers, CcSwitchLocalInstaller, CcSwitchRelease } from '@/api/user'
 import { detectMobileDevice } from './device'
 
 export type InstallerTarget = keyof CcSwitchInstallers['downloads']
@@ -56,8 +56,16 @@ export function isValidCCSwitchDownloadURL(value: string): boolean {
   }
 }
 
+function validVersion(version: unknown): version is string {
+  return typeof version === 'string' && /^\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(version)
+}
+
+function installerName(version: string, target: InstallerTarget): string {
+  return `CC-Switch-v${version}-${installerTargets[target].suffix}`
+}
+
 function assetPath(version: string, target: InstallerTarget): string {
-  return `v${version}/CC-Switch-v${version}-${installerTargets[target].suffix}`
+  return `v${version}/${installerName(version, target)}`
 }
 
 function verifiedAsset(
@@ -66,7 +74,7 @@ function verifiedAsset(
   origin: string
 ): string | null {
   const version = release?.version
-  if (typeof version !== 'string' || !/^\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(version)) return null
+  if (!validVersion(version)) return null
   const asset = assetPath(version, target)
   return release?.downloads?.[target] === `${origin}/${asset}` ? asset : null
 }
@@ -74,8 +82,19 @@ function verifiedAsset(
 export function installerLinks(
   target: InstallerTarget,
   manifest: CcSwitchInstallers | null
-): { primary: string; github: string | null } {
+): { primary: string; github: string | null; local?: CcSwitchLocalInstaller & { filename: string } } {
   const asset = verifiedAsset(manifest, target, official)
+  const local = manifest?.local?.[target]
+  if (local && validVersion(local.version) && Number.isSafeInteger(local.size) && local.size > 0) {
+    // A verified local release can outlive both remote metadata caches.
+    // Never accept a filename or URL from the local package metadata.
+    const fallback = asset ?? assetPath(local.version, target)
+    return {
+      local: { version: local.version, size: local.size, filename: installerName(local.version, target) },
+      primary: `${official}/${fallback}`,
+      github: `${github}/${fallback}`,
+    }
+  }
   if (asset) {
     return { primary: `${official}/${asset}`, github: `${github}/${asset}` }
   }

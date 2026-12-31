@@ -23,6 +23,7 @@ type UserHandler struct {
 	affiliateService      *service.AffiliateService
 	userPlatformQuotaRepo service.UserPlatformQuotaRepository
 	ccSwitchInstallers    ccSwitchInstallerCache
+	ccSwitchMirror        *ccSwitchMirror
 }
 
 // NewUserHandler creates a new UserHandler

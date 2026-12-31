@@ -15,6 +15,8 @@ const {
   updateAstraAutoGroupSettings,
   getSettings,
   updateSettings,
+  getCCSwitchCache,
+  refreshCCSwitchCache,
   getWebSearchEmulationConfig,
   updateWebSearchEmulationConfig,
   getAdminApiKey,
@@ -47,6 +49,8 @@ const {
   updateAstraAutoGroupSettings: vi.fn().mockImplementation(async (value) => value),
   getSettings: vi.fn(),
   updateSettings: vi.fn(),
+  getCCSwitchCache: vi.fn(),
+  refreshCCSwitchCache: vi.fn(),
   getWebSearchEmulationConfig: vi.fn(),
   updateWebSearchEmulationConfig: vi.fn(),
   getAdminApiKey: vi.fn(),
@@ -114,6 +118,8 @@ vi.mock("@/api", () => ({
       updateAstraAutoGroupSettings,
       getSettings,
       updateSettings,
+      getCCSwitchCache,
+      refreshCCSwitchCache,
       getWebSearchEmulationConfig,
       updateWebSearchEmulationConfig,
       getAdminApiKey,
@@ -270,6 +276,7 @@ vi.mock("vue-i18n", async () => {
       "请由服务器运维在部署配置中将 webauthn.enabled 设为 true，填写 webauthn.rp_id（仅域名）与 webauthn.rp_origins（完整 HTTPS 来源），然后重启服务。",
     "admin.settings.site.uploadImage": "上传图片",
     "admin.settings.site.remove": "移除",
+    "admin.settings.site.ccSwitchCache.ready": "已就绪 {count}/{total}",
     "admin.settings.platformQuota.platform": "平台",
     "admin.settings.platformQuota.daily": "日限额 (USD)",
     "admin.settings.platformQuota.weekly": "周限额 (USD)",
@@ -662,6 +669,8 @@ describe("admin SettingsView payment visible method controls", () => {
   beforeEach(() => {
     getSettings.mockReset();
     updateSettings.mockReset();
+    getCCSwitchCache.mockReset().mockResolvedValue({ enabled: true, refreshing: false, checked_at: "2026-12-31T12:00:00Z", failed: false, local: {} });
+    refreshCCSwitchCache.mockReset();
     getWebSearchEmulationConfig.mockReset();
     updateWebSearchEmulationConfig.mockReset();
     getAdminApiKey.mockReset();
@@ -950,6 +959,8 @@ describe("admin SettingsView payment visible method controls", () => {
     }));
     await toggle.setValue(true);
     await wrapper.get("#cc-switch-download-url").setValue("  ");
+    expect(getCCSwitchCache).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain("admin.settings.site.ccSwitchCache.saveFirst");
     await wrapper.get("form").trigger("submit.prevent");
     await flushPromises();
     expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -957,6 +968,80 @@ describe("admin SettingsView payment visible method controls", () => {
       cc_switch_download_enabled: true,
       cc_switch_download_url: "",
     }));
+    expect(getCCSwitchCache).toHaveBeenCalledTimes(1);
+    expect(wrapper.get('[data-testid="cc-switch-cache"]').text()).toContain("已就绪 0/5");
+    wrapper.unmount();
+  });
+
+  it("updates the empty cache after the first scheduled sync without triggering a download", async () => {
+    const initial = { enabled: true, refreshing: false, failed: false, local: {} };
+    getCCSwitchCache.mockResolvedValueOnce(initial).mockResolvedValue({
+      ...initial, checked_at: "2026-12-31T12:00:00Z", local: { macos: { version: "5.2.4", size: 16384 } },
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const wrapper = mountView();
+    try {
+      await flushPromises();
+      const cache = wrapper.get('[data-testid="cc-switch-cache"]');
+      expect(cache.text()).toContain("已就绪 0/5");
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(cache.text()).toContain("已就绪 1/5");
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(getCCSwitchCache).toHaveBeenCalledTimes(2);
+      expect(refreshCCSwitchCache).not.toHaveBeenCalled();
+    } finally {
+      wrapper.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows cached platform versions and polls a manual sync only while the general tab is active", async () => {
+    const status = {
+      enabled: true, refreshing: false, failed: false, checked_at: "2026-12-31T12:00:00Z",
+      local: {
+        "windows-x64": { version: "5.2.4", size: 1048576 },
+        macos: { version: "5.2.3", size: 2097152 },
+      },
+    };
+    getCCSwitchCache.mockResolvedValue(status);
+    refreshCCSwitchCache.mockResolvedValue({ ...status, refreshing: true });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const wrapper = mountView();
+    try {
+      await flushPromises();
+      const cache = wrapper.get('[data-testid="cc-switch-cache"]');
+      expect(cache.get("summary").text()).toContain("已就绪 2/5");
+      expect(cache.get("summary").text()).toContain("v5.2.4 / v5.2.3");
+      expect(cache.get("dl").text()).toContain("macOS");
+      const [check, redownload] = cache.findAll("button");
+      await check.trigger("click");
+      await flushPromises();
+      expect(refreshCCSwitchCache).toHaveBeenCalledWith(false, expect.any(AbortSignal));
+      expect(redownload.attributes("disabled")).toBeDefined();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(getCCSwitchCache).toHaveBeenCalledTimes(2);
+      await redownload.trigger("click");
+      await flushPromises();
+      expect(refreshCCSwitchCache).toHaveBeenLastCalledWith(true, expect.any(AbortSignal));
+      await wrapper.get("#settings-tab-agreement").trigger("click");
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(getCCSwitchCache).toHaveBeenCalledTimes(2);
+      expect(updateSettings).not.toHaveBeenCalled();
+    } finally {
+      wrapper.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps general settings editable if the CC Switch cache status is unavailable", async () => {
+    getCCSwitchCache.mockRejectedValueOnce(new Error("unavailable"));
+    const wrapper = mountView();
+    await flushPromises();
+    expect(wrapper.text()).toContain("admin.settings.site.ccSwitchCache.unavailable");
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    expect(showError).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 

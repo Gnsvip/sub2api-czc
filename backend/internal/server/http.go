@@ -50,6 +50,9 @@ func ProvideRouter(
 	if handlers != nil && handlers.Admin != nil && handlers.Admin.ContentModeration != nil {
 		handlers.Admin.ContentModeration.StartHealthWorkers()
 	}
+	if handlers != nil && handlers.User != nil && settingService != nil {
+		handlers.User.StartCCSwitchMirror(settingService)
+	}
 
 	r := gin.New()
 	r.Use(middleware2.Recovery())

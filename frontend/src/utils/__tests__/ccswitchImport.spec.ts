@@ -63,6 +63,17 @@ describe('CC Switch desktop installers', () => {
     expect(installerLinks(target, manifest)).toEqual({
       primary, github: `${github}/${asset}`
     })
+    const pkg = { version: '5.2.2', size: 12345 }
+    const local = { [target]: pkg }
+    const filename = `CC-Switch-v5.2.2-${suffix}`
+    expect(installerLinks(target, { ...manifest, local })).toEqual({
+      local: { ...pkg, filename }, primary, github: `${github}/${asset}`
+    })
+    expect(installerLinks(target, { version: '', downloads: {}, local })).toEqual({
+      local: { ...pkg, filename },
+      primary: `https://dl.ccswitch.io/v5.2.2/${filename}`,
+      github: `${github}/v5.2.2/${filename}`
+    })
     expect(installerLinks(target, { ...manifest, downloads: {} })).toEqual({ primary: latest, github: null })
     expect(installerLinks(target, { version: '', downloads: {}, github: release })).toEqual({
       primary: latest, github: null
@@ -76,6 +87,15 @@ describe('CC Switch desktop installers', () => {
   it('rejects malformed versions, redirects, untrusted hosts and mismatched packages', () => {
     const url = 'https://dl.ccswitch.io/v5.2.3/CC-Switch-v5.2.3-Windows-arm64.msi'
     const fallback = installerLinks('windows-arm64', null)
+    for (const pkg of [
+      { version: '5.2.3?redirect=1', size: 12 },
+      { version: '5.2.3', size: 0 },
+      { version: '5.2.3', size: 1.5 },
+    ]) {
+      expect(installerLinks('windows-arm64', {
+        version: '', downloads: {}, local: { 'windows-arm64': pkg },
+      })).toEqual(fallback)
+    }
     for (const [version, bad] of [
       ['5.2.3-beta', url.replace(/5\.2\.3/g, '5.2.3-beta')],
       ['5.2.3', url + '?redirect=1'],

@@ -108,6 +108,7 @@ describe('Codex long session settings', () => {
     await flushPromises()
     expect(el('save-policy').attributes('disabled')).toBeDefined()
     expect(globalField('history_images_enabled').attributes('aria-checked')).toBe('false')
+    expect(globalField('forward_budget_auto').attributes('aria-checked')).toBe('false')
     expect((globalField('forward_budget_mib').element as HTMLInputElement).value).toBe('0')
     await el('policy-8').get('[data-testid="history_images_enabled"]').trigger('click')
     await el('save-policy').trigger('click')
@@ -147,6 +148,46 @@ describe('Codex long session settings', () => {
     })
   })
 
+  it('keeps manual budgets when toggling automatic mode independently per group', async () => {
+    get.mockResolvedValueOnce({ data: { global: { ...defaults, forward_budget_auto: false }, groups: {} } })
+    wrapper = mount(CodexLongSessionSettings)
+    await flushPromises()
+    await globalField('forward_budget_mib').setValue('256')
+    await globalField('forward_budget_auto').trigger('click')
+    expect(globalField('forward_budget_mib').attributes('disabled')).toBeDefined()
+    await el('group-select').setValue('8')
+    await el('add-group').trigger('click')
+    const group = el('policy-8')
+    expect(group.get('[data-testid="forward_budget_auto"]').attributes('aria-checked')).toBe('true')
+    await group.get('[data-testid="forward_budget_auto"]').trigger('click')
+    expect(group.get('[data-testid="forward_budget_mib"]').attributes('disabled')).toBeUndefined()
+    await el('save-policy').trigger('click')
+    await flushPromises()
+    const manual = { ...defaults, forward_budget_mib: 256 }
+    expect(put).toHaveBeenCalledWith(url, {
+      global: { ...manual, forward_budget_auto: true }, groups: { '8': manual }
+    })
+    await globalField('forward_budget_auto').trigger('click')
+    expect((globalField('forward_budget_mib').element as HTMLInputElement).value).toBe('256')
+    await el('save-policy').trigger('click')
+    await flushPromises()
+    expect(put).toHaveBeenLastCalledWith(url, { global: manual, groups: { '8': manual } })
+  })
+
+  it('loads automatic mode without a manual budget and preserves zero on save', async () => {
+    const automatic = { ...defaults, forward_budget_auto: true, forward_budget_mib: undefined }
+    get.mockResolvedValueOnce({ data: { global: automatic, groups: {} } })
+    wrapper = mount(CodexLongSessionSettings)
+    await flushPromises()
+    expect(globalField('forward_budget_auto').attributes('aria-checked')).toBe('true')
+    await globalField('soft_mib').setValue('62')
+    await el('save-policy').trigger('click')
+    await flushPromises()
+    expect(put).toHaveBeenCalledWith(url, {
+      global: { ...automatic, soft_mib: 62, forward_budget_mib: 0 }, groups: {}
+    })
+  })
+
   it('checks resize boundaries while enabled and rejects invalid memory budgets', async () => {
     wrapper = mount(CodexLongSessionSettings)
     await flushPromises()
@@ -160,6 +201,7 @@ describe('Codex long session settings', () => {
     for (const size of ['-1', '1', '31', '32.5', '65537', '']) {
       await globalField('forward_budget_mib').setValue(size)
       expect(globalField('forward_budget_mib').attributes('aria-invalid')).toBe('true')
+      expect(globalField('forward_budget_auto').attributes('disabled')).toBeDefined()
       expect(el('save-policy').attributes('disabled')).toBeDefined()
     }
     for (const size of ['0', '32', '65536']) {
@@ -218,10 +260,35 @@ describe('Codex long session settings', () => {
     expect(el('history_images_reduced').text()).toBe('5')
     expect(el('history_images_saved_bytes').text()).toBe('2 MB')
     expect(el('forward_busy').text()).toBe('2')
+    expect(el('forward_auto_mib').text()).toBe('—')
+    expect(el('forward_inflight_bytes').text()).toBe('—')
+    expect(el('forward_user_busy').text()).toBe('—')
     expect(el('forward_too_large').text()).toBe('1')
     expect(details.text()).toContain('admin.settings.codexLongSession.reasons.canceled')
     await details.trigger('toggle')
     expect(get).toHaveBeenCalledTimes(2)
     expect(put).not.toHaveBeenCalled()
+  })
+
+  it('shows the current automatic budget, instance reservations and per-user rejections on refresh', async () => {
+    wrapper = mount(CodexLongSessionSettings)
+    await flushPromises()
+    get.mockResolvedValueOnce({ data: {
+      forward_auto_mib: 768, forward_inflight_bytes: 64 * 1048576, forward_busy: 3, forward_user_busy: 1
+    } })
+    const details = el('codex-metrics')
+    ;(details.element as HTMLDetailsElement).open = true
+    await details.trigger('toggle')
+    await flushPromises()
+    expect(el('forward_auto_mib').text()).toBe('768 MiB')
+    expect(el('forward_inflight_bytes').text()).toBe('64 MiB')
+    expect(el('forward_busy').text()).toBe('3')
+    expect(el('forward_user_busy').text()).toBe('1')
+    get.mockResolvedValueOnce({ data: { forward_auto_mib: 0, forward_inflight_bytes: 0, forward_user_busy: 0 } })
+    await details.get('button').trigger('click')
+    await flushPromises()
+    expect(el('forward_auto_mib').text()).toBe('admin.settings.codexLongSession.autoPaused')
+    expect(el('forward_inflight_bytes').text()).toBe('0 MiB')
+    expect(el('forward_user_busy').text()).toBe('0')
   })
 })

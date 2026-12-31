@@ -19,7 +19,7 @@ func TestCodexLongSessionPolicyAndMetrics(t *testing.T) {
 	svc := NewSettingService(repo, &config.Config{})
 	cfg, err := svc.GetCodexLongSession(ctx)
 	require.NoError(t, err)
-	require.Equal(t, CodexLongSessionPolicy{Mode: "smart", StatsMiB: 10, SoftMiB: 60, HardMiB: 96, RecoveryMiB: 128, HistoryImagesEnabled: true, HistoryImagesMiB: 80, ForwardBudgetMiB: 512}, cfg.ForGroup(17))
+	require.Equal(t, CodexLongSessionPolicy{Mode: "smart", StatsMiB: 10, SoftMiB: 60, HardMiB: 96, RecoveryMiB: 128, HistoryImagesEnabled: true, HistoryImagesMiB: 80, ForwardBudgetMiB: 512, ForwardBudgetAuto: true}, cfg.ForGroup(17))
 	fallback, err := (*SettingService)(nil).GetCodexLongSession(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "off", fallback.Global.Mode)

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -144,4 +145,93 @@ func TestCodexLongSessionEarlyAdmission(t *testing.T) {
 	require.Equal(t, before["recovery_busy"].(int64)+1, after["recovery_busy"])
 	require.Equal(t, before["early_413"].(int64)+2, after["early_413"])
 	require.Equal(t, before["recovery_admitted"], after["recovery_admitted"])
+}
+
+// A slow upload on a resize-capable route must not consume the sole
+// opportunity to recover another session. Supply a declared size but only
+// the protected prefix; the model must never see the blocked request.
+func TestCodexLongSessionProtectedPrefix(t *testing.T) {
+	const rootProtected = `{"model":"gpt-5.4","previous_response_id":"prior","input":[`
+	const itemProtected = `{"model":"gpt-5.4","input":[{"type":"compaction","encrypted_content":"fixture"},`
+	const rootSafe = `{"model":"gpt-5.4","input":[{"type":"message","role":"user"},`
+	for _, tc := range []struct {
+		prefix    string
+		protected bool
+	}{
+		{rootProtected, true},
+		{itemProtected, true},
+		{rootSafe, false},
+		{`{"input":[{"type":"function_call_output","output":"encrypted_content`, false},
+		{`{"input":[{"type":"message","content":[{"type":"input_text","text":"signature"}]}`, false},
+	} {
+		require.Equal(t, tc.protected, service.CodexHistoryPrefixProtected([]byte(tc.prefix)))
+	}
+	a := newCodexAdmission()
+	a.autoBudgetMiB = func() int64 { return 512 }
+	a.canResize = func(context.Context, *int64) bool { return true }
+	p := service.CodexLongSessionPolicy{Mode: "smart", StatsMiB: 10, SoftMiB: 60, HardMiB: 96, RecoveryMiB: 128, HistoryImagesEnabled: true, HistoryImagesMiB: 80}
+	key := &service.APIKey{ID: 3, UserID: 5, Group: &service.Group{ID: 1, Platform: service.PlatformOpenAI}}
+	key.GroupID = &key.Group.ID
+	router := gin.New()
+	router.Use(RequestBodyLimit(256<<20, httputil.NewBodyMemoryBudget(512<<20)))
+	router.POST("/responses", func(c *gin.Context) { a.http(c, key, p, true, false, "2", 256<<20) }, func(c *gin.Context) { t.Error("unexpected forwarding") })
+	send := func(req *http.Request) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+	slow := codexUpload("/responses", nil)
+	rd, wr := io.Pipe()
+	defer wr.Close()
+	defer rd.Close()
+	slow.ContentLength = 104207485
+	slow.Body = rd
+	slow.Header.Set("X-Codex-Turn-Metadata", `{"turn_id":"test","request_kind":"turn"}`)
+	slow.Header.Set("Expect", "100-continue")
+	before := service.CodexLongSessionMetrics()
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- send(slow) }()
+	_, err := wr.Write([]byte(itemProtected))
+	require.NoError(t, err)
+	a.mu.Lock()
+	active := a.recovery.active
+	a.mu.Unlock()
+	require.Equal(t, 1, active)
+	// Another upload is admitted in parallel, up to the dynamic total.
+	second := a.tryRecovery(context.Background(), 128<<20)
+	require.NotNil(t, second)
+	second.release()
+	_, err = wr.Write(bytes.Repeat([]byte(" "), (32<<10)-len(itemProtected)))
+	require.NoError(t, err)
+	select {
+	case w := <-done:
+		require.Equal(t, 413, w.Code)
+		require.Equal(t, "false", w.Header().Get("X-Should-Retry"))
+	case <-time.After(5 * time.Second):
+		t.Fatal("protected ordinary turn waited for the rest of a slow body")
+	}
+	after := service.CodexLongSessionMetrics()
+	require.Equal(t, before["early_413"].(int64)+1, after["early_413"])
+	require.Equal(t, before["recovery_admitted"].(int64)+1, after["recovery_admitted"])
+	require.Zero(t, a.recovery)
+}
+
+func TestCodexLongSessionDeclaredTurn(t *testing.T) {
+	for _, tc := range []struct {
+		meta     string
+		ordinary bool
+	}{
+		{`{"turn_id":"a","request_kind":"turn"}`, true},
+		{`{"turn_id":"a","request_kind":"compaction"}`, false},
+		{`{"turn_id":"a","request_kind":"turn","request_kind":"compaction"}`, false},
+		{`{"turn_id":"a","request_kind":"turn","compaction":{}}`, false},
+		{`{"request_kind":"turn"}`, false},
+		{`{}`, false},
+	} {
+		req := codexUpload("/responses", nil)
+		req.Header.Set("X-Codex-Turn-Metadata", tc.meta)
+		require.Equal(t, tc.ordinary, codexDeclaredOrdinaryTurn(req))
+		req.Header.Add("X-Codex-Turn-Metadata", tc.meta)
+		require.False(t, codexDeclaredOrdinaryTurn(req))
+	}
 }

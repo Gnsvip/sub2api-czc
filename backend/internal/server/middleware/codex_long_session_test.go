@@ -199,7 +199,11 @@ func TestCodexLongSessionRecoveryCapacity(t *testing.T) {
 	body := sessionBody(4<<20, true)
 	send := func(path string) int {
 		w := httptest.NewRecorder()
-		r.ServeHTTP(w, codexUpload(path, body))
+		req := codexUpload(path, body)
+		if path == "/v1/responses/compact" {
+			req.Header.Set("Session-Id", "second-session")
+		}
+		r.ServeHTTP(w, req)
 		return w.Code
 	}
 	done := make(chan int, 1)

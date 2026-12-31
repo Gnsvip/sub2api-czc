@@ -40,7 +40,7 @@ func codexSizeRetryKey(c *gin.Context, key *service.APIKey, p service.CodexLongS
 	return codexDigest(key, scope, codexTurnSession(c), id), true
 }
 
-func (a *codexAdmission) sizeRejected(k [32]byte) bool {
+func (a *codexAdmission) recentWindow(k [32]byte) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	entry := a.windows[k]

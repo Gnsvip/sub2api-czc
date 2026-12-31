@@ -1,11 +1,13 @@
 package middleware
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -392,20 +394,29 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 	}()
 	preflight := max(threshold, int64(50<<20))
 	var sizeKey [32]byte
-	var rememberSize bool
+	var rememberSize, probeImages bool
 	if smart && official && guarded && !explicit && r.ContentLength > threshold {
-		sizeKey, rememberSize = codexSizeRetryKey(c, key, p, threshold, guard)
-		sample.Duplicate = rememberSize && a.sizeRejected(sizeKey)
+		// A checkpoint can leave user images above the threshold. Inspect
+		// the next history so the retained-image guard can stop a second
+		// billed compaction, even if the prior stream ended ambiguously.
+		id := codexTurnSession(c)
+		inspect := id != "" && a.recentWindow(codexDigest(key, "compact-inspect", id, ""))
+		if !inspect {
+			sizeKey, rememberSize = codexSizeRetryKey(c, key, p, threshold, guard)
+			sample.Duplicate = rememberSize && a.recentWindow(sizeKey)
+		}
 		// Above 50 MiB the guarded route would reject non-text requests too.
 		// Never infer an ordinary turn from a missing compaction header.
 		if r.ContentLength > preflight && r.ContentLength <= maxBytes && !sample.Duplicate {
-			ordinary := codexDeclaredOrdinaryTurn(r)
+			ordinary := v2 && !inspect && codexDeclaredOrdinaryTurn(r)
 			if ordinary || r.ContentLength > p.RecoveryMiB<<20 {
 				resizable := v2 && p.HistoryImagesEnabled && a.canResize != nil &&
 					codexImageHeadersSafe(r) && !service.ProtectCodexTurnMetadata(r.Header, nil) &&
 					a.canResize(r.Context(), key.GroupID)
 				if !resizable {
 					maxBytes = preflight
+				} else if enc := r.Header.Get("Content-Encoding"); enc == "" || strings.EqualFold(enc, "identity") {
+					probeImages = true
 				}
 			}
 		}
@@ -451,8 +462,33 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 	if early && r.ContentLength > preflight {
 		err = limits.Admit(r.ContentLength)
 	}
+	var peekTime time.Duration
+	if err == nil && probeImages {
+		// Peek only when the sole remaining way to fit is an image rewrite.
+		// Replay the exact buffered bytes through all normal limits.
+		const prefixBytes = 32 << 10
+		if httputil.ReserveRequestBodyMemory(r.Context(), prefixBytes) == nil {
+			start := time.Now()
+			reader := bufio.NewReaderSize(r.Body, prefixBytes)
+			r.Body = struct {
+				io.Reader
+				io.Closer
+			}{reader, r.Body}
+			prefix, peekErr := reader.Peek(prefixBytes)
+			peekTime = time.Since(start)
+			if peekErr == nil && service.CodexHistoryPrefixProtected(prefix) {
+				_, _ = reader.Discard(len(prefix))
+				limits.Read, limits.RawBytes = peekTime, int64(len(prefix))
+				sample.EarlyTooLarge, sample.Rejected = true, true
+				a.discard(c, &limits, true)
+				rejectCodexSize(c)
+				return
+			}
+		}
+	}
 	if err == nil {
 		body, err = httputil.ReadBodyLimited(r, &limits)
+		limits.Read += peekTime
 	}
 	c.Set(gatewayBodyReadMsKey, (limits.Read + limits.Decode).Milliseconds())
 	if err != nil {
@@ -674,9 +710,20 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 				return
 			}
 			if owner != nil {
-				defer func() { a.finish(idKey, owner, service.CodexHTTPSubmitted(ctx)) }()
+				defer func() {
+					keep := service.CodexHTTPSubmitted(ctx)
+					if byBody {
+						// A definitive refusal (e.g. the next hop was busy)
+						// must not strand the thread behind our replay fence.
+						keep = service.CodexUnsafeReplay(ctx) || service.CodexHTTPCompleted(ctx)
+					}
+					a.finish(idKey, owner, keep)
+				}()
 			}
 		}
+	}
+	if smart && sample.Compact && session != "" {
+		defer a.window(codexDigest(key, "compact-inspect", session, ""), 1)
 	}
 	if !sample.Compact && session != "" {
 		sample.Previous = a.window(codexDigest(key, "compact-pair", session, ""), 0)

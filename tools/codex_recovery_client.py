@@ -33,7 +33,8 @@ AGAIN = "SECOND_PROMPT_79"
 SECOND_ANSWER = "SECOND_RESPONSE_79"
 PASTED = "pasted-before-limit"
 COPY = "recover-copy"
-SCENARIOS = ("legacy", "no-retry", "manual", "automatic", "user-images", PASTED, COPY)
+LARGE = "manual-99m"
+SCENARIOS = ("legacy", "no-retry", "manual", "automatic", "user-images", PASTED, COPY, LARGE)
 TEMPLATE = """
 model = "gpt-5.4"
 model_provider = "sub2api"
@@ -97,7 +98,8 @@ class Model(BaseHTTPRequestHandler):
         try:
             check(self.path in ("/responses", "/v1/responses"), "unexpected model path")
             length = int(self.headers.get("Content-Length", 0))
-            check(0 < length <= 96 * MIB, "missing or invalid model content length")
+            large = self.server.case == LARGE
+            check(0 < length <= (128 if large else 96) * MIB, "missing or invalid model content length")
             body = self.rfile.read(length)
             items = json.loads(body)["input"]
             types = [i.get("type") for i in items]
@@ -131,7 +133,8 @@ class Model(BaseHTTPRequestHandler):
             elif compact:
                 check(not local, "unexpected V2 invocation on local-summary profile")
                 check(self.server.calls == ["compact"], "duplicate or late compaction")
-                check(50 * MIB < len(body) < 60 * MIB, "wrong old-history size")
+                low, high = (99, 100) if large else (50, 60)
+                check(low * MIB < len(body) < high * MIB, "wrong old-history size")
                 check(TASK.encode() in body and types.count("compaction_trigger") == 1,
                       "missing task or incorrect V2 trigger count")
                 pairs = [(i["type"], i.get("call_id")) for i in items
@@ -359,7 +362,7 @@ def exercise(client, upstream, images, current):
                   f"{method} missing 413")
         check(not upstream.calls, "legacy Nginx let a large request through")
         return
-    if case == "manual":
+    if case in ("manual", LARGE):
         status, rejected = client.turn("turn/start", input=[dict(type="text", text="FIRST_ATTEMPT_79")])
         check(status == "failed" and "413" in rejected and not upstream.calls,
               "manual baseline did not fail at ingress")
@@ -403,6 +406,12 @@ def run(args):
             url = args.legacy if case in ("legacy", "no-retry", PASTED, COPY) else args.guarded
             history = images[:11] if case == PASTED else images
             upstream.hashes = hashes[:len(history)]
+            if case == LARGE:
+                # Roughly 99.4 MiB of actual image URLs without increasing
+                # the number of injected tool calls or changing their order.
+                url = args.guarded_v2
+                history = [screenshot(n, size=1415) for n in range(PICTURES)]
+                upstream.hashes = [hashlib.sha256(image.encode()).digest() for image in history]
             print(f"scenario={case} pictures={len(history)}", flush=True)
             before = args.ingress_log.stat().st_size
             try:
@@ -411,13 +420,19 @@ def run(args):
                 with app_server(profile, url, case) as client:
                     exercise(client, upstream, history, current)
                 check(not upstream.failures, "model checks failed")
-                statuses = args.ingress_log.read_bytes()[before:].count(b" 413 ")
+                logged = args.ingress_log.read_bytes()[before:]
+                statuses = logged.count(b" 413 ")
                 print(f"scenario={case} nginx_413={statuses}", flush=True)
                 if case == "legacy":
                     check(statuses >= 2, "missing baseline failures")
                 else:
-                    expected = {"no-retry": 2, "manual": 1, "user-images": 2, COPY: 1}.get(case, 0)
+                    expected = {"no-retry": 2, "manual": 1, "user-images": 2, COPY: 1, LARGE: 1}.get(case, 0)
                     check(statuses == expected, "unexpected client replay or missing 413")
+                if case == LARGE:
+                    # A proxy-level 413 would leave upstream_status empty.
+                    blocked = re.search(rb"/responses 413 bytes=(\d+) forwarded=413", logged)
+                    check(blocked and 99 * MIB < int(blocked[1]) < 100 * MIB,
+                          "missing 99 MiB ordinary rejection from the outer gateway")
             except Exception as exc:
                 print(f"{case} failure: {type(exc).__name__} {str(exc)[:240]}", flush=True)
                 failed.append(case)
@@ -431,6 +446,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--legacy", required=True)
     parser.add_argument("--guarded", required=True)
+    parser.add_argument("--guarded-v2", required=True)
     parser.add_argument("--upstream-port", type=int, required=True)
     parser.add_argument("--ingress-log", type=Path, required=True)
     parser.add_argument("--scenario", choices=SCENARIOS)

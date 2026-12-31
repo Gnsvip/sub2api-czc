@@ -4,8 +4,10 @@ package middleware
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
@@ -39,13 +41,14 @@ func TestCodexLongSessionRealClient(t *testing.T) {
 		return l.Addr().(*net.TCPAddr).Port
 	}
 	legacy, guarded, inner, model := port(), port(), port(), port()
+	guardedV2, innerV2 := port(), port()
 	for _, l := range listeners {
 		require.NoError(t, l.Close())
 	}
 	addr := func(port int) string { return fmt.Sprintf("http://127.0.0.1:%d", port) }
 	policy := service.CodexLongSessionPolicy{Mode: "smart", StatsMiB: 10, SoftMiB: 20, HardMiB: 50, RecoveryMiB: 96}
 	var edgeCalls, innerCalls atomic.Int32
-	gateway := func(to int, counter *atomic.Int32) *httptest.Server {
+	gateway := func(to int, counter *atomic.Int32, policy service.CodexLongSessionPolicy) *httptest.Server {
 		target, err := url.Parse(addr(to))
 		require.NoError(t, err)
 		proxy := httputil.NewSingleHostReverseProxy(target)
@@ -57,12 +60,32 @@ func TestCodexLongSessionRealClient(t *testing.T) {
 			counter.Add(1)
 			proxy.ServeHTTP(c.Writer, c.Request)
 		})
-		s := httptest.NewServer(r)
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if to == innerV2 {
+				// Observe the real client before admission, even on a rejected
+				// turn. Never print identifiers, header values or payloads.
+				var meta map[string]json.RawMessage
+				_ = json.Unmarshal([]byte(req.Header.Get("X-Codex-Turn-Metadata")), &meta)
+				_, kind := meta["request_kind"]
+				_, turn := meta["turn_id"]
+				t.Logf("guard2 bytes=%d idempotency=%t client_request_id=%t request_kind=%t compact_kind=%t turn_id=%t turn_state=%t",
+					req.ContentLength, req.Header.Get("Idempotency-Key") != "", req.Header.Get("X-Client-Request-Id") != "",
+					kind, string(meta["request_kind"]) == `"compaction"`, turn, req.Header.Get("X-Codex-Turn-State") != "")
+			}
+			r.ServeHTTP(w, req)
+		}))
 		t.Cleanup(s.Close)
 		return s
 	}
-	edge, upstream := gateway(inner, &edgeCalls), gateway(model, &innerCalls)
+	edge, upstream := gateway(inner, &edgeCalls, policy), gateway(model, &innerCalls, policy)
+	// Isolate recovery from optional lossy screenshot reduction. The V2
+	// compaction must deliver the original image digests and paired calls.
+	large := codexLargeSessionTestPolicy()
+	large.HistoryImagesEnabled = false
+	edgeV2, upstreamV2 := gateway(innerV2, &edgeCalls, large), gateway(model, &innerCalls, large)
 	snippet, err := filepath.Abs("../../../../deploy/nginx/codex-long-session-recovery.conf")
+	require.NoError(t, err)
+	snippetV2, err := filepath.Abs("../../../../deploy/nginx/codex-long-session-guard-v2.conf")
 	require.NoError(t, err)
 	config := fmt.Sprintf(`pid %s/pid;
 error_log stderr error;
@@ -79,12 +102,18 @@ proxy_http_version 1.1;
 server { listen 127.0.0.1:%d; location / { proxy_pass %s; } }
 `, dir, dir, dir, legacy, edge.URL)
 	for _, s := range []struct {
-		port   int
-		target string
-	}{{guarded, edge.URL}, {inner, upstream.URL}} {
+		port            int
+		target, snippet string
+	}{
+		{guarded, edge.URL, snippet}, {inner, upstream.URL, snippet},
+		{guardedV2, edgeV2.URL, snippetV2}, {innerV2, upstreamV2.URL, snippetV2},
+	} {
 		config += fmt.Sprintf("server { listen 127.0.0.1:%d;\n", s.port)
+		if s.snippet == snippetV2 {
+			config += "proxy_request_buffering off;\n"
+		}
 		for _, path := range []string{"/responses", "/v1/responses", "/responses/compact", "/v1/responses/compact"} {
-			config += fmt.Sprintf("location = %s { include %s; proxy_pass %s; }\n", path, snippet, s.target)
+			config += fmt.Sprintf("location = %s { include %s; proxy_pass %s; }\n", path, s.snippet, s.target)
 		}
 		config += "}\n"
 	}
@@ -102,7 +131,9 @@ server { listen 127.0.0.1:%d; location / { proxy_pass %s; } }
 		_ = conn.Close()
 		return true
 	}, 5*time.Second, 50*time.Millisecond)
-	args := []string{"../../../../tools/codex_recovery_client.py", "--legacy", addr(legacy), "--guarded", addr(guarded), "--upstream-port", fmt.Sprint(model), "--ingress-log", filepath.Join(dir, "requests.log")}
+	args := []string{"../../../../tools/codex_recovery_client.py", "--legacy", addr(legacy),
+		"--guarded", addr(guarded), "--guarded-v2", addr(guardedV2),
+		"--upstream-port", fmt.Sprint(model), "--ingress-log", filepath.Join(dir, "requests.log")}
 	if template := os.Getenv("CODEX_CC_TEST_CONFIG"); template != "" {
 		args = append(args, "--config", template)
 	}
@@ -117,6 +148,6 @@ server { listen 127.0.0.1:%d; location / { proxy_pass %s; } }
 	require.NoError(t, err)
 	require.NoError(t, readErr)
 	require.GreaterOrEqual(t, strings.Count(string(raw), " 413 "), 2)
-	require.EqualValues(t, 10, edgeCalls.Load())
-	require.EqualValues(t, 10, innerCalls.Load())
+	require.EqualValues(t, 12, edgeCalls.Load())
+	require.EqualValues(t, 12, innerCalls.Load())
 }

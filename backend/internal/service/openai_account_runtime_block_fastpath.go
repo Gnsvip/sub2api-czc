@@ -242,12 +242,13 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 	if shouldDisable && !modelTempMatched && (statusCode != http.StatusUnauthorized || !account.IsOpenAIOAuthLike()) {
 		s.BlockAccountScheduling(account, time.Time{}, "upstream_disable")
 	}
-	// Pool-mode retryable upstream errors are already bounded by the request-local
-	// same-account retry budget. Recording the generic account+model transient
-	// cooldown here would block the next approved retry before that budget is used.
-	poolModeRetryable := account.IsPoolMode() && account.IsPoolModeRetryableStatus(statusCode)
+	// A pooled key can reach a different upstream on the next request. A transient
+	// 5xx must not cool down the entire pool, even when replay is disabled.
+	// Explicit account and model rules have already run above.
+	skipPoolCooldown := account.IsPoolMode() &&
+		((statusCode >= http.StatusInternalServerError && statusCode < 600) || account.IsPoolModeRetryableStatus(statusCode))
 	if !shouldDisable && account.Platform == PlatformOpenAI && account.Type == AccountTypeAPIKey &&
-		shouldCooldownOpenAITransientUpstreamError(statusCode, responseBody) && !poolModeRetryable {
+		shouldCooldownOpenAITransientUpstreamError(statusCode, responseBody) && !skipPoolCooldown {
 		model := ""
 		if len(canonicalModel) > 0 {
 			model = canonicalModel[0]

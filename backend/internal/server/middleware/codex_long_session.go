@@ -34,6 +34,7 @@ type codexEntry struct {
 
 type codexAdmission struct {
 	forwardBytes         int64
+	forwardQueue         codexForwardQueue
 	forwardByUser        map[int64]int64
 	autoBudgetMiB        func() int64
 	canResize            func(context.Context, *int64) bool
@@ -236,6 +237,10 @@ func codexImageRequestSafe(r *http.Request, body []byte) bool {
 func (a *codexAdmission) reserveForward(user, n, budget int64, auto bool) (ok, userBusy bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.reserveForwardLocked(user, n, budget, auto)
+}
+
+func (a *codexAdmission) reserveForwardLocked(user, n, budget int64, auto bool) (ok, userBusy bool) {
 	if n > budget-a.forwardBytes {
 		return false, false
 	}
@@ -256,6 +261,7 @@ func (a *codexAdmission) releaseForward(user, n int64) {
 		delete(a.forwardByUser, user)
 	}
 	service.AddCodexForwardInFlight(-n)
+	a.forwardQueue.notify()
 	a.mu.Unlock()
 }
 
@@ -571,14 +577,30 @@ func (a *codexAdmission) http(c *gin.Context, key *service.APIKey, p service.Cod
 			c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": gin.H{"type": "invalid_request_error", "code": "responses_forward_too_large", "message": "Request exceeds the forwarding memory budget. Reduce the history or attachments."}})
 			return
 		}
-		if ok, userBusy := a.reserveForward(key.UserID, charge, budget, p.ForwardBudgetAuto); !ok {
+		// The ingress reservation remains held. Do not queue a request that
+		// already owns the only recovery slot, or retain a second resized copy.
+		waitBytes := n
+		if reserved || sample.ImagesReduced > 0 {
+			waitBytes = 0
+		}
+		result := a.admitForward(r.Context(), key.UserID, charge, budget, p.ForwardBudgetAuto, waitBytes)
+		if result.canceled {
+			c.AbortWithStatus(statusClientClosedRequest)
+			return
+		}
+		if !result.admitted {
 			sample.Busy, sample.ForwardBusy = true, true
-			sample.ForwardUserBusy = userBusy
+			sample.ForwardUserBusy = result.userBusy
+			result.logRejection(r.Context(), charge)
 			c.Header("Retry-After", "1")
 			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "server_error", "code": "responses_forward_busy", "message": "Large request capacity is busy. Try again later."}})
 			return
 		}
 		defer a.releaseForward(key.UserID, charge)
+		if r.Context().Err() != nil {
+			c.AbortWithStatus(statusClientClosedRequest)
+			return
+		}
 	}
 	ctx := service.WithCodexLongSession(r.Context(), p)
 	ctx = service.WithCodexHTTPState(ctx, sample.Compact, n >= p.StatsMiB<<20)

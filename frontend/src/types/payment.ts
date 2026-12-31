@@ -98,6 +98,7 @@ export interface CheckoutInfoResponse {
 export interface PaymentOrder {
   id: number
   manual?: boolean
+  manual_lease_expired?: boolean
   provider_key?: string
   payment_trade_no?: string
   fee_amount?: number

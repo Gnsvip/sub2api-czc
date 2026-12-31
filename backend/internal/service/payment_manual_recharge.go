@@ -27,6 +27,7 @@ type ManualRechargeInput struct {
 	UserID, ActorID                                         int64
 	Amount                                                  float64
 	PaymentType, PaymentTradeNo, QuoteID, ClientIP, SrcHost string
+	IdempotencyKey                                          string
 }
 
 // Amount and BonusAmount are USD credits. All other amounts are in the
@@ -43,6 +44,13 @@ type ManualRechargeQuote struct {
 	Amount      float64 `json:"amount"`
 	BonusAmount float64 `json:"bonus_amount"`
 	QuoteID     string  `json:"quote_id"`
+}
+
+// Expose the existing fulfillment lease decision without relying on the
+// browser clock. A retry still needs to win the atomic lease acquisition.
+func ManualRechargeLeaseExpired(o *dbent.PaymentOrder) bool {
+	return IsManualPaymentOrder(o) && o.PaidAt != nil && o.Status == OrderStatusRecharging &&
+		!o.UpdatedAt.After(time.Now().Add(-paymentFulfillmentLeaseDuration))
 }
 
 func ManualRechargeFeeAmount(o *dbent.PaymentOrder) *float64 {
@@ -126,9 +134,7 @@ func (s *PaymentService) manualRechargeQuote(ctx context.Context, client *dbent.
 	return q, target, nil
 }
 
-func duplicateRechargeTrade() error {
-	return infraerrors.Conflict("DUPLICATE_TRADE_NO", "payment reference already exists; check the original order")
-}
+var ErrManualRechargeConflict = infraerrors.Conflict("DUPLICATE_TRADE_NO", "payment reference already exists; check the original order")
 
 // The existing partial unique index on out_trade_no arbitrates concurrent
 // submissions even across processes, users, payment methods and browser keys.
@@ -149,8 +155,22 @@ func lockPaymentReference(ctx context.Context, tx *dbent.Tx, number string) erro
 
 func (s *PaymentService) CreateManualRecharge(ctx context.Context, req ManualRechargeInput) (*dbent.PaymentOrder, error) {
 	trade := strings.TrimSpace(req.PaymentTradeNo)
-	if trade == "" || utf8.RuneCountInString(trade) > 128 || strings.IndexFunc(trade, func(r rune) bool { return !unicode.IsPrint(r) || unicode.IsSpace(r) }) >= 0 {
-		return nil, infraerrors.BadRequest("INVALID_TRADE_NO", "a payment reference of up to 128 characters without whitespace is required")
+	if utf8.RuneCountInString(trade) > 128 || strings.IndexFunc(trade, func(r rune) bool { return !unicode.IsPrint(r) || unicode.IsSpace(r) }) >= 0 {
+		return nil, infraerrors.BadRequest("INVALID_TRADE_NO", "use up to 128 characters without whitespace for the optional reference")
+	}
+	number := manualOrderNumber(trade)
+	if trade == "" {
+		// No external reference exists. Keep the payment field empty, and
+		// derive a separate local number for each admin submission. This also
+		// protects retries after the HTTP idempotency record expires.
+		key, err := NormalizeIdempotencyKey(req.IdempotencyKey)
+		if err != nil {
+			return nil, err
+		}
+		if key == "" {
+			return nil, ErrIdempotencyKeyRequired
+		}
+		number = "MD-" + strings.ToUpper(HashIdempotencyKey(fmt.Sprintf("%d:%s", req.ActorID, key))[:32])
 	}
 	cfg, err := s.configService.GetPaymentConfig(ctx)
 	if err != nil {
@@ -168,18 +188,25 @@ func (s *PaymentService) CreateManualRecharge(ctx context.Context, req ManualRec
 	if q.QuoteID != req.QuoteID {
 		return nil, infraerrors.Conflict("QUOTE_CHANGED", "recheck the recipient, fee and credit before confirming")
 	}
-	number := manualOrderNumber(trade)
 	if err := lockPaymentReference(ctx, tx, number); err != nil {
 		return nil, err
 	}
-	exists, err := tx.PaymentOrder.Query().Where(paymentorder.Or(
-		paymentorder.PaymentTradeNoEqualFold(trade), paymentorder.OutTradeNoEqualFold(trade), paymentorder.OutTradeNoEQ(number),
-	)).Exist(ctx)
-	if err != nil {
+	ref := paymentorder.OutTradeNoEQ(number)
+	if trade != "" {
+		ref = paymentorder.Or(ref, paymentorder.PaymentTradeNoEqualFold(trade), paymentorder.OutTradeNoEqualFold(trade))
+	}
+	existing, err := tx.PaymentOrder.Query().Where(ref).First(ctx)
+	if err != nil && !dbent.IsNotFound(err) {
 		return nil, err
 	}
-	if exists {
-		return nil, duplicateRechargeTrade()
+	if existing != nil {
+		if trade == "" {
+			if !IsManualPaymentOrder(existing) || existing.UserID != q.UserID || existing.ProviderSnapshot["quote_id"] != q.QuoteID {
+				return nil, ErrIdempotencyKeyConflict
+			}
+			return existing.Unwrap(), nil
+		}
+		return nil, ErrManualRechargeConflict
 	}
 	if err := s.checkDailyLimit(ctx, tx, req.UserID, q.PayBase, cfg.DailyLimit); err != nil {
 		return nil, err
@@ -191,14 +218,14 @@ func (s *PaymentService) CreateManualRecharge(ctx context.Context, req ManualRec
 		SetRechargeCode("").SetOutTradeNo(number).SetPaymentType(q.PaymentType).SetPaymentTradeNo(trade).
 		SetProviderKey(ManualPaymentProviderKey).SetProviderSnapshot(map[string]any{
 		"schema_version": 2, "provider_key": ManualPaymentProviderKey, "currency": q.Currency,
-		"base_amount": q.BaseAmount, "pay_base": q.PayBase, "fee_amount": q.FeeAmount,
+		"base_amount": q.BaseAmount, "pay_base": q.PayBase, "fee_amount": q.FeeAmount, "quote_id": q.QuoteID,
 	}).
 		SetOrderType(payment.OrderTypeBalance).SetStatus(OrderStatusPaid).SetPaidAt(now).SetExpiresAt(now).
 		SetClientIP(req.ClientIP).SetSrcHost(req.SrcHost)
 	order, err := savePaymentOrder(ctx, tx, b, cfg)
 	if err != nil {
 		if dbent.IsConstraintError(err) && strings.Contains(err.Error(), "out_trade_no") {
-			return nil, duplicateRechargeTrade()
+			return nil, ErrManualRechargeConflict
 		}
 		return nil, err
 	}

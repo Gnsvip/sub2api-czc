@@ -121,7 +121,7 @@ func TestManualRechargeValidatesRecipientSettingsAndQuote(t *testing.T) {
 		bad.Amount = amount
 		reject(bad, "INVALID_AMOUNT")
 	}
-	for _, trade := range []string{" ", "a b", "a\nb", strings.Repeat("1", 129), "x\u200by"} {
+	for _, trade := range []string{"a b", "a\nb", strings.Repeat("1", 129), "x\u200by"} {
 		bad := req
 		bad.PaymentTradeNo = trade
 		reject(bad, "INVALID_TRADE_NO")
@@ -158,6 +158,42 @@ func TestManualRechargeValidatesRecipientSettingsAndQuote(t *testing.T) {
 	require.Zero(t, svc.entClient.PaymentOrder.Query().CountX(ctx))
 }
 
+func TestManualRechargeWithoutExternalReceipt(t *testing.T) {
+	ctx := context.Background()
+	svc, req, _, repo, credited := manualPaymentFixture(t)
+	req.PaymentType = "bank_transfer"
+	req.PaymentTradeNo = "  "
+	q, err := svc.QuoteManualRecharge(ctx, req)
+	require.NoError(t, err)
+	req.QuoteID = q.QuoteID
+	_, err = svc.CreateManualRecharge(ctx, req)
+	require.ErrorIs(t, err, ErrIdempotencyKeyRequired)
+	req.IdempotencyKey = "separate-offline-payment-1"
+	first, err := svc.CreateManualRecharge(ctx, req)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(first.OutTradeNo, "MD-"))
+	require.Empty(t, first.PaymentTradeNo)
+	require.Equal(t, OrderStatusCompleted, first.Status)
+	replay, err := svc.CreateManualRecharge(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, first.ID, replay.ID)
+	require.Equal(t, q.Amount, *credited)
+	require.Len(t, repo.useCalls, 1)
+	altered := req
+	altered.Amount++
+	changed, err := svc.QuoteManualRecharge(ctx, altered)
+	require.NoError(t, err)
+	altered.QuoteID = changed.QuoteID
+	_, err = svc.CreateManualRecharge(ctx, altered)
+	require.ErrorIs(t, err, ErrIdempotencyKeyConflict)
+	req.IdempotencyKey = "separate-offline-payment-2"
+	second, err := svc.CreateManualRecharge(ctx, req)
+	require.NoError(t, err)
+	require.NotEqual(t, first.OutTradeNo, second.OutTradeNo)
+	require.Len(t, repo.useCalls, 2)
+	require.Equal(t, 2*q.Amount, *credited)
+}
+
 func TestManualRechargeAndDelayedGatewayShareReceipt(t *testing.T) {
 	ctx := context.Background()
 	svc, req, _, repo, credited := manualPaymentFixture(t)
@@ -178,7 +214,17 @@ func TestManualRechargeAndDelayedGatewayShareReceipt(t *testing.T) {
 	require.NoError(t, err)
 	err = svc.toPaid(ctx, online, "RECEIPT-123", online.PayAmount, payment.TypeAlipay)
 	require.Error(t, err)
-	require.Equal(t, OrderStatusPending, svc.entClient.PaymentOrder.GetX(ctx, online.ID).Status)
+	conflict := svc.entClient.PaymentOrder.GetX(ctx, online.ID)
+	require.Equal(t, OrderStatusFailed, conflict.Status)
+	require.Nil(t, conflict.PaidAt)
+	require.Error(t, svc.RetryFulfillment(ctx, online.ID))
+	require.ErrorIs(t, svc.ExecuteBalanceFulfillment(ctx, online.ID), ErrManualRechargeConflict)
+	require.ErrorIs(t, svc.toPaid(ctx, online, "receipt-123", online.PayAmount, payment.TypeAlipay), ErrManualRechargeConflict)
+	require.Equal(t, 1, svc.entClient.PaymentAuditLog.Query().Where(paymentauditlog.ActionEQ("MANUAL_RECHARGE_CONFLICT")).CountX(ctx))
+	stats, err := svc.GetDashboardStats(ctx, 30)
+	require.NoError(t, err)
+	require.Equal(t, 1, stats.TotalCount)
+	require.Zero(t, stats.PendingOrders)
 	require.Equal(t, 220.0, *credited)
 	require.Len(t, repo.useCalls, 1)
 }
@@ -187,6 +233,23 @@ type manualFailingCodeStore struct{ *paymentFulfillmentRedeemRepo }
 
 func (*manualFailingCodeStore) Create(context.Context, *RedeemCode) error {
 	return errors.New("store unavailable")
+}
+
+func TestManualRechargePreservesSettledTradeNumber(t *testing.T) {
+	ctx := context.Background()
+	svc, req, _, _, _ := manualPaymentFixture(t)
+	paid := time.Now()
+	online := svc.entClient.PaymentOrder.Create().SetUserID(req.UserID).SetUserName("test").SetUserEmail("test@example.test").
+		SetPaymentType(payment.TypeAlipay).SetOrderType(payment.OrderTypeBalance).SetStatus(OrderStatusCompleted).
+		SetOutTradeNo("online-123").SetPaymentTradeNo("Receipt-123").SetPayAmount(101.5).SetAmount(220).
+		SetExpiresAt(paid).SetPaidAt(paid).SetCompletedAt(paid).SetClientIP("127.0.0.1").SetSrcHost("test").SetRechargeCode("PAY-ONLINE").SaveX(ctx)
+	require.NoError(t, svc.persistPendingPaymentDetails(ctx, online.ID, &payment.CreatePaymentResponse{TradeNo: "online-123"}, &payment.InstanceSelection{}))
+	require.Equal(t, "Receipt-123", svc.entClient.PaymentOrder.GetX(ctx, online.ID).PaymentTradeNo)
+	q, err := svc.QuoteManualRecharge(ctx, req)
+	require.NoError(t, err)
+	req.QuoteID = q.QuoteID
+	_, err = svc.CreateManualRecharge(ctx, req)
+	require.Equal(t, "DUPLICATE_TRADE_NO", infraerrors.Reason(err))
 }
 
 func TestManualRechargeRetryOriginalOrder(t *testing.T) {
@@ -203,6 +266,11 @@ func TestManualRechargeRetryOriginalOrder(t *testing.T) {
 	_, err = svc.CreateManualRecharge(ctx, req)
 	require.Equal(t, "DUPLICATE_TRADE_NO", infraerrors.Reason(err))
 	svc.redeemService.redeemRepo = repo
+	order.Status = OrderStatusRecharging
+	order.UpdatedAt = time.Now()
+	require.False(t, ManualRechargeLeaseExpired(order))
+	order.UpdatedAt = order.UpdatedAt.Add(-paymentFulfillmentLeaseDuration)
+	require.True(t, ManualRechargeLeaseExpired(order))
 	require.NoError(t, svc.RetryFulfillment(ctx, order.ID))
 	require.Equal(t, OrderStatusCompleted, svc.entClient.PaymentOrder.GetX(ctx, order.ID).Status)
 	require.Len(t, repo.useCalls, 1)

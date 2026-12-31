@@ -176,7 +176,9 @@ func TestManualRechargeConcurrentReceiptCreditsOnce(t *testing.T) {
 		require.NoError(t, err)
 		if manualErr == nil {
 			require.Equal(t, "DUPLICATE_TRADE_NO", infraerrors.Reason(gatewayErr))
-			require.Equal(t, service.OrderStatusPending, online.Status)
+			require.Equal(t, service.OrderStatusFailed, online.Status)
+			require.Nil(t, online.PaidAt)
+			require.ErrorIs(t, svc.HandlePaymentNotification(ctx, n, req.PaymentType), service.ErrManualRechargeConflict)
 			require.Equal(t, service.OrderStatusCompleted, manual.Status)
 		} else {
 			require.Equal(t, "DUPLICATE_TRADE_NO", infraerrors.Reason(manualErr))
@@ -186,5 +188,38 @@ func TestManualRechargeConcurrentReceiptCreditsOnce(t *testing.T) {
 		after, err := users.GetByID(ctx, req.UserID)
 		require.NoError(t, err)
 		require.Equal(t, before.Balance+22, after.Balance)
+	})
+
+	t.Run("bank transfer without external receipt", func(t *testing.T) {
+		req := inputs[1]
+		req.PaymentType, req.PaymentTradeNo = "bank_transfer", ""
+		req.IdempotencyKey = "bank-submit-no-reference"
+		q, err := svc.QuoteManualRecharge(ctx, req)
+		require.NoError(t, err)
+		req.QuoteID = q.QuoteID
+		before, err := client.User.Get(ctx, req.UserID)
+		require.NoError(t, err)
+		var orders [2]*dbent.PaymentOrder
+		var failures [2]error
+		var attempts sync.WaitGroup
+		for i := range orders {
+			attempts.Add(1)
+			go func(i int) {
+				defer attempts.Done()
+				orders[i], failures[i] = svc.CreateManualRecharge(ctx, req)
+			}(i)
+		}
+		attempts.Wait()
+		for i := range orders {
+			require.NoError(t, failures[i])
+			require.NotNil(t, orders[i])
+			require.Empty(t, orders[i].PaymentTradeNo)
+			require.Contains(t, orders[i].OutTradeNo, "MD-")
+		}
+		require.Equal(t, orders[0].ID, orders[1].ID)
+		after, err := client.User.Get(ctx, req.UserID)
+		require.NoError(t, err)
+		require.Equal(t, before.Balance+q.Amount, after.Balance)
+		require.Equal(t, before.TotalRecharged+q.Amount, after.TotalRecharged)
 	})
 }

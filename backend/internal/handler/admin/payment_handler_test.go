@@ -56,6 +56,13 @@ func TestManualRechargeRequiresAdminSessionAndIdempotencyKey(t *testing.T) {
 	require.Equal(t, "receipt-1", input.PaymentTradeNo)
 	require.Equal(t, "panel.example.com", input.SrcHost)
 	require.NotEqual(t, "untrusted", input.ClientIP)
+	c, _ = newRequest(service.AuditAuthMethodJWT, service.RoleAdmin, 3)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/payment/orders/manual", strings.NewReader(`{"user_id":7,"amount":25,"payment_type":"bank_transfer","quote_id":"quote"}`))
+	c.Request.Header.Set("Idempotency-Key", "local-receipt")
+	req, ok = bindManualRecharge(c, true)
+	require.True(t, ok)
+	require.Empty(t, req.input(c).PaymentTradeNo)
+	require.Equal(t, "local-receipt", req.input(c).IdempotencyKey)
 }
 
 func TestManualRechargeAdminReceipt(t *testing.T) {

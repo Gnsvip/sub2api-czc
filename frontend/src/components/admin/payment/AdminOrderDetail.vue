@@ -57,7 +57,17 @@
           <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.createdAt') }}</p>
           <p class="text-sm text-gray-700 dark:text-gray-300">{{ formatDateTime(order.created_at) }}</p>
         </div>
-        <div>
+        <template v-if="isManualOrder(order)">
+          <div>
+            <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.orderNo') }}</p>
+            <p class="break-all font-mono text-sm text-gray-700 dark:text-gray-300">{{ order.out_trade_no || '#' + order.id }}</p>
+          </div>
+          <div>
+            <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.manual.tradeNo') }}</p>
+            <p class="break-all font-mono text-sm text-gray-700 dark:text-gray-300">{{ order.payment_trade_no || t('payment.admin.manual.notProvided') }}</p>
+          </div>
+        </template>
+        <div v-else>
           <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.expiresAt') }}</p>
           <p class="text-sm text-gray-700 dark:text-gray-300">{{ formatDateTime(order.expires_at) }}</p>
         </div>

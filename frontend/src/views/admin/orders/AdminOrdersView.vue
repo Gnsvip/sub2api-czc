@@ -85,7 +85,7 @@
           <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.feeRate') }}</p><p class="text-sm text-gray-700 dark:text-gray-300">{{ selectedOrder.fee_rate }}%</p></div>
           <template v-if="isManualOrder(selectedOrder)">
             <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.manual.source') }}</p><p class="text-sm text-gray-700 dark:text-gray-300">{{ t('payment.admin.manual.title') }}</p></div>
-            <div class="col-span-2"><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.manual.tradeNo') }}</p><p class="break-all font-mono text-sm text-gray-700 dark:text-gray-300">{{ selectedOrder.payment_trade_no }}</p></div>
+            <div class="col-span-2"><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.manual.tradeNo') }}</p><p class="break-all font-mono text-sm text-gray-700 dark:text-gray-300">{{ selectedOrder.payment_trade_no || t('payment.admin.manual.notProvided') }}</p></div>
           </template>
           <div v-else><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.expiresAt') }}</p><p class="text-sm text-gray-700 dark:text-gray-300">{{ formatDateTime(selectedOrder.expires_at) }}</p></div>
           <div v-if="selectedOrder.refund_reason" class="col-span-2"><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.refundReason') }}</p><p class="text-sm text-gray-700 dark:text-gray-300">{{ selectedOrder.refund_reason }}</p></div>
@@ -236,11 +236,19 @@ const orderTypeFilterOptions = computed(() => [
 ])
 
 function auditAction(log: OrderAuditLog) {
+  if (log.action === 'MANUAL_RECHARGE_CONFLICT') return t('payment.admin.manual.conflict')
   if (log.action === 'MANUAL_RECHARGE') return t('payment.admin.manual.title')
   return log.action?.startsWith('ORDER_CONTENT_') ? t('payment.orders.edited') : log.action
 }
 
 function auditDetail(log: OrderAuditLog) {
+  if (log.action === 'MANUAL_RECHARGE_CONFLICT' && log.detail) {
+    try {
+      return t('payment.admin.manual.linked', { id: JSON.parse(log.detail).manual_order_id })
+    } catch {
+      return log.detail
+    }
+  }
   if (log.action === 'MANUAL_RECHARGE' && log.detail) {
     try {
       const q = JSON.parse(log.detail)

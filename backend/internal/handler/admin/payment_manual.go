@@ -38,10 +38,6 @@ func bindManualRecharge(c *gin.Context, submit bool) (*manualRechargeRequest, bo
 	if submit {
 		req.PaymentTradeNo = strings.TrimSpace(req.PaymentTradeNo)
 		req.QuoteID = strings.TrimSpace(req.QuoteID)
-		if req.PaymentTradeNo == "" {
-			response.BadRequest(c, "请填写支付流水号")
-			return nil, false
-		}
 		if req.QuoteID == "" {
 			response.BadRequest(c, "请先确认充值明细")
 			return nil, false
@@ -57,7 +53,8 @@ func (req *manualRechargeRequest) input(c *gin.Context) service.ManualRechargeIn
 		UserID: req.UserID, ActorID: getAdminIDFromContext(c),
 		Amount: req.Amount, PaymentType: req.PaymentType,
 		PaymentTradeNo: req.PaymentTradeNo, QuoteID: req.QuoteID,
-		ClientIP: middleware.SecurityClientIP(c), SrcHost: c.Request.Host,
+		IdempotencyKey: c.GetHeader("Idempotency-Key"),
+		ClientIP:       middleware.SecurityClientIP(c), SrcHost: c.Request.Host,
 	}
 }
 

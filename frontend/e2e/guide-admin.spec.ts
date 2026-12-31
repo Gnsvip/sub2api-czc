@@ -440,7 +440,7 @@ test('手动补单按用户 ID 搜索并在核实收款后才入账', async ({ p
   await page.route(url => url.pathname === '/api/v1/admin/payment/orders/manual', route => {
     submitted++
     expect(route.request().headers()['idempotency-key']).toBeTruthy()
-    expect(route.request().postDataJSON()).toEqual({ ...input, payment_trade_no: 'BANK-123', quote_id: quote.quote_id })
+    expect(route.request().postDataJSON()).toEqual({ ...input, payment_trade_no: '', quote_id: quote.quote_id })
     return json(route, { ...quote, id: 82, manual: true, status: 'COMPLETED' })
   })
   await page.goto('/admin/orders')
@@ -451,8 +451,8 @@ test('手动补单按用户 ID 搜索并在核实收款后才入账', async ({ p
   expect(queries).toBe(1)
   await page.locator('#manual-method').selectOption(input.payment_type)
   await page.locator('#manual-amount').fill('100')
-  await page.locator('#manual-trade').fill('BANK-123')
   await page.getByRole('button', { name: '核对补单' }).click()
+  await expect(page.getByText(/无法按外部流水查重/).first()).toBeVisible()
   const confirm = page.getByRole('button', { name: '确认补单并入账' })
   await expect(confirm).toBeDisabled()
   await expect(page.getByText(/101\.50/).first()).toBeVisible()

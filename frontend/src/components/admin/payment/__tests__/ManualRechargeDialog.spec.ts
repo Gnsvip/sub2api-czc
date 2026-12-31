@@ -132,6 +132,56 @@ describe('manual recharge entry', () => {
     expect(w.emitted('close')).toHaveLength(1)
   })
 
+  it.each(['alipay', 'wxpay', 'bank_transfer'])('allows a blank reference for %s and warns before crediting', async method => {
+    const w = openDialog()
+    api.post.mockResolvedValueOnce({ data: { ...quote, payment_type: method } })
+      .mockResolvedValueOnce({ data: { ...order, out_trade_no: 'LOCAL-71' } })
+    await w.get('#manual-method').setValue(method)
+    await w.get('#manual-amount').setValue('100')
+    await w.get('#manual-trade').setValue('   ')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(w.get('#manual-trade').attributes('placeholder')).toBe(
+      method === 'bank_transfer' ? 'payment.admin.manual.bankHint' : 'payment.admin.manual.tradeHint'
+    )
+    expect(w.get('button.btn-primary').attributes('disabled')).toBeUndefined()
+    await w.get('button.btn-primary').trigger('click')
+    expect(w.text()).toContain('payment.admin.manual.noReference')
+    expect(w.text()).toContain('payment.admin.manual.noCharge')
+    expect(w.get('button.btn-primary').attributes('disabled')).toBeDefined()
+    await w.get('input[type=checkbox]').setValue(true)
+    await w.get('button.btn-primary').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.post).toHaveBeenCalledTimes(2)
+    expect(api.post).toHaveBeenLastCalledWith('/admin/payment/orders/manual', {
+      user_id: user.id, amount: 100, payment_type: method, quote_id: quote.quote_id, payment_trade_no: ''
+    }, { headers: { 'Idempotency-Key': expect.any(String) } })
+    expect(app.showSuccess).toHaveBeenCalledOnce()
+  })
+
+  it('reuses the same request key after timeout and back, rotating only for a different submission', async () => {
+    const w = openDialog()
+    api.post.mockResolvedValueOnce({ data: quote }).mockRejectedValue({ message: 'Timeout' })
+    await w.get('#manual-amount').setValue('100')
+    await vi.advanceTimersByTimeAsync(300)
+    async function attempt() {
+      await w.get('button.btn-primary').trigger('click')
+      await w.get('input[type=checkbox]').setValue(true)
+      await w.get('button.btn-primary').trigger('click')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(w.text()).toContain('Timeout')
+      await w.get('button.btn-secondary').trigger('click')
+      return api.post.mock.lastCall?.[2].headers['Idempotency-Key']
+    }
+    const key = await attempt()
+    expect(key).toBeTruthy()
+    expect(await attempt()).toBe(key)
+    await w.get('#manual-trade').setValue('REF-2')
+    expect(await attempt()).not.toBe(key)
+    await w.get('#manual-trade').setValue('')
+    expect(await attempt()).toBe(key)
+    expect(w.emitted('created')).toBeUndefined()
+  })
+
   it.each(['PAID', 'FAILED'])('refreshes the order list without claiming credit when status is %s', async status => {
     const w = await reviewOrder()
     api.post.mockResolvedValueOnce({ data: { ...order, status } })

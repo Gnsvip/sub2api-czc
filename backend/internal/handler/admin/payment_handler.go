@@ -183,6 +183,7 @@ type AdminPaymentOrderResult struct {
 	PayAmount           float64    `json:"pay_amount"`
 	FeeRate             float64    `json:"fee_rate"`
 	Manual              bool       `json:"manual"`
+	ManualLeaseExpired  bool       `json:"manual_lease_expired,omitempty"`
 	FeeAmount           *float64   `json:"fee_amount,omitempty"`
 	BonusAmount         float64    `json:"bonus_amount"`
 	Currency            string     `json:"currency"`
@@ -244,6 +245,7 @@ func sanitizeAdminPaymentOrderForResponse(order *dbent.PaymentOrder) *AdminPayme
 		PayAmount:           order.PayAmount,
 		FeeRate:             order.FeeRate,
 		Manual:              service.IsManualPaymentOrder(order),
+		ManualLeaseExpired:  service.ManualRechargeLeaseExpired(order),
 		FeeAmount:           service.ManualRechargeFeeAmount(order),
 		BonusAmount:         order.BonusAmount,
 		Currency:            service.PaymentOrderCurrency(order),

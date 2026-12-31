@@ -1,7 +1,9 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AdminOrdersView from '@/views/admin/orders/AdminOrdersView.vue'
+import AdminOrderDetail from '@/components/admin/payment/AdminOrderDetail.vue'
 import OrderReceipt from '../OrderReceipt.vue'
+import { canRetryRecharge } from '../orderUtils'
 import type { PaymentOrder } from '@/types/payment'
 
 const admin = vi.hoisted(() => ({ getOrders: vi.fn(), getOrder: vi.fn(), retryRecharge: vi.fn() }))
@@ -38,10 +40,16 @@ enableAutoUnmount(afterEach)
 beforeEach(() => { vi.clearAllMocks() })
 
 describe('manual payment display and actions', () => {
+  it('permits recovery after the server confirms the credit attempt expired', () => {
+    expect(canRetryRecharge({ ...order, status: 'RECHARGING' })).toBe(false)
+    expect(canRetryRecharge({ ...order, status: 'RECHARGING', manual_lease_expired: true })).toBe(true)
+    expect(canRetryRecharge({ ...order, manual_lease_expired: true })).toBe(false)
+    expect(canRetryRecharge({ ...order, status: 'FAILED', manual: false })).toBe(false)
+  })
   it('limits external references to admin details and retains online refund actions', async () => {
     admin.getOrders.mockResolvedValue({ data: { items: [
       order, { ...order, id: 10, manual: false, payment_type: 'alipay', fee_amount: undefined },
-      { ...order, id: 11, status: 'PAID' }, { ...order, id: 12, status: 'FAILED' }
+      { ...order, id: 11, status: 'PAID' }, { ...order, id: 12, status: 'FAILED', paid_at: order.created_at }
     ] } })
     admin.getOrder.mockResolvedValueOnce({ data: { order } })
     const w = mount(AdminOrdersView, { global })
@@ -60,6 +68,22 @@ describe('manual payment display and actions', () => {
     await flushPromises()
     expect(w.text()).toContain('CONFIDENTIAL-TRX-9')
     expect(w.text()).not.toContain('payment.admin.expiresAt')
+  })
+
+  it('shows the local order number and an explicit empty reference in both admin details', async () => {
+    const local = { ...order, payment_trade_no: undefined, out_trade_no: 'LOCAL-ORDER-9' }
+    admin.getOrders.mockResolvedValueOnce({ data: { items: [local] } })
+    admin.getOrder.mockResolvedValueOnce({ data: { order: local } })
+    const w = mount(AdminOrdersView, { global })
+    await flushPromises()
+    await w.get('#row-9 button').trigger('click')
+    await flushPromises()
+    const details = mount(AdminOrderDetail, { props: { show: true, order: local }, global })
+    for (const view of [w, details]) {
+      expect(view.text()).toContain('LOCAL-ORDER-9')
+      expect(view.text()).toContain('payment.admin.manual.notProvided')
+      expect(view.text()).not.toContain('payment.admin.expiresAt')
+    }
   })
 
   it('shares only public payment fields with the user receipt', () => {

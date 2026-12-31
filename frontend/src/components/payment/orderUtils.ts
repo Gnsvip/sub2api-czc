@@ -12,7 +12,9 @@ export function isManualOrder(order: PaymentOrder): boolean {
 }
 
 export function canRetryRecharge(order: PaymentOrder): boolean {
-  return order.status === 'FAILED' || (order.status === 'PAID' && isManualOrder(order))
+  if (order.status === 'FAILED') return !!order.paid_at
+  if (!isManualOrder(order)) return false
+  return order.status === 'PAID' || (order.status === 'RECHARGING' && order.manual_lease_expired === true)
 }
 
 const STATUS_BADGE_MAP: Record<string, string> = {

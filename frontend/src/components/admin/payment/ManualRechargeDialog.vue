@@ -68,16 +68,22 @@
         </div>
         <p v-if="amount && !validAmount" class="text-xs text-red-600 dark:text-red-400">{{ t('payment.admin.manual.invalidAmount') }}</p>
         <label class="block font-medium">
-          {{ t('payment.admin.manual.tradeNo') }}
+          {{ t('payment.admin.manual.optionalTrade') }}
           <input id="manual-trade" v-model="trade" type="text" class="input mt-1" autocomplete="off" spellcheck="false"
-            :placeholder="t('payment.admin.manual.tradeHint')" :aria-invalid="!!trade && !validTrade" />
+            :placeholder="t(method === 'bank_transfer' ? 'payment.admin.manual.bankHint' : 'payment.admin.manual.tradeHint')"
+            :aria-invalid="!validTrade" />
         </label>
         <p v-if="trade && !validTrade" class="text-xs text-red-600 dark:text-red-400">{{ t('payment.admin.manual.invalidTrade') }}</p>
       </template>
       <dl v-else class="space-y-2">
         <div class="flex justify-between gap-4"><dt>{{ t('payment.orders.paymentMethod') }}</dt><dd>{{ t('payment.methods.' + method) }}</dd></div>
-        <div class="flex justify-between gap-4"><dt class="shrink-0">{{ t('payment.admin.manual.tradeNo') }}</dt><dd class="break-all text-right font-mono">{{ trade.trim() }}</dd></div>
+        <div v-if="trade.trim()" class="flex justify-between gap-4"><dt class="shrink-0">{{ t('payment.admin.manual.tradeNo') }}</dt><dd class="break-all text-right font-mono">{{ trade.trim() }}</dd></div>
       </dl>
+      <p v-if="!trade.trim()" :class="review
+        ? 'rounded-lg bg-amber-50 p-3 text-amber-800 dark:bg-amber-900/20 dark:text-amber-300'
+        : 'text-xs text-gray-500 dark:text-gray-400'">
+        {{ t('payment.admin.manual.noReference') }}
+      </p>
 
       <div aria-live="polite" class="rounded-xl bg-gray-50 p-4 dark:bg-dark-700">
         <dl v-if="quote" class="space-y-2 tabular-nums">
@@ -161,7 +167,9 @@ const review = ref(false)
 const received = ref(false)
 const submitting = ref(false)
 const submitError = ref('')
-let idempotencyKey = ''
+// Keep keys for this dialog only, including retries after returning to edit.
+// A new dialog can intentionally record another payment of the same amount.
+const submissionKeys = new Map<string, string>()
 
 const usd = (value: number) => currencySymbol('USD') + value.toFixed(2)
 const money = (value: number) => currencySymbol(quote.value?.currency) + value.toFixed(2)
@@ -169,7 +177,7 @@ const errorText = (error: unknown) => extractI18nErrorMessage(error, t, 'payment
 const validAmount = computed(() => /^\d+(\.\d{1,2})?$/.test(amount.value.trim()) && Number(amount.value) > 0 && Number.isFinite(Number(amount.value)))
 const validTrade = computed(() => {
   const value = trade.value.trim()
-  return value.length > 0 && Array.from(value).length <= 128 && !/[\s\p{C}]/u.test(value)
+  return Array.from(value).length <= 128 && !/[\s\p{C}]/u.test(value)
 })
 const quoteInput = computed<ManualRechargeRequest | null>(() => {
   if (!validAmount.value || selected.value?.status !== 'active') return null
@@ -259,7 +267,6 @@ function startReview() {
   review.value = true
   received.value = false
   submitError.value = ''
-  idempotencyKey = 'manual-recharge-' + (globalThis.crypto?.randomUUID?.() ?? Date.now() + '-' + Math.random().toString(36).slice(2))
 }
 
 function edit() {
@@ -278,11 +285,18 @@ async function submit() {
   submitting.value = true
   submitError.value = ''
   try {
-    const { data } = await adminPaymentAPI.createManualRecharge({
+    const request = {
       ...quoteInput.value, payment_trade_no: trade.value.trim(), quote_id: quote.value.quote_id
-    }, idempotencyKey)
+    }
+    const fingerprint = JSON.stringify(request)
+    let key = submissionKeys.get(fingerprint)
+    if (!key) {
+      key = 'manual-recharge-' + (globalThis.crypto?.randomUUID?.() ?? Date.now() + '-' + Math.random().toString(36).slice(2))
+      submissionKeys.set(fingerprint, key)
+    }
+    const { data } = await adminPaymentAPI.createManualRecharge(request, key)
     if (data.status === 'COMPLETED') {
-      appStore.showSuccess(t('payment.admin.manual.completed', { id: data.id, amount: usd(data.amount) }))
+      appStore.showSuccess(t('payment.admin.manual.completed', { id: data.out_trade_no || data.id, amount: usd(data.amount) }))
     } else {
       appStore.showError(t('payment.admin.manual.uncredited', { id: data.id }))
     }

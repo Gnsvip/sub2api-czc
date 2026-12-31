@@ -217,9 +217,6 @@ func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, trad
 	// cashier open after our local expiry, so late payments are normal.
 	c, err := s.recordGatewayPayment(ctx, o, tradeNo, paid, now)
 	if err != nil {
-		if infraerrors.Reason(err) == "DUPLICATE_TRADE_NO" {
-			s.writeAuditLog(ctx, o.ID, "MANUAL_RECHARGE_CONFLICT", pk, map[string]any{"reason": "payment already recorded manually"})
-		}
 		return fmt.Errorf("update to PAID: %w", err)
 	}
 	if c == 0 {
@@ -268,12 +265,31 @@ func (s *PaymentService) recordGatewayPayment(ctx context.Context, o *dbent.Paym
 	if err := lockPaymentReference(ctx, tx, number); err != nil {
 		return 0, err
 	}
-	exists, err := tx.PaymentOrder.Query().Where(paymentorder.OutTradeNoEQ(number)).Exist(ctx)
-	if err != nil {
+	manualID, err := tx.PaymentOrder.Query().Where(paymentorder.OutTradeNoEQ(number)).OnlyID(ctx)
+	if err != nil && !dbent.IsNotFound(err) {
 		return 0, err
 	}
-	if exists {
-		return 0, duplicateRechargeTrade()
+	if err == nil {
+		// The manual receipt owns this payment. Stop polling the duplicate
+		// order, keep it out of revenue and link it to the credit for review.
+		count, err := tx.PaymentOrder.Update().Where(paymentorder.IDEQ(o.ID), paymentorder.PaidAtIsNil(),
+			paymentorder.StatusIn(OrderStatusPending, OrderStatusCancelled, OrderStatusExpired)).
+			SetStatus(OrderStatusFailed).SetFailedAt(now).SetFailedReason("MANUAL_RECHARGE_CONFLICT").
+			SetPaymentTradeNo(tradeNo).Save(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if count > 0 {
+			detail, _ := json.Marshal(map[string]int64{"manual_order_id": manualID})
+			if err := tx.PaymentAuditLog.Create().SetOrderID(strconv.FormatInt(o.ID, 10)).
+				SetAction("MANUAL_RECHARGE_CONFLICT").SetOperator("system").SetDetail(string(detail)).Exec(ctx); err != nil {
+				return 0, err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return 0, err
+		}
+		return 0, ErrManualRechargeConflict
 	}
 	count, err := update(tx.Client())
 	if err != nil {
@@ -291,6 +307,9 @@ func (s *PaymentService) alreadyProcessed(ctx context.Context, o *dbent.PaymentO
 	case OrderStatusCompleted, OrderStatusRefunded:
 		return nil
 	case OrderStatusFailed, OrderStatusPaid, OrderStatusRecharging:
+		if cur.Status == OrderStatusFailed && cur.PaidAt == nil {
+			return nil
+		}
 		return s.executeFulfillment(ctx, o.ID)
 	default:
 		return nil
@@ -370,6 +389,9 @@ func (s *PaymentService) ExecuteBalanceFulfillment(ctx context.Context, oid int6
 func (s *PaymentService) acquirePaymentFulfillmentLease(ctx context.Context, o *dbent.PaymentOrder) (*paymentFulfillmentLease, error) {
 	if o == nil {
 		return nil, infraerrors.BadRequest("INVALID_STATUS", "nil payment order")
+	}
+	if o.Status == OrderStatusFailed && psStringValue(o.FailedReason) == "MANUAL_RECHARGE_CONFLICT" {
+		return nil, ErrManualRechargeConflict
 	}
 
 	now := time.Now().UTC().Truncate(time.Microsecond)

@@ -1913,19 +1913,27 @@ export interface CodexLongSessionSettings {
   groups: Record<string, CodexLongSessionPolicy>;
 }
 
-export type CodexLongSessionMetric =
+type CodexLongSessionBaseMetric =
   | "requests" | "large_requests" | "soft_candidates" | "soft_hints"
   | "rejected_413" | "upstream_413" | "duplicates" | "busy" | "ws_rejected" | "ws_message_bytes"
   | "raw_bytes" | "decoded_bytes" | "history_image_bytes" | "forwarded_bytes"
-  | "history_images_reduced" | "history_images_saved_bytes" | "forward_busy" | "forward_too_large"
-  | "forward_auto_mib" | "forward_inflight_bytes" | "forward_user_busy"
+  | "history_images_reduced" | "history_images_saved_bytes"
   | "transfer_before_bytes" | "transfer_saved_bytes" | "transfer_compressed" | "transfer_415"
   | "delta_hit" | "delta_skip" | "delta_fallback" | "delta_failed" | "delta_saved_bytes"
   | "compact_attempts" | "compact_success" | "compact_failed"
   | "compact_before_bytes" | "compact_after_bytes" | "compact_pairs"
   | "avg_read_ms" | "avg_decode_ms" | "avg_queue_ms" | "avg_upload_ms" | "avg_first_ms" | "avg_compress_ms";
 
-export type CodexLongSessionMetrics = Record<CodexLongSessionMetric, number> &
+type CodexForwardingMetric =
+  | "forward_auto_mib" | "forward_inflight_bytes" | "forward_available_bytes"
+  | "forward_busy" | "forward_global_busy" | "forward_user_busy" | "forward_too_large"
+  | "forward_queue_depth" | "forward_waited" | "forward_admitted_after_wait"
+  | "forward_wait_timeout" | "forward_wait_canceled" | "forward_queue_full";
+
+export type CodexLongSessionMetric = CodexLongSessionBaseMetric | CodexForwardingMetric;
+
+export type CodexLongSessionMetrics = Record<CodexLongSessionBaseMetric, number> &
+  Partial<Record<CodexForwardingMetric, number>> &
   Record<"read_samples" | "decode_samples" | "queue_samples" | "upload_samples" | "first_samples" | "compress_samples", number> & {
   failures: Record<string, number>;
 };

@@ -21,6 +21,9 @@
             <dd class="whitespace-nowrap tabular-nums" :data-testid="key">{{ format(key) }}</dd>
           </div>
         </dl>
+        <p v-if="name === 'forwarding' || name === 'forwardQueue'" class="mt-3 text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+          {{ t('admin.settings.codexLongSession.' + name + 'Hint') }}
+        </p>
       </section>
       <section v-if="Object.keys(metrics.failures ?? {}).length" class="text-sm lg:col-span-2">
         <h4 class="font-medium">{{ t('admin.settings.codexLongSession.failures') }}</h4>
@@ -48,14 +51,22 @@ const loading = ref(false)
 const failed = ref(false)
 type Metric = CodexLongSessionMetric | 'compact_rate'
 const sections = {
-  traffic: ['requests', 'large_requests', 'soft_candidates', 'soft_hints', 'rejected_413', 'upstream_413', 'ws_rejected', 'duplicates', 'busy'],
-  transfer: ['raw_bytes', 'decoded_bytes', 'ws_message_bytes', 'history_image_bytes', 'forwarded_bytes', 'transfer_before_bytes', 'transfer_saved_bytes', 'transfer_compressed', 'transfer_415'],
   forwarding: [
-    'forward_auto_mib', 'forward_inflight_bytes', 'forward_busy', 'forward_user_busy', 'forward_too_large',
-    'history_images_reduced', 'history_images_saved_bytes'
+    'forward_auto_mib', 'forward_inflight_bytes', 'forward_available_bytes',
+    'forward_busy', 'forward_global_busy', 'forward_user_busy', 'forward_too_large'
+  ],
+  forwardQueue: [
+    'forward_queue_depth', 'forward_waited', 'forward_admitted_after_wait',
+    'forward_wait_timeout', 'forward_wait_canceled', 'forward_queue_full'
+  ],
+  traffic: ['requests', 'large_requests', 'soft_candidates', 'soft_hints', 'rejected_413', 'upstream_413', 'ws_rejected', 'duplicates', 'busy'],
+  transfer: [
+    'raw_bytes', 'decoded_bytes', 'ws_message_bytes', 'history_image_bytes',
+    'history_images_reduced', 'history_images_saved_bytes', 'forwarded_bytes'
   ],
   timing: ['avg_read_ms', 'avg_decode_ms', 'avg_queue_ms', 'avg_upload_ms', 'avg_compress_ms', 'avg_first_ms'],
   compaction: ['compact_attempts', 'compact_success', 'compact_failed', 'compact_rate', 'compact_pairs', 'compact_before_bytes', 'compact_after_bytes'],
+  compression: ['transfer_before_bytes', 'transfer_saved_bytes', 'transfer_compressed', 'transfer_415'],
   delta: ['delta_hit', 'delta_skip', 'delta_fallback', 'delta_failed', 'delta_saved_bytes']
 } satisfies Record<string, Metric[]>
 
@@ -78,9 +89,12 @@ function format(key: Metric) {
     return completed ? (100 * data.compact_success / completed).toFixed(1) + '%' : '—'
   }
   const value = data[key]
-  if (!Number.isFinite(value) || ((key === 'compact_before_bytes' || key === 'compact_after_bytes') && !data.compact_pairs)) return '—'
+  if (value === undefined || !Number.isFinite(value)) return '—'
+  if ((key === 'compact_before_bytes' || key === 'compact_after_bytes') && !data.compact_pairs) return '—'
   if (key === 'forward_auto_mib') return value ? value.toLocaleString() + ' MiB' : t('admin.settings.codexLongSession.autoPaused')
-  if (key === 'forward_inflight_bytes') return (value / 1048576).toLocaleString(undefined, { maximumFractionDigits: 2 }) + ' MiB'
+  if (key === 'forward_inflight_bytes' || key === 'forward_available_bytes') {
+    return (value / 1048576).toLocaleString(undefined, { maximumFractionDigits: 2 }) + ' MiB'
+  }
   if (key.endsWith('_bytes')) return formatBytes(value)
   if (key in sampleCounts) {
     const count = data[sampleCounts[key as keyof typeof sampleCounts]]

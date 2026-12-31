@@ -67,7 +67,11 @@ func CodexLongSessionMetrics() map[string]any {
 	result["forward_auto_mib"] = autoMiB
 	inflight := codexForwardInFlight.Load()
 	result["forward_inflight_bytes"] = inflight
-	result["forward_available_bytes"] = max(int64(0), (autoMiB<<20)-inflight)
+	available := (autoMiB << 20) - inflight
+	if available < 0 {
+		available = 0
+	}
+	result["forward_available_bytes"] = available
 	result["forward_global_busy"] = codexTotals.counters["forward_busy"] - codexTotals.counters["forward_user_busy"]
 	for _, name := range []string{"forward_queue_depth", "forward_waited", "forward_admitted_after_wait", "forward_wait_timeout", "forward_queue_full", "forward_wait_canceled"} {
 		result[name] = codexTotals.counters[name]

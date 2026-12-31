@@ -184,7 +184,7 @@ func TestCodexForwardWaitBoundsAndResampling(t *testing.T) {
 			go func() { results <- a.admitForward(ctx, u, charge, 256<<20, true, 8<<20) }()
 		}
 		synctest.Wait()
-		require.Len(t, a.forwardQueue.users, 4)
+		require.Equal(t, 4, a.forwardQueue.count)
 		require.Equal(t, "queue_full", a.admitForward(ctx, 6, charge, 256<<20, true, 8<<20).reason)
 		require.Equal(t, "queue_full", a.admitForward(ctx, 2, charge, 256<<20, true, 8<<20).reason)
 		require.Equal(t, full+2, get("forward_queue_full"))
@@ -200,7 +200,7 @@ func TestCodexForwardWaitBoundsAndResampling(t *testing.T) {
 			require.Equal(t, "timeout", (<-results).reason)
 		}
 		require.Equal(t, timedOut+4, get("forward_wait_timeout"))
-		require.Empty(t, a.forwardQueue.users)
+		require.Zero(t, a.forwardQueue.count)
 		require.Zero(t, a.forwardQueue.bytes)
 
 		// A sampling refresh can also free a per-user share without a release.
@@ -209,7 +209,7 @@ func TestCodexForwardWaitBoundsAndResampling(t *testing.T) {
 		require.True(t, ok)
 		go func() { results <- a.admitForward(ctx, 9, charge, 64<<20, true, 8<<20) }()
 		synctest.Wait()
-		require.Contains(t, a.forwardQueue.users, int64(9))
+		require.Equal(t, 1, a.forwardQueue.count)
 		budget.Store(128)
 		time.Sleep(time.Second)
 		require.True(t, (<-results).admitted)
@@ -219,35 +219,33 @@ func TestCodexForwardWaitBoundsAndResampling(t *testing.T) {
 	})
 }
 
-func TestCodexForwardWaitUsersAndSlots(t *testing.T) {
+func TestCodexForwardWaitSameUserConcurrent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := newCodexAdmission()
 		const budget = 1024 << 20
-		ok, _ := a.reserveForward(1, budget, budget, false)
+		const charge = 32 << 20
+		a.autoBudgetMiB = func() int64 { return budget >> 20 }
+		ok, _ := a.reserveForward(1, budget, budget, true)
 		require.True(t, ok)
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		enroll := func(user int64) codexForwardDecision {
-			return a.admitForward(ctx, user, 32<<20, budget, false, 8<<20)
-		}
+		ctx := t.Context()
 		results := make(chan codexForwardDecision, 8)
-		go func() { results <- enroll(2) }()
-		synctest.Wait()
-		// More than enough bytes and slots, but one wait per user.
-		require.Equal(t, "queue_full", enroll(2).reason)
-		for id := int64(3); id <= 9; id++ {
-			go func() { results <- enroll(id) }()
-		}
-		synctest.Wait()
-		require.Len(t, a.forwardQueue.users, 8)
-		require.Equal(t, int64(64<<20), a.forwardQueue.bytes)
-		require.Equal(t, "queue_full", enroll(10).reason)
-		cancel()
 		for range 8 {
-			require.True(t, (<-results).canceled)
+			go func() { results <- a.admitForward(ctx, 2, charge, budget, true, 8<<20) }()
 		}
-		require.Empty(t, a.forwardQueue.users)
-		require.Zero(t, a.forwardQueue.bytes)
+		synctest.Wait()
+		require.Equal(t, 8, a.forwardQueue.count)
+		require.Equal(t, int64(64<<20), a.forwardQueue.bytes)
+		require.Equal(t, "queue_full", a.admitForward(ctx, 3, charge, budget, true, 8<<20).reason)
 		a.releaseForward(1, budget)
+		for range 8 {
+			require.True(t, (<-results).admitted)
+		}
+		require.Zero(t, a.forwardQueue.count)
+		require.Zero(t, a.forwardQueue.bytes)
+		require.Equal(t, int64(8*charge), a.forwardByUser[2])
+		for range 8 {
+			a.releaseForward(2, charge)
+		}
+		require.Zero(t, a.forwardBytes)
 	})
 }

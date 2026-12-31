@@ -20,7 +20,7 @@ const (
 // All fields are protected by codexAdmission.mu, shared across groups and aliases.
 // The signal carries no grant. Every waiter must pass both live limits again.
 type codexForwardQueue struct {
-	users   map[int64]struct{}
+	count   int
 	bytes   int64
 	changed chan struct{}
 }
@@ -70,7 +70,7 @@ func (a *codexAdmission) admitForward(ctx context.Context, user, charge, budget 
 	defer func() {
 		if timer != nil {
 			timer.Stop()
-			delete(q.users, user)
+			q.count--
 			q.bytes -= waitBytes
 			service.RecordCodexForwardQueue(outcome)
 		}
@@ -100,16 +100,14 @@ func (a *codexAdmission) admitForward(ctx context.Context, user, charge, budget 
 				d.reason = "no_wait"
 				return
 			}
-			_, waiting := q.users[user]
-			if waiting || len(q.users) >= codexForwardMaxWaiting || waitBytes > min(budget/8, int64(codexForwardMaxWaitingBytes))-q.bytes {
+			// These are instance memory safeguards. User concurrency stays
+			// with the existing gateway admission policy.
+			if q.count >= codexForwardMaxWaiting || waitBytes > min(budget/8, int64(codexForwardMaxWaitingBytes))-q.bytes {
 				d.reason = "queue_full"
 				service.RecordCodexForwardQueue(service.CodexForwardQueueFull)
 				return
 			}
-			if q.users == nil {
-				q.users = make(map[int64]struct{})
-			}
-			q.users[user] = struct{}{}
+			q.count++
 			q.bytes += waitBytes
 			service.RecordCodexForwardQueue(service.CodexForwardQueued)
 			deadline = time.Now().Add(codexForwardMaxWait)

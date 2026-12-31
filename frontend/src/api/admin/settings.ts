@@ -1930,10 +1930,12 @@ type CodexForwardingMetric =
   | "forward_queue_depth" | "forward_waited" | "forward_admitted_after_wait"
   | "forward_wait_timeout" | "forward_wait_canceled" | "forward_queue_full";
 
-export type CodexLongSessionMetric = CodexLongSessionBaseMetric | CodexForwardingMetric;
+type CodexRecoveryMetric = "recovery_admitted" | "recovery_busy" | "early_413";
+
+export type CodexLongSessionMetric = CodexLongSessionBaseMetric | CodexForwardingMetric | CodexRecoveryMetric;
 
 export type CodexLongSessionMetrics = Record<CodexLongSessionBaseMetric, number> &
-  Partial<Record<CodexForwardingMetric, number>> &
+  Partial<Record<CodexForwardingMetric | CodexRecoveryMetric, number>> &
   Record<"read_samples" | "decode_samples" | "queue_samples" | "upload_samples" | "first_samples" | "compress_samples", number> & {
   failures: Record<string, number>;
 };

@@ -251,20 +251,20 @@
           <div class="flex items-stretch gap-2">
             <span
               class="w-1 shrink-0 rounded-full"
-              :class="row.first_token_ms != null
-                ? ['bg-gradient-to-b from-40% to-60%', LATENCY_BAR_FROM_CLASSES[firstTokenSeverity(row.first_token_ms)], LATENCY_BAR_TO_CLASSES[durationSeverity(row.duration_ms ?? 0)]]
-                : LATENCY_BAR_CLASSES[durationSeverity(row.duration_ms ?? 0)]"
+              :class="latencyBar(row)"
               aria-hidden="true"
             ></span>
-            <div class="grid grid-cols-[max-content_max-content] items-baseline gap-x-2 gap-y-0.5 text-xs">
-              <span class="text-gray-400 dark:text-gray-500">{{ t('usage.latencyFirstToken') }}</span>
-              <span v-if="row.first_token_ms != null" class="font-medium tabular-nums" :class="LATENCY_TEXT_CLASSES[firstTokenSeverity(row.first_token_ms)]">{{ formatDuration(row.first_token_ms) }}</span>
-              <span v-else class="text-gray-400 dark:text-gray-500">-</span>
-              <span class="text-gray-400 dark:text-gray-500">{{ t('usage.latencyDuration') }}</span>
-              <span class="font-medium tabular-nums" :class="LATENCY_TEXT_CLASSES[durationSeverity(row.duration_ms ?? 0)]">{{ formatDuration(row.duration_ms) }}</span>
-              <span class="text-gray-400 dark:text-gray-500" :title="t('usage.outputTpsHint')">{{ t('usage.outputTps') }}</span>
-              <span data-testid="output-tps" class="font-medium tabular-nums text-gray-700 dark:text-gray-300">{{ formatUsageOutputRate(row) }}</span>
-            </div>
+            <dl class="grid grid-cols-[max-content_max-content] items-baseline gap-x-1.5 gap-y-0.5 whitespace-nowrap text-left text-xs text-gray-400 sm:gap-x-2 dark:text-gray-500">
+              <template v-for="metric in usageMetrics(row)" :key="metric.id">
+                <dt class="cursor-help" :title="metric.hint">{{ metric.label }}</dt>
+                <dd
+                  :data-testid="metric.id"
+                  :title="metric.hint"
+                  class="font-medium tabular-nums"
+                  :class="metric.value !== '—' && metric.color"
+                >{{ metric.value }}</dd>
+              </template>
+            </dl>
           </div>
         </template>
 
@@ -572,6 +572,7 @@ import {
   LATENCY_TEXT_CLASSES,
   durationSeverity,
   firstTokenSeverity,
+  formatUsageCacheHitRate,
   formatUsageOutputRate,
 } from '@/utils/latencyHealth'
 import {
@@ -764,15 +765,60 @@ const formatUserAgent = (ua: string): string => {
   return ua
 }
 
+const validTime = (ms: number | null | undefined): ms is number => ms != null && Number.isFinite(ms) && ms >= 0
+
+const latencyBar = ({ first_token_ms: first, duration_ms: total }: AdminUsageLog) => {
+  if (!validTime(first)) {
+    return validTime(total) ? LATENCY_BAR_CLASSES[durationSeverity(total)] : 'bg-gray-300 dark:bg-dark-600'
+  }
+  if (!validTime(total)) return LATENCY_BAR_CLASSES[firstTokenSeverity(first)]
+  return [
+    'bg-gradient-to-b from-40% to-60%',
+    LATENCY_BAR_FROM_CLASSES[firstTokenSeverity(first)],
+    LATENCY_BAR_TO_CLASSES[durationSeverity(total)],
+  ]
+}
+
 // 超过 1 分钟简化为 "Xm Ys"，免去人工换算（超过 1 小时再进位为 "Xh Ym"）
 const formatDuration = (ms: number | null | undefined): string => {
-  if (ms == null) return '-'
+  if (!validTime(ms)) return '—'
   if (ms < 1000) return `${ms}ms`
   if (ms < 60_000) return `${(ms / 1000).toFixed(2)}s`
   const totalSec = Math.round(ms / 1000)
   if (totalSec < 3600) return `${Math.floor(totalSec / 60)}m ${totalSec % 60}s`
   return `${Math.floor(totalSec / 3600)}h ${Math.floor((totalSec % 3600) / 60)}m`
 }
+
+const usageMetrics = (row: AdminUsageLog) => [
+  {
+    id: 'server-first-token',
+    label: t('usage.latencyFirstToken'),
+    hint: t('usage.latencyFirstTokenHint'),
+    value: formatDuration(row.first_token_ms),
+    color: LATENCY_TEXT_CLASSES[firstTokenSeverity(row.first_token_ms ?? 0)],
+  },
+  {
+    id: 'server-duration',
+    label: t('usage.latencyDuration'),
+    hint: t('usage.latencyDurationHint'),
+    value: formatDuration(row.duration_ms),
+    color: LATENCY_TEXT_CLASSES[durationSeverity(row.duration_ms ?? 0)],
+  },
+  {
+    id: 'output-tps',
+    label: t('usage.outputTps'),
+    hint: t('usage.outputTpsHint'),
+    value: formatUsageOutputRate(row),
+    color: LATENCY_TEXT_CLASSES.good,
+  },
+  {
+    id: 'cache-hit-rate',
+    label: t('usage.cacheHitRate'),
+    hint: t('usage.cacheHitRateHint'),
+    value: formatUsageCacheHitRate(row),
+    color: LATENCY_TEXT_CLASSES.good,
+  },
+]
 
 // 浮层默认放在图标右侧，放不下时翻到左侧或贴视口边缘（见 getTooltipPosition）
 const placeTooltip = async (

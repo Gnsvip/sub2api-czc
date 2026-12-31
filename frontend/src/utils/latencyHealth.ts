@@ -81,5 +81,15 @@ export const formatUsageOutputRate = (row: Pick<UsageLog,
     || durationMs == null || !Number.isFinite(durationMs) || durationMs <= 0) {
     return '—'
   }
-  return `${(outputTokens * 1000 / durationMs).toFixed(1)} tok/s`
+  return `${(outputTokens * 1000 / durationMs).toFixed(1)} /s`
+}
+
+// 与 Token 用量趋势图口径一致，缓存创建已汇总各时长的写入量。
+export const formatUsageCacheHitRate = (row: Pick<UsageLog,
+  'input_tokens' | 'cache_creation_tokens' | 'cache_read_tokens'
+>): string => {
+  const { input_tokens: input, cache_creation_tokens: created, cache_read_tokens: read } = row
+  if (![input, created, read].every(value => Number.isFinite(value) && value >= 0)) return '—'
+  const total = input + created + read
+  return total > 0 ? `${(read / total * 100).toFixed(1)}%` : '—'
 }

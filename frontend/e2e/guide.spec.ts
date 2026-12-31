@@ -646,6 +646,88 @@ test('admin dashboard cards follow the selected model usage interval', async ({ 
   await page.screenshot({ path: info.outputPath('dashboard-7d.png'), fullPage: true, animations: 'disabled' })
 })
 
+test('CC Switch prefers the authenticated local installer and only falls back on transfer failures', async ({ page }) => {
+  const settings = { ...publicSettings, site_name: 'Example', backend_mode_enabled: false, white_label_enabled: true }
+  const user = { id: 71, username: 'preview', email: 'preview@example.test', role: 'user', balance: 20, status: 'active' }
+  await page.addInitScript(({ settings, user }) => {
+    localStorage.setItem('auth_token', 'browser-test-token')
+    localStorage.setItem('auth_user', JSON.stringify(user))
+    localStorage.setItem('user_guide_71_user_v4_interactive', 'true')
+    localStorage.setItem('sub2api_locale', 'zh')
+    Object.defineProperty(window, '__APP_CONFIG__', { value: settings, writable: true, configurable: true })
+  }, { settings, user })
+  const filename = 'CC-Switch-v5.2.3-Windows.msi'
+  const official = `https://dl.ccswitch.io/v5.2.3/${filename}`
+  const body = 'synthetic installer'
+  let mode = 'ready'
+  let ready!: () => void
+  const pending = new Promise<void>(resolve => { ready = resolve })
+  let localRequests = 0
+  let remoteRequests = 0
+  await page.route('**/*', async route => {
+    const request = route.request()
+    const { hostname, pathname, searchParams } = new URL(request.url())
+    if (request.url() === official) {
+      remoteRequests++
+      expect(request.headers().authorization).toBeUndefined()
+      expect(request.headers().referer).toBeUndefined()
+      return route.fulfill({ status: 200, contentType: 'application/x-msi', body })
+    }
+    if (hostname !== '127.0.0.1' && hostname !== 'localhost') return route.abort()
+    if (pathname.endsWith('/setup/status')) return json(route, { code: 0, data: { needs_setup: false } })
+    if (!pathname.startsWith('/api/v1/')) return route.continue()
+    if (pathname.endsWith('/user/cc-switch/download/windows-x64')) {
+      localRequests++
+      expect(request.headers().authorization).toBe('Bearer browser-test-token')
+      expect(searchParams.get('version')).toBe('5.2.3')
+      expect(request.url()).not.toContain('browser-test-token')
+      if (mode === 'ready') await pending
+      if (mode === 'offline') return route.abort('connectionreset')
+      if (mode === 'missing') return route.fulfill({ status: 404 })
+      if (mode === 'disabled') return route.fulfill({ status: 409 })
+      return route.fulfill({ status: 200, contentType: 'application/octet-stream', body: mode === 'short' ? 'partial' : body })
+    }
+    const data: Record<string, unknown> = {
+      'settings/public': settings, 'auth/me': { ...user, run_mode: 'standard' },
+      'announcements': [], 'subscriptions/active': [], 'pelican-tests/visibility': { visible: false },
+      'user/cc-switch/installers': { version: '', downloads: {}, local: { 'windows-x64': { version: '5.2.3', size: body.length } } },
+    }
+    return json(route, { code: 0, data: data[pathname.slice('/api/v1/'.length)] ?? {} })
+  })
+  await page.goto('/connect')
+  const system = page.getByRole('combobox', { name: '选择电脑系统' })
+  await system.selectOption('windows-x64')
+  const button = page.getByTestId('cc-switch-download')
+  await expect(page.getByText('本站 v5.2.3', { exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'GitHub 备用下载' })).toHaveAttribute(
+    'href', `https://github.com/farion1231/cc-switch/releases/download/v5.2.3/${filename}`
+  )
+  await button.click()
+  await expect(button).toBeDisabled()
+  await expect(button).toContainText('下载中')
+  await expect(system).toBeDisabled()
+  const saved = page.waitForEvent('download')
+  ready()
+  const file = await saved
+  expect(file.suggestedFilename()).toBe(filename)
+  expect(file.url()).toMatch(/^blob:/)
+  expect(await file.failure()).toBeNull()
+  expect(localRequests).toBe(1)
+  expect(remoteRequests).toBe(0)
+  for (const failure of ['short', 'missing', 'offline']) {
+    mode = failure
+    const [fallback] = await Promise.all([page.waitForEvent('download'), button.click()])
+    expect(fallback.url()).toBe(official)
+    expect(await fallback.failure()).toBeNull()
+  }
+  mode = 'disabled'
+  await button.click()
+  await expect(button).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'GitHub 备用下载' })).toHaveCount(0)
+  expect(localRequests).toBe(5)
+  expect(remoteRequests).toBe(3)
+})
+
 test('console switches between single pages and retains appearance and read states', async ({ page, context }, info) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   const settings = { ...publicSettings, site_name: 'Example', site_logo: '/logo.svg', backend_mode_enabled: false, payment_enabled: true,
@@ -733,7 +815,7 @@ test('console switches between single pages and retains appearance and read stat
   await expect(page.locator('main')).toContainText('脱敏摘要')
   await go('/connect')
   await expect(page.locator('main details')).toHaveCount(1)
-  await expect(page.locator('main')).toContainText('使用 CC Switch 4.0.64 及以上版本，请先在「应用」中启用 Codex。')
+  await expect(page.getByText('使用 CC Switch 4.0.64 及以上版本，请先在「应用」中启用 Codex。', { exact: true })).toHaveClass(/text-amber-700/)
   const example = page.getByRole('button', { name: '查看示意图', exact: true })
   const exampleImage = page.locator('main figure img')
   await expect(example).toHaveAttribute('aria-expanded', 'false')
@@ -783,6 +865,8 @@ test('console switches between single pages and retains appearance and read stat
   await expect(panel).toBeVisible()
   await expect(panel).toContainText('标准保护')
   await expect(panel.locator('p')).toHaveCount(2)
+  await expect(panel.locator('p').first()).toHaveClass(/text-amber-700/)
+  await expect(panel.locator('p').last()).not.toHaveClass(/text-amber-700/)
   await expect(panel.locator('code')).toHaveText('chrome://settings/security')
   await expect(panel.locator('a')).toHaveCount(0)
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)

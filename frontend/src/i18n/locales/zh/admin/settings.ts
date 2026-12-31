@@ -985,7 +985,21 @@ export default {
         ccSwitchDownload: '显示 CC Switch 下载',
         ccSwitchDownloadHint: '在「接入教程」中显示下载入口，不影响一键导入。',
         ccSwitchDownloadUrl: '自定义下载地址（可选）',
-        ccSwitchDownloadUrlHint: '留空时自动获取官网最新版，并提供 GitHub 备用下载。填写后，所有系统共用这个地址。',
+        ccSwitchDownloadUrlHint: '留空时优先下载本站安装包，失败时尝试官网，并保留 GitHub 备用下载。填写后，所有系统只使用这个地址，本站停止同步。',
+        ccSwitchCache: {
+          title: '本站安装包',
+          schedule: '每 6 小时检查一次官方稳定版，校验通过后自动更新。',
+          saveFirst: '保存设置后，本站将自动同步安装包。',
+          check: '检查更新',
+          redownload: '重新下载',
+          ready: '已就绪 {count}/{total}',
+          lastCheck: '上次检查',
+          missing: '暂无安装包',
+          refreshing: '正在检查并同步安装包…',
+          failed: '上次同步未全部成功，已校验的安装包仍可下载。',
+          unavailable: '暂时无法获取同步状态，请刷新重试。',
+          inactive: '本站安装包同步已停用。'
+        },
         ccSwitchDownloadUrlInvalid: '请输入有效的 HTTPS 地址，不能包含用户名、密码、空白字符或反斜杠。'
       },
       purchase: {

@@ -1,7 +1,7 @@
 <template>
   <div class="max-w-xl text-xs leading-5 text-gray-600 dark:text-dark-200">
     <p>
-      {{ t('consoleGuide.codexEnableHint') }}
+      <span class="font-semibold text-amber-700 dark:text-amber-300">{{ t('consoleGuide.codexEnableHint') }}</span>
       <button
         type="button"
         class="inline-flex items-center gap-0.5 whitespace-nowrap rounded font-medium text-primary-700 hover:underline focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-primary-300"

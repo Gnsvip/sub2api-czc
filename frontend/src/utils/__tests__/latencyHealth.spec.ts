@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { durationSeverity, firstTokenSeverity, formatUsageOutputRate } from '../latencyHealth'
+import { durationSeverity, firstTokenSeverity, formatUsageCacheHitRate, formatUsageOutputRate } from '../latencyHealth'
 
 describe('latencyHealth', () => {
   it('classifies first-token latency at 10s/30s/60s boundaries', () => {
@@ -35,12 +35,12 @@ describe('formatUsageOutputRate', () => {
 
   it.each(['sync', 'stream', 'ws_v2', 'cyber', undefined] as const)(
     'uses total duration for %s requests', (request_type) => {
-      expect(formatUsageOutputRate({ ...row, request_type })).toBe('50.0 tok/s')
+      expect(formatUsageOutputRate({ ...row, request_type })).toBe('50.0 /s')
     }
   )
 
   it('rounds to one decimal place', () => {
-    expect(formatUsageOutputRate({ ...row, output_tokens: 101, duration_ms: 3000 })).toBe('33.7 tok/s')
+    expect(formatUsageOutputRate({ ...row, output_tokens: 101, duration_ms: 3000 })).toBe('33.7 /s')
   })
 
   it.each([null, 0, -1, NaN, Infinity])('does not invent a rate for duration %s', (duration_ms) => {
@@ -59,5 +59,28 @@ describe('formatUsageOutputRate', () => {
     { request_type: 'unknown' as const },
   ])('omits non-text or unknown request rates: %j', (fields) => {
     expect(formatUsageOutputRate({ ...row, ...fields })).toBe('—')
+  })
+})
+
+describe('formatUsageCacheHitRate', () => {
+  it('counts cache writes once and excludes output tokens', () => {
+    const row = {
+      input_tokens: 10, cache_creation_tokens: 5, cache_read_tokens: 985,
+      cache_creation_5m_tokens: 2, cache_creation_1h_tokens: 3, output_tokens: 362,
+    }
+    expect(formatUsageCacheHitRate(row)).toBe('98.5%')
+  })
+
+  it.each([
+    [1, 0, 0, '0.0%'],
+    [0, 1, 0, '0.0%'],
+    [0, 0, 1, '100.0%'],
+    [1, 0, 2, '66.7%'],
+    [0, 0, 0, '—'],
+    [-1, 0, 2, '—'],
+    [1, NaN, 0, '—'],
+    [1, 0, Infinity, '—'],
+  ] as const)('formats input %s, writes %s, reads %s as %s', (input_tokens, cache_creation_tokens, cache_read_tokens, expected) => {
+    expect(formatUsageCacheHitRate({ input_tokens, cache_creation_tokens, cache_read_tokens })).toBe(expected)
   })
 })

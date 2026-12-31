@@ -19,10 +19,21 @@ var codexTotals = struct {
 	failures map[string]int64
 }{counters: map[string]int64{}, failures: map[string]int64{}}
 
+var codexForwardInFlight atomic.Int64
+
+// AddCodexForwardInFlight tracks reserved bytes, not measured RSS.
+func AddCodexForwardInFlight(delta int64) {
+	codexForwardInFlight.Add(delta)
+}
+
 func CodexLongSessionMetrics() map[string]any {
+	autoMiB := CodexAutoForwardBudgetMiB()
 	codexTotals.Lock()
 	defer codexTotals.Unlock()
 	result := make(map[string]any)
+	result["forward_auto_mib"] = autoMiB
+	result["forward_inflight_bytes"] = codexForwardInFlight.Load()
+	result["forward_user_busy"] = codexTotals.counters["forward_user_busy"]
 	for _, name := range []string{"requests", "large_requests", "soft_candidates", "soft_hints", "rejected_413", "upstream_413", "duplicates", "busy", "raw_bytes", "decoded_bytes", "history_image_bytes", "forwarded_bytes", "transfer_before_bytes", "transfer_saved_bytes", "transfer_compressed", "transfer_415", "delta_hit", "delta_skip", "delta_fallback", "delta_failed", "delta_saved_bytes", "compact_attempts", "compact_success", "compact_failed", "compact_before_bytes", "compact_after_bytes", "compact_pairs", "ws_message_bytes", "ws_rejected", "history_images_reduced", "history_images_saved_bytes", "forward_busy", "forward_too_large"} {
 		result[name] = codexTotals.counters[name]
 	}
@@ -109,7 +120,7 @@ func RecordCodexDelta(ctx context.Context, outcome string, before, after int64) 
 
 type CodexIngressSample struct {
 	ImagesReduced, ImageSavings                                               int64
-	ForwardBusy, ForwardTooLarge                                              bool
+	ForwardBusy, ForwardUserBusy, ForwardTooLarge                             bool
 	Raw, Decoded, HistoryImages                                               int64
 	Read, Decode                                                              time.Duration
 	Large, Soft, Hint, Duplicate, Busy, Rejected, WebSocket, Compact, Success bool
@@ -125,6 +136,9 @@ func (s CodexIngressSample) Record(c *gin.Context) {
 	m["history_images_saved_bytes"] += s.ImageSavings
 	if s.ForwardBusy {
 		m["forward_busy"]++
+		if s.ForwardUserBusy {
+			m["forward_user_busy"]++
+		}
 	}
 	if s.ForwardTooLarge {
 		m["forward_too_large"]++

@@ -69,15 +69,30 @@
             </p>
           </div>
           <div>
-            <label class="flex min-h-10 items-center justify-between gap-3 text-sm">
+            <div class="flex min-h-10 items-center justify-between gap-3 text-sm">
+              <span>{{ t('admin.settings.codexLongSession.autoBudget') }}</span>
+              <Toggle
+                :model-value="!!row.policy.forward_budget_auto"
+                :aria-label="t('admin.settings.codexLongSession.autoBudget')"
+                :disabled="!row.policy.forward_budget_auto && !validBudget(row.policy)"
+                data-testid="forward_budget_auto"
+                @update:model-value="setAutoBudget(row.policy, $event)"
+              />
+            </div>
+            <p class="input-hint">{{ t('admin.settings.codexLongSession.budgetHint') }}</p>
+            <p v-if="row.policy.forward_budget_auto" class="input-hint">
+              {{ t('admin.settings.codexLongSession.autoBudgetHint') }}
+            </p>
+            <label class="mt-2 flex min-h-10 items-center justify-between gap-3 text-sm">
               {{ t('admin.settings.codexLongSession.forwardBudget') }}
               <input
                 v-model.number="row.policy.forward_budget_mib" type="number" min="0" max="65536" step="1"
-                class="input max-w-28 tabular-nums" data-testid="forward_budget_mib"
+                class="input max-w-28 tabular-nums disabled:opacity-50" data-testid="forward_budget_mib"
+                :disabled="row.policy.forward_budget_auto"
                 :aria-invalid="!validBudget(row.policy)" @keydown.enter.prevent
               />
             </label>
-            <p class="input-hint">{{ t('admin.settings.codexLongSession.budgetHint') }}</p>
+            <p class="input-hint">{{ t('admin.settings.codexLongSession.manualBudgetHint') }}</p>
             <p v-if="!validBudget(row.policy)" role="alert" class="mt-1 text-sm text-red-600">
               {{ t('admin.settings.codexLongSession.invalidBudget') }}
             </p>
@@ -141,7 +156,7 @@ const loading = ref(true)
 const saving = ref(false)
 const saved = ref(false)
 const error = ref('')
-type EditablePolicy = Required<CodexLongSessionPolicy>
+type EditablePolicy = ReturnType<typeof normalizePolicy>
 const draft = ref<{ global: EditablePolicy, groups: Record<string, EditablePolicy> }>()
 const original = ref('')
 const groups = ref<AdminGroup[]>([])
@@ -180,6 +195,11 @@ function validBudget(policy: EditablePolicy) {
   return budget === 0 || (Number.isInteger(budget) && budget >= 32 && budget <= 65536)
 }
 
+function setAutoBudget(policy: EditablePolicy, enabled: boolean) {
+  if (enabled) policy.forward_budget_auto = true
+  else delete policy.forward_budget_auto
+}
+
 function defaultHistorySize(policy: CodexLongSessionPolicy) {
   return validThresholds(policy) ? Math.min(policy.hard_mib, Math.max(policy.stats_mib, 80)) : 80
 }
@@ -205,13 +225,14 @@ function restoreDefault(id: string) {
   if (draft.value) delete draft.value.groups[id]
 }
 
-function normalizePolicy(policy: CodexLongSessionPolicy): EditablePolicy {
+function normalizePolicy({ forward_budget_auto, ...policy }: CodexLongSessionPolicy) {
   // An old saved policy must not silently opt into resizing or memory limits.
   return {
     ...policy,
     history_images_enabled: policy.history_images_enabled ?? false,
     history_images_mib: policy.history_images_mib ?? 0,
-    forward_budget_mib: policy.forward_budget_mib ?? 0
+    forward_budget_mib: policy.forward_budget_mib ?? 0,
+    ...(forward_budget_auto ? { forward_budget_auto: true } : {})
   }
 }
 

@@ -1904,6 +1904,7 @@ export interface CodexLongSessionPolicy {
   recovery_mib: number;
   history_images_enabled?: boolean;
   history_images_mib?: number;
+  forward_budget_auto?: boolean;
   forward_budget_mib?: number;
 }
 
@@ -1917,6 +1918,7 @@ export type CodexLongSessionMetric =
   | "rejected_413" | "upstream_413" | "duplicates" | "busy" | "ws_rejected" | "ws_message_bytes"
   | "raw_bytes" | "decoded_bytes" | "history_image_bytes" | "forwarded_bytes"
   | "history_images_reduced" | "history_images_saved_bytes" | "forward_busy" | "forward_too_large"
+  | "forward_auto_mib" | "forward_inflight_bytes" | "forward_user_busy"
   | "transfer_before_bytes" | "transfer_saved_bytes" | "transfer_compressed" | "transfer_415"
   | "delta_hit" | "delta_skip" | "delta_fallback" | "delta_failed" | "delta_saved_bytes"
   | "compact_attempts" | "compact_success" | "compact_failed"

@@ -22,6 +22,7 @@ type CodexLongSessionPolicy struct {
 	HistoryImagesEnabled bool  `json:"history_images_enabled,omitempty"`
 	HistoryImagesMiB     int64 `json:"history_images_mib,omitempty"`
 	ForwardBudgetMiB     int64 `json:"forward_budget_mib,omitempty"`
+	ForwardBudgetAuto    bool  `json:"forward_budget_auto,omitempty"`
 }
 
 type CodexLongSessionSettings struct {
@@ -32,7 +33,7 @@ type CodexLongSessionSettings struct {
 func defaultCodexLongSessionSettings() CodexLongSessionSettings {
 	return CodexLongSessionSettings{Global: CodexLongSessionPolicy{
 		Mode: "smart", StatsMiB: 10, SoftMiB: 60, HardMiB: 96, RecoveryMiB: 128,
-		HistoryImagesEnabled: true, HistoryImagesMiB: 80, ForwardBudgetMiB: 512,
+		HistoryImagesEnabled: true, HistoryImagesMiB: 80, ForwardBudgetMiB: 512, ForwardBudgetAuto: true,
 	}, Groups: map[string]CodexLongSessionPolicy{}}
 }
 

@@ -368,33 +368,68 @@ func TestOpenAIPoolModeRetryable5xx_DoesNotCreateModelTransientBlock(t *testing.
 	require.False(t, gateway.isOpenAIAccountRequestRuntimeBlocked(account, "gpt-5.4", false))
 }
 
-func TestOpenAIPoolModeNonRetryable5xx_StillCreatesModelTransientBlock(t *testing.T) {
-	repo := &errorPolicyRepoStub{}
-	rateLimitService := NewRateLimitService(repo, nil, &config.Config{}, nil)
-	gateway := &OpenAIGatewayService{rateLimitService: rateLimitService}
-	account := &Account{
-		ID:       48,
-		Platform: PlatformOpenAI,
-		Type:     AccountTypeAPIKey,
-		Credentials: map[string]any{
-			"pool_mode":                    true,
-			"pool_mode_retry_status_codes": []any{float64(http.StatusGatewayTimeout)},
-		},
-	}
+func TestOpenAIPoolModeNonRetryable5xx_NextRequestCanSelectSameAccount(t *testing.T) {
+	const model = "gpt-5.4"
+	for _, tc := range []struct {
+		name        string
+		credentials map[string]any
+	}{
+		{"default", map[string]any{"pool_mode": true}},
+		{"retries disabled", map[string]any{"pool_mode": true, "pool_mode_retry_status_codes": []any{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetOpenAIAdvancedSchedulerSettingCacheForTest()
+			t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+			account := Account{
+				ID: 48, Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+				Status: StatusActive, Schedulable: true, Concurrency: 1,
+				Credentials: tc.credentials,
+			}
+			cfg := &config.Config{}
+			gateway := &OpenAIGatewayService{
+				cfg:                cfg,
+				accountRepo:        schedulerTestOpenAIAccountRepo{accounts: []Account{account}},
+				concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{}),
+				rateLimitService:   NewRateLimitService(&errorPolicyRepoStub{}, nil, cfg, nil),
+			}
+			body := []byte(`{"error":{"message":"upstream unavailable"}}`)
+			for _, status := range []int{
+				http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout,
+				http.StatusInternalServerError, 520, 521, 522, 523, 524,
+			} {
+				resp := &http.Response{StatusCode: status, Header: http.Header{}}
+				failover := gateway.failoverOpenAIUpstreamHTTPError(context.Background(), nil, &account, resp, body, "upstream unavailable", model)
+				require.NotNil(t, failover)
+				require.False(t, failover.RetryableOnSameAccount, "status %d must not enable replay", status)
+				require.Zero(t, gateway.getOpenAIAccountModelTransientState().size(), "status %d must not start a failure streak", status)
 
-	for i := 0; i < 2; i++ {
-		shouldDisable := gateway.handleOpenAIAccountUpstreamError(
-			context.Background(),
-			account,
-			http.StatusServiceUnavailable,
-			http.Header{},
-			[]byte(`{"error":{"message":"upstream unavailable"}}`),
-			"gpt-5.4",
-		)
-		require.False(t, shouldDisable)
+				next, _, err := gateway.SelectAccountWithScheduler(context.Background(), nil, "", "", model, nil, OpenAIUpstreamTransportAny, false)
+				require.NoError(t, err, "next request after %d", status)
+				require.NotNil(t, next)
+				if next.ReleaseFunc != nil {
+					next.ReleaseFunc()
+				}
+				require.True(t, next.Acquired)
+				require.NotNil(t, next.Account)
+				require.Equal(t, account.ID, next.Account.ID)
+			}
+		})
 	}
+}
 
-	require.True(t, gateway.isOpenAIAccountRequestRuntimeBlocked(account, "gpt-5.4", false))
+func TestOpenAIPoolModeTransient400_CooldownStillDependsOnStatusList(t *testing.T) {
+	gateway := &OpenAIGatewayService{rateLimitService: NewRateLimitService(&errorPolicyRepoStub{}, nil, &config.Config{}, nil)}
+	body := []byte(`{"error":{"message":"An error occurred while processing your request"}}`)
+	for _, status := range []int{http.StatusBadRequest, http.StatusGatewayTimeout} {
+		account := &Account{
+			ID: int64(status), Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+			Credentials: map[string]any{"pool_mode": true, "pool_mode_retry_status_codes": []any{status}},
+		}
+		for range 2 {
+			require.False(t, gateway.handleOpenAIAccountUpstreamError(context.Background(), account, http.StatusBadRequest, nil, body, "gpt-5.4"))
+		}
+		require.Equal(t, status != http.StatusBadRequest, gateway.isOpenAIAccountModelRuntimeBlocked(account, "gpt-5.4"))
+	}
 }
 
 func TestOpenAINonPoolAPIKey5xx_StillCreatesModelTransientBlock(t *testing.T) {

@@ -3,10 +3,13 @@
 package middleware
 
 import (
+	"context"
 	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -109,4 +112,109 @@ func TestCodexLongSessionAutoBudgetConcurrent(t *testing.T) {
 	}
 	require.Empty(t, a.forwardByUser)
 	require.Zero(t, a.forwardBytes)
+}
+
+func TestCodexForwardWaitHTTPReleaseAndCancel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newCodexAdmission()
+		p := service.CodexLongSessionPolicy{Mode: "smart", StatsMiB: 10, SoftMiB: 11, HardMiB: 12, RecoveryMiB: 96, ForwardBudgetMiB: 64}
+		r := gin.New()
+		r.Use(RequestBodyLimit(256<<20, httputil.NewBodyMemoryBudget(128<<20)))
+		r.Use(func(c *gin.Context) {
+			key := &service.APIKey{ID: 5, UserID: 7, Group: &service.Group{ID: 1, Platform: service.PlatformOpenAI}}
+			key.GroupID = &key.Group.ID
+			a.http(c, key, p, true, false, "2", 256<<20)
+		})
+		var calls atomic.Int32
+		r.POST("/v1/responses", func(c *gin.Context) {
+			calls.Add(1)
+			c.Status(204)
+		})
+		data := sessionBody(8<<20, false)
+		send := func(ctx context.Context) <-chan int {
+			done := make(chan int, 1)
+			go func() {
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, codexUpload("/v1/responses", data).WithContext(ctx))
+				done <- w.Code
+			}()
+			synctest.Wait()
+			return done
+		}
+		get := func(key string) int64 { return service.CodexLongSessionMetrics()[key].(int64) }
+		depth, grants, canceled := get("forward_queue_depth"), get("forward_admitted_after_wait"), get("forward_wait_canceled")
+		ok, _ := a.reserveForward(1, 64<<20, 64<<20, false)
+		require.True(t, ok)
+		ctx, cancel := context.WithCancel(t.Context())
+		first := send(ctx)
+		require.Equal(t, depth+1, get("forward_queue_depth"))
+		cancel()
+		require.Equal(t, 499, <-first)
+		require.Equal(t, depth, get("forward_queue_depth"))
+		require.Equal(t, canceled+1, get("forward_wait_canceled"))
+		require.Zero(t, calls.Load())
+
+		next := send(t.Context())
+		require.Equal(t, depth+1, get("forward_queue_depth"))
+		require.Zero(t, calls.Load())
+		a.releaseForward(1, 64<<20)
+		require.Equal(t, 204, <-next)
+		require.Equal(t, int32(1), calls.Load())
+		require.Equal(t, grants+1, get("forward_admitted_after_wait"))
+		require.Equal(t, depth, get("forward_queue_depth"))
+		require.Zero(t, a.forwardBytes)
+		require.Zero(t, a.forwardQueue.bytes)
+	})
+}
+
+func TestCodexForwardWaitBoundsAndResampling(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newCodexAdmission()
+		var budget atomic.Int64
+		budget.Store(256)
+		a.autoBudgetMiB = budget.Load
+		ctx := t.Context()
+		const charge = 32 << 20
+		ok, _ := a.reserveForward(1, 256<<20, 256<<20, true)
+		require.True(t, ok)
+		get := func(key string) int64 { return service.CodexLongSessionMetrics()[key].(int64) }
+		full, timedOut := get("forward_queue_full"), get("forward_wait_timeout")
+		results := make(chan codexForwardDecision, 4)
+		for u := int64(2); u <= 5; u++ {
+			go func() { results <- a.admitForward(ctx, u, charge, 256<<20, true, 8<<20) }()
+		}
+		synctest.Wait()
+		require.Len(t, a.forwardQueue.users, 4)
+		require.Equal(t, "queue_full", a.admitForward(ctx, 6, charge, 256<<20, true, 8<<20).reason)
+		require.Equal(t, "queue_full", a.admitForward(ctx, 2, charge, 256<<20, true, 8<<20).reason)
+		require.Equal(t, full+2, get("forward_queue_full"))
+		require.Equal(t, "no_wait", a.admitForward(ctx, 6, charge, 0, true, 8<<20).reason)
+		require.Equal(t, "no_wait", a.admitForward(ctx, 6, charge, 256<<20, true, 0).reason)
+		// A release wakes the waiters, but a reduced live allowance must
+		// override the original snapshot. No additional stream can start.
+		budget.Store(0)
+		a.releaseForward(1, 256<<20)
+		synctest.Wait()
+		require.Zero(t, a.forwardBytes)
+		for range 4 {
+			require.Equal(t, "timeout", (<-results).reason)
+		}
+		require.Equal(t, timedOut+4, get("forward_wait_timeout"))
+		require.Empty(t, a.forwardQueue.users)
+		require.Zero(t, a.forwardQueue.bytes)
+
+		// A sampling refresh can also free a per-user share without a release.
+		budget.Store(64)
+		ok, _ = a.reserveForward(9, charge, 64<<20, true)
+		require.True(t, ok)
+		go func() { results <- a.admitForward(ctx, 9, charge, 64<<20, true, 8<<20) }()
+		synctest.Wait()
+		require.Contains(t, a.forwardQueue.users, int64(9))
+		budget.Store(128)
+		time.Sleep(time.Second)
+		require.True(t, (<-results).admitted)
+		require.Equal(t, int64(2*charge), a.forwardBytes)
+		a.releaseForward(9, charge)
+		a.releaseForward(9, charge)
+	})
 }

@@ -26,13 +26,52 @@ func AddCodexForwardInFlight(delta int64) {
 	codexForwardInFlight.Add(delta)
 }
 
+// Queue counters change at admission, not when a potentially long SSE ends.
+type CodexForwardQueueEvent uint8
+
+const (
+	CodexForwardQueued CodexForwardQueueEvent = iota
+	CodexForwardGranted
+	CodexForwardExpired
+	CodexForwardCanceled
+	CodexForwardQueueFull
+)
+
+func RecordCodexForwardQueue(event CodexForwardQueueEvent) {
+	codexTotals.Lock()
+	defer codexTotals.Unlock()
+	m := codexTotals.counters
+	switch event {
+	case CodexForwardQueued:
+		m["forward_waited"]++
+		m["forward_queue_depth"]++
+	case CodexForwardGranted:
+		m["forward_admitted_after_wait"]++
+		m["forward_queue_depth"]--
+	case CodexForwardExpired:
+		m["forward_wait_timeout"]++
+		m["forward_queue_depth"]--
+	case CodexForwardCanceled:
+		m["forward_wait_canceled"]++
+		m["forward_queue_depth"]--
+	case CodexForwardQueueFull:
+		m["forward_queue_full"]++
+	}
+}
+
 func CodexLongSessionMetrics() map[string]any {
 	autoMiB := CodexAutoForwardBudgetMiB()
 	codexTotals.Lock()
 	defer codexTotals.Unlock()
 	result := make(map[string]any)
 	result["forward_auto_mib"] = autoMiB
-	result["forward_inflight_bytes"] = codexForwardInFlight.Load()
+	inflight := codexForwardInFlight.Load()
+	result["forward_inflight_bytes"] = inflight
+	result["forward_available_bytes"] = max(int64(0), (autoMiB<<20)-inflight)
+	result["forward_global_busy"] = codexTotals.counters["forward_busy"] - codexTotals.counters["forward_user_busy"]
+	for _, name := range []string{"forward_queue_depth", "forward_waited", "forward_admitted_after_wait", "forward_wait_timeout", "forward_queue_full", "forward_wait_canceled"} {
+		result[name] = codexTotals.counters[name]
+	}
 	result["forward_user_busy"] = codexTotals.counters["forward_user_busy"]
 	for _, name := range []string{"requests", "large_requests", "soft_candidates", "soft_hints", "rejected_413", "upstream_413", "duplicates", "busy", "raw_bytes", "decoded_bytes", "history_image_bytes", "forwarded_bytes", "transfer_before_bytes", "transfer_saved_bytes", "transfer_compressed", "transfer_415", "delta_hit", "delta_skip", "delta_fallback", "delta_failed", "delta_saved_bytes", "compact_attempts", "compact_success", "compact_failed", "compact_before_bytes", "compact_after_bytes", "compact_pairs", "ws_message_bytes", "ws_rejected", "history_images_reduced", "history_images_saved_bytes", "forward_busy", "forward_too_large"} {
 		result[name] = codexTotals.counters[name]

@@ -17,6 +17,11 @@ const defaults = {
   mode: 'smart', stats_mib: 10, soft_mib: 60, hard_mib: 96, recovery_mib: 128,
   history_images_enabled: true, history_images_mib: 80, forward_budget_mib: 512
 }
+const forwardingCounts = {
+  forward_busy: 6, forward_global_busy: 5, forward_user_busy: 1,
+  forward_queue_depth: 4, forward_waited: 15, forward_admitted_after_wait: 8,
+  forward_wait_timeout: 2, forward_wait_canceled: 1, forward_queue_full: 3
+}
 let wrapper: VueWrapper
 const el = (id: string) => wrapper.get('[data-testid="' + id + '"]')
 const globalField = (key: string) => el('policy-global').get('[data-testid="' + key + '"]')
@@ -262,7 +267,10 @@ describe('Codex long session settings', () => {
     expect(el('forward_busy').text()).toBe('2')
     expect(el('forward_auto_mib').text()).toBe('—')
     expect(el('forward_inflight_bytes').text()).toBe('—')
-    expect(el('forward_user_busy').text()).toBe('—')
+    expect(el('forward_available_bytes').text()).toBe('—')
+    for (const key of Object.keys(forwardingCounts)) {
+      if (key !== 'forward_busy') expect(el(key).text()).toBe('—')
+    }
     expect(el('forward_too_large').text()).toBe('1')
     expect(details.text()).toContain('admin.settings.codexLongSession.reasons.canceled')
     await details.trigger('toggle')
@@ -270,11 +278,12 @@ describe('Codex long session settings', () => {
     expect(put).not.toHaveBeenCalled()
   })
 
-  it('shows the current automatic budget, instance reservations and per-user rejections on refresh', async () => {
+  it('shows forwarding capacity, rejection reasons and queue outcomes, including zeroes on refresh', async () => {
     wrapper = mount(CodexLongSessionSettings)
     await flushPromises()
     get.mockResolvedValueOnce({ data: {
-      forward_auto_mib: 768, forward_inflight_bytes: 64 * 1048576, forward_busy: 3, forward_user_busy: 1
+      forward_auto_mib: 768, forward_inflight_bytes: 64 * 1048576, forward_available_bytes: 704 * 1048576,
+      ...forwardingCounts
     } })
     const details = el('codex-metrics')
     ;(details.element as HTMLDetailsElement).open = true
@@ -282,13 +291,19 @@ describe('Codex long session settings', () => {
     await flushPromises()
     expect(el('forward_auto_mib').text()).toBe('768 MiB')
     expect(el('forward_inflight_bytes').text()).toBe('64 MiB')
-    expect(el('forward_busy').text()).toBe('3')
-    expect(el('forward_user_busy').text()).toBe('1')
-    get.mockResolvedValueOnce({ data: { forward_auto_mib: 0, forward_inflight_bytes: 0, forward_user_busy: 0 } })
+    expect(el('forward_available_bytes').text()).toBe('704 MiB')
+    for (const [key, count] of Object.entries(forwardingCounts)) {
+      expect(el(key).text()).toBe(String(count))
+    }
+    get.mockResolvedValueOnce({ data: {
+      forward_auto_mib: 0, forward_inflight_bytes: 0, forward_available_bytes: 0,
+      ...Object.fromEntries(Object.keys(forwardingCounts).map(key => [key, 0]))
+    } })
     await details.get('button').trigger('click')
     await flushPromises()
     expect(el('forward_auto_mib').text()).toBe('admin.settings.codexLongSession.autoPaused')
     expect(el('forward_inflight_bytes').text()).toBe('0 MiB')
-    expect(el('forward_user_busy').text()).toBe('0')
+    expect(el('forward_available_bytes').text()).toBe('0 MiB')
+    for (const key of Object.keys(forwardingCounts)) expect(el(key).text()).toBe('0')
   })
 })

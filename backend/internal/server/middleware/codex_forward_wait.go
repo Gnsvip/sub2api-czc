@@ -82,12 +82,14 @@ func (a *codexAdmission) admitForward(ctx context.Context, user, charge, budget 
 			outcome = service.CodexForwardCanceled
 			return
 		}
-		d.budget, d.held, d.userHeld = budget, a.forwardBytes, a.forwardByUser[user]
+		// At expiry, report the last failed check as a consistent snapshot.
+		// A release or budget sample after the deadline cannot grant a slot.
 		if timer != nil && !time.Now().Before(deadline) {
 			d.reason = "timeout"
 			outcome = service.CodexForwardExpired
 			return
 		}
+		d.budget, d.held, d.userHeld = budget, a.forwardBytes, a.forwardByUser[user]
 		d.admitted, d.userBusy = a.reserveForwardLocked(user, charge, budget, auto)
 		if d.admitted {
 			outcome = service.CodexForwardGranted
@@ -130,7 +132,7 @@ func (a *codexAdmission) admitForward(ctx context.Context, user, charge, budget 
 		case <-refresh:
 			refresh = nil
 		}
-		if auto && ctx.Err() == nil {
+		if auto && ctx.Err() == nil && time.Now().Before(deadline) {
 			budget = a.autoBudgetMiB() << 20
 		}
 		a.mu.Lock()

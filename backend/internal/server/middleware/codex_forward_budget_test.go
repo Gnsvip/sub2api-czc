@@ -218,3 +218,36 @@ func TestCodexForwardWaitBoundsAndResampling(t *testing.T) {
 		a.releaseForward(9, charge)
 	})
 }
+
+func TestCodexForwardWaitUsersAndSlots(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newCodexAdmission()
+		const budget = 1024 << 20
+		ok, _ := a.reserveForward(1, budget, budget, false)
+		require.True(t, ok)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		enroll := func(user int64) codexForwardDecision {
+			return a.admitForward(ctx, user, 32<<20, budget, false, 8<<20)
+		}
+		results := make(chan codexForwardDecision, 8)
+		go func() { results <- enroll(2) }()
+		synctest.Wait()
+		// More than enough bytes and slots, but one wait per user.
+		require.Equal(t, "queue_full", enroll(2).reason)
+		for id := int64(3); id <= 9; id++ {
+			go func() { results <- enroll(id) }()
+		}
+		synctest.Wait()
+		require.Len(t, a.forwardQueue.users, 8)
+		require.Equal(t, int64(64<<20), a.forwardQueue.bytes)
+		require.Equal(t, "queue_full", enroll(10).reason)
+		cancel()
+		for range 8 {
+			require.True(t, (<-results).canceled)
+		}
+		require.Empty(t, a.forwardQueue.users)
+		require.Zero(t, a.forwardQueue.bytes)
+		a.releaseForward(1, budget)
+	})
+}

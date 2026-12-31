@@ -106,6 +106,7 @@ import Icon from '@/components/icons/Icon.vue'
 import InvoiceManagement from '@/components/payment/InvoiceManagement.vue'
 import OrderTable from '@/components/payment/OrderTable.vue'
 import OrderReceipt from '@/components/payment/OrderReceipt.vue'
+import { isManualOrder } from '@/components/payment/orderUtils'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -196,7 +197,7 @@ async function confirmCancel() {
 function openRefundDialog(order: PaymentOrder) { refundTarget.value = order; refundReason.value = '' }
 
 async function confirmRefund() {
-  if (!refundTarget.value || !refundReason.value.trim()) return
+  if (!refundTarget.value || !canRequestRefund(refundTarget.value) || !refundReason.value.trim()) return
   actionLoading.value = true
   try {
     await paymentAPI.requestRefund(refundTarget.value.id, { reason: refundReason.value.trim() })
@@ -212,7 +213,7 @@ async function confirmRefund() {
 }
 
 function canRequestRefund(order: PaymentOrder): boolean {
-  if (order.status !== 'COMPLETED') return false
+  if (isManualOrder(order) || order.status !== 'COMPLETED') return false
   if (!order.provider_instance_id) return false
   return refundEligibleProviders.value.has(order.provider_instance_id)
 }

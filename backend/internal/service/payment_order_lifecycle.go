@@ -366,7 +366,7 @@ func (s *PaymentService) VerifyOrderPublic(ctx context.Context, outTradeNo strin
 	o, err := s.entClient.PaymentOrder.Query().
 		Where(paymentorder.OutTradeNo(outTradeNo)).
 		Only(ctx)
-	if err != nil {
+	if err != nil || IsManualPaymentOrder(o) {
 		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
 	return o, nil

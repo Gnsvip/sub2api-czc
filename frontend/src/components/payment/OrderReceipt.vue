@@ -103,6 +103,9 @@ function orderFields(orderNumber: string): [string, string][] {
     if (o.bonus_amount) rows.push([t('payment.orders.bonusAmount'), currencySymbol('USD') + o.bonus_amount.toFixed(2)])
   }
   rows.push([t('payment.orders.paymentMethod'), t('payment.methods.' + o.payment_type, o.payment_type)])
+  if (o.fee_amount != null) {
+    rows.push([t('payment.orders.fee'), currencySymbol(o.currency) + o.fee_amount.toFixed(2) + ' (' + o.fee_rate + '%)'])
+  }
   rows.push([t('payment.orders.orderTime'), formatOrderDateTime(o.created_at)])
   if (o.paid_at) rows.push([t('payment.admin.paidAt'), formatOrderDateTime(o.paid_at)])
   if (o.refund_amount) rows.push([t('payment.admin.refundAmount'), currencySymbol('USD') + o.refund_amount.toFixed(2)])

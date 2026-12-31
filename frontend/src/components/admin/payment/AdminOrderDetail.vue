@@ -99,7 +99,7 @@
           {{ t('payment.orders.cancel') }}
         </button>
         <button
-          v-if="order.status === 'FAILED'"
+          v-if="canRetryRecharge(order)"
           @click="emit('retry', order)"
           class="btn btn-sm btn-secondary"
         >
@@ -122,7 +122,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import type { PaymentOrder } from '@/types/payment'
-import { statusBadgeClass, canRefund as canRefundStatus, formatOrderDateTime } from '@/components/payment/orderUtils'
+import { statusBadgeClass, canRefund as canRefundStatus, canRetryRecharge, formatOrderDateTime, isManualOrder } from '@/components/payment/orderUtils'
 import { currencySymbol } from '@/components/payment/currency'
 
 const { t } = useI18n()
@@ -139,6 +139,7 @@ const paymentAmountSymbol = computed(() => currencySymbol(props.order?.currency)
 /** 充值金额 (base amount before fee) = pay_amount - fee = pay_amount / (1 + fee_rate/100) */
 const baseAmount = computed(() => {
   if (!props.order) return 0
+  if (props.order.fee_amount != null) return props.order.pay_amount - props.order.fee_amount
   const feeRate = Number(props.order.fee_rate) || 0
   if (feeRate <= 0) return props.order.pay_amount
   return props.order.pay_amount / (1 + feeRate / 100)
@@ -147,6 +148,7 @@ const baseAmount = computed(() => {
 /** 手续费 = pay_amount - baseAmount */
 const feeAmount = computed(() => {
   if (!props.order) return 0
+  if (props.order.fee_amount != null) return props.order.fee_amount
   const feeRate = Number(props.order.fee_rate) || 0
   if (feeRate <= 0) return 0
   return props.order.pay_amount - baseAmount.value
@@ -160,7 +162,7 @@ const emit = defineEmits<{
 }>()
 
 function canRefund(order: PaymentOrder): boolean {
-  return canRefundStatus(order.status)
+  return !isManualOrder(order) && canRefundStatus(order.status)
 }
 
 function formatDateTime(dateStr: string): string {

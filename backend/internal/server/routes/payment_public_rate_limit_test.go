@@ -48,6 +48,18 @@ func postPublicOrderVerify(router *gin.Engine, remoteAddr string) *httptest.Resp
 	return w
 }
 
+func TestManualRechargeRoutesRequireSignedInAdmin(t *testing.T) {
+	router := newPaymentRoutesTestRouter(nil)
+	for _, endpoint := range []string{"/manual", "/manual/quote"} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/admin/payment/orders"+endpoint, nil))
+		require.Equal(t, http.StatusForbidden, w.Code, "missing admin session")
+		w = httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/payment/orders"+endpoint, nil))
+		require.Equal(t, http.StatusNotFound, w.Code, "never register on user routes")
+	}
+}
+
 func TestPublicOrderVerifyRateLimitedPerIP(t *testing.T) {
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})

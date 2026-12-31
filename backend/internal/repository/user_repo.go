@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -562,7 +563,22 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 	if filters.Role != "" {
 		q = q.Where(dbuser.RoleEQ(filters.Role))
 	}
-	if filters.Search != "" {
+	var preferredID int64
+	if filters.IdentityOnly && filters.Search != "" {
+		term := filters.Search
+		plain, exact := strings.CutPrefix(term, "#")
+		id, parseErr := strconv.ParseUint(plain, 10, 63)
+		if exact && parseErr == nil {
+			q = q.Where(dbuser.IDEQ(int64(id)))
+		} else {
+			matches := []predicate.User{dbuser.EmailContainsFold(term), dbuser.UsernameContainsFold(term)}
+			if parseErr == nil && id > 0 {
+				preferredID = int64(id)
+				matches = append(matches, dbuser.IDEQ(preferredID))
+			}
+			q = q.Where(dbuser.Or(matches...))
+		}
+	} else if filters.Search != "" {
 		q = q.Where(
 			dbuser.Or(
 				dbuser.EmailContainsFold(filters.Search),
@@ -617,8 +633,29 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 	usersQuery := q.
 		Offset(params.Offset()).
 		Limit(params.Limit())
+	if preferredID > 0 {
+		// Rank before pagination so a numeric ID remains visible even when
+		// hundreds of email addresses contain the same digits.
+		usersQuery = usersQuery.Order(func(s *entsql.Selector) {
+			s.OrderExpr(entsql.ExprFunc(func(b *entsql.Builder) {
+				b.WriteString("CASE WHEN ").Ident(s.C(dbuser.FieldID)).WriteString(" = ").Arg(preferredID).WriteString(" THEN 0 ELSE 1 END")
+			}))
+		})
+	}
 	for _, order := range userListOrder(params) {
 		usersQuery = usersQuery.Order(order)
+	}
+
+	if filters.IdentityOnly {
+		users, err := usersQuery.Select(dbuser.FieldID, dbuser.FieldEmail, dbuser.FieldUsername, dbuser.FieldBalance, dbuser.FieldStatus).All(userCtx)
+		if err != nil {
+			return nil, nil, err
+		}
+		results := make([]service.User, len(users))
+		for i, u := range users {
+			results[i] = service.User{ID: u.ID, Email: u.Email, Username: u.Username, Balance: u.Balance, Status: u.Status}
+		}
+		return results, paginationResultFromTotal(int64(total), params), nil
 	}
 
 	users, err := usersQuery.All(userCtx)

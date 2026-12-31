@@ -71,6 +71,7 @@ export async function list(
     status?: 'active' | 'disabled'
     role?: 'admin' | 'user'
     search?: string
+    identity_only?: boolean       // 仅匹配用户 ID、用户名和邮箱
     group_name?: string         // fuzzy filter by allowed group name
     api_key_group_id?: number   // filter users by the group their API keys are bound to
     vip?: boolean               // filter by SVIP flag; omit = no filter
@@ -90,6 +91,7 @@ export async function list(
     status: filters?.status,
     role: filters?.role,
     search: filters?.search,
+    identity_only: filters?.identity_only,
     group_name: filters?.group_name,
     api_key_group_id: filters?.api_key_group_id,
     vip: filters?.vip,

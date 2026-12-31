@@ -620,3 +620,17 @@ func BenchmarkContentModerationLongHistory(b *testing.B) {
 		}
 	}
 }
+
+func TestExtractContentModerationFragmentsLargeResponseItemRole(t *testing.T) {
+	pad := strings.Repeat("a", 1<<20)
+	// The first occurrence wins, even if the role is after a very large result.
+	fields := `"role":"user","role":"assistant","type":"message","content":[{"text":"visible"}]`
+	for _, pair := range [][2]string{
+		{`{"input":[{` + fields + `}]}`, `{"input":[{"ignored":"` + pad + `",` + fields + `}]}`},
+		{`{"input":{"type":"function_call_output","output":"ok"}}`, `{"input":{"ignored":"` + pad + `","type":"function_call_output","output":"ok"}}`},
+	} {
+		want := ExtractContentModerationFragments("openai_responses", []byte(pair[0]))
+		require.NotEmpty(t, want)
+		require.Equal(t, want, ExtractContentModerationFragments("openai_responses", []byte(pair[1])))
+	}
+}

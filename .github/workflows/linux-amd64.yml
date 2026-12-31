@@ -7,6 +7,10 @@ on:
         description: 'Also measure production browser loading on simulated connections'
         type: boolean
         default: false
+      codex_baseline:
+        description: 'Optional base commit or tag for the Codex large request comparison'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -21,6 +25,64 @@ env:
   GOMEMLIMIT: 3GiB
 
 jobs:
+  codex-comparison:
+    if: inputs.codex_baseline != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.codex_baseline }}
+          path: baseline
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Compare identical synthetic OAuth histories against an in-memory upstream
+        run: |
+          set -euo pipefail
+          bench=backend/internal/service/codex_large_json_benchmark_test.go
+          cp "$bench" "baseline/$bench"
+          for revision in baseline candidate; do
+            dir=backend
+            if [[ $revision == baseline ]]; then dir=baseline/backend; fi
+            (cd "$dir" && git rev-parse HEAD && go test -tags=unit -run='^$' -bench='^BenchmarkCodexLargeJSONForward$' -cpu=2 -benchtime=3x -count=3 -benchmem -timeout=20m ./internal/service) | tee "$RUNNER_TEMP/$revision.txt"
+          done
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import os, pathlib, re, statistics
+          measurements = {}
+          for revision in ('baseline', 'candidate'):
+              results = (pathlib.Path(os.environ['RUNNER_TEMP']) / (revision + '.txt')).read_text()
+              for row in results.splitlines():
+                  key = re.match(r'BenchmarkCodexLargeJSONForward/(\d+)MiB-\d+\s+', row)
+                  if key:
+                      cols = row.split()[2:]
+                      measurements.setdefault((revision, int(key[1])), []).append(dict(zip(cols[1::2], map(float, cols[::2]))))
+          print('| MiB | Revision | CPU ms | Mock TTFT ms | Allocated MiB | Effective bytes |')
+          print('|---:|:---|---:|---:|---:|---:|')
+          for size in (5,10,20,50,90):
+              effective = set()
+              for revision in ('baseline', 'candidate'):
+                  rows = measurements[revision, size]
+                  assert len(rows) == 3
+                  effective.update(row['effective-B/op'] for row in rows)
+                  cpu, ttft, allocated = (statistics.median(row[k] for row in rows) for k in ('cpu-ms/op','mock-ttft-ms/op','B/op'))
+                  print(f'|{size}|{revision}|{cpu:.2f}|{ttft:.2f}|{allocated / 2**20:.2f}|{rows[0]["effective-B/op"]:.0f}|')
+              assert len(effective) == 1, f'In-flight estimate changed at {size} MiB'
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: codex-large-json-comparison
+          path: |
+            ${{ runner.temp }}/baseline.txt
+            ${{ runner.temp }}/candidate.txt
+          retention-days: 14
+
   profile:
     if: inputs.profile
     runs-on: ubuntu-latest

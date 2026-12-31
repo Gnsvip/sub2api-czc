@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +15,6 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
-	"github.com/tidwall/gjson"
 )
 
 type codexCapability string
@@ -43,6 +43,7 @@ type codexSynthOptions struct {
 	// OfficialClient is a prompt-preservation hint, not tool capability
 	// evidence. Custom Codex providers can omit base-instruction metadata.
 	OfficialClient bool
+	estimates      *codexItemEstimates
 }
 
 // ErrCodexSynthContextWindowExceeded is returned when a synthesized request is
@@ -133,11 +134,11 @@ func synthesizeCodexOAuthRequest(reqBody map[string]any, account *Account, upstr
 	input = append(input, prefix...)
 	input = append(input, original...)
 	limits := codexSynthesisContextLimitsFor(account, upstreamModel, descriptor, hasDescriptor)
-	input, truncated, budgetErr := codexSynthesisTrimToBudget(input, limits, skillsItem)
+	input, truncated, estimated, budgetErr := opts.estimates.trimToBudget(input, limits, skillsItem)
 	if budgetErr != nil {
 		logger.LegacyPrintf("service.openai_codex",
 			"[Codex] synthesis rejected: model=%s account=%d estimated=%d advertised=%d hard=%d",
-			upstreamModel, accountIDForLog(account), codexSynthesisEstimatedTokens(input), limits.Advertised, limits.Hard)
+			upstreamModel, accountIDForLog(account), estimated, limits.Advertised, limits.Hard)
 		return result, budgetErr
 	}
 	if truncated {
@@ -344,13 +345,41 @@ func removeCodexSynthItem(items []any, target json.RawMessage) []any {
 	return out
 }
 
-// codexSynthesisEstimatedTokens approximates input tokens with the ~4 bytes per
+// A retry can change account, instructions, model and limits. Only reuse
+// estimates for byte-identical large items within one HTTP request. Bound
+// memory and retain neither original messages nor image buffers.
+type codexItemEstimates struct {
+	mu    sync.Mutex
+	items map[[sha256.Size]byte]int
+}
+
+func (memo *codexItemEstimates) itemTokens(raw []byte) int {
+	if memo == nil || len(raw) < 64<<10 {
+		return codexSynthesisItemTokens(raw)
+	}
+	key := sha256.Sum256(raw)
+	memo.mu.Lock()
+	defer memo.mu.Unlock()
+	if tokens, ok := memo.items[key]; ok {
+		return tokens
+	}
+	tokens := codexSynthesisItemTokens(raw)
+	if memo.items == nil {
+		memo.items = make(map[[sha256.Size]byte]int)
+	}
+	if len(memo.items) < 128 {
+		memo.items[key] = tokens
+	}
+	return tokens
+}
+
+// estimatedTokens approximates input tokens with the ~4 bytes per
 // token heuristic. Inline images are charged by pixel area instead of their
 // base64 length: a ~600 KB base64 screenshot would otherwise count as ~150k
 // tokens while the upstream bills it at roughly a thousand. Opaque
 // encrypted_content blobs (reasoning/compaction replay) are excluded: their
 // base64 size has no stable relation to prompt tokens.
-func codexSynthesisEstimatedTokens(input []any) int {
+func (memo *codexItemEstimates) estimatedTokens(input []any) int {
 	estimate := 0
 	for _, item := range input {
 		var raw []byte
@@ -362,77 +391,60 @@ func codexSynthesisEstimatedTokens(input []any) int {
 				raw = encoded
 			}
 		}
-		estimate += estimateJSONTokensWithImages(raw)
-		estimate -= codexSynthesisEncryptedContentBytes(raw) / estimateBytesPerToken
+		estimate += memo.itemTokens(raw)
 	}
-	if estimate < 0 {
-		estimate = 0
-	}
-	return estimate + 1
+	return max(estimate, 0) + 1
 }
 
-func codexSynthesisEncryptedContentBytes(raw []byte) int {
-	if len(raw) == 0 || !bytes.Contains(raw, []byte(`"encrypted_content"`)) {
-		return 0
-	}
-	total := 0
-	var walk func(node gjson.Result)
-	walk = func(node gjson.Result) {
-		if !node.IsObject() && !node.IsArray() {
-			return
-		}
-		node.ForEach(func(key, child gjson.Result) bool {
-			if child.Type == gjson.String && key.String() == "encrypted_content" {
-				total += len(child.Raw)
-				return true
-			}
-			walk(child)
-			return true
-		})
-	}
-	walk(gjson.ParseBytes(raw))
-	return total
+func codexSynthesisItemTokens(raw []byte) int {
+	// Round encrypted bytes per input item, separately from its text bytes.
+	tokens, encrypted := estimateJSONTokensAndEncryptedBytes(raw)
+	return tokens - encrypted/estimateBytesPerToken
 }
 
-// codexSynthesisTrimToBudget drops optional synthesized context (skills, then
+// trimToBudget drops optional synthesized context (skills, then
 // permissions) once the estimate passes the advertised window, then still
 // forwards the request so the upstream decides with its real tokenizer. It
 // rejects only when the estimate passes the hard maximum. The base prompt and
 // client messages are never truncated.
-func codexSynthesisTrimToBudget(input []any, limits codexSynthContextLimits, skillsItem json.RawMessage) ([]any, bool, error) {
+func (memo *codexItemEstimates) trimToBudget(input []any, limits codexSynthContextLimits, skillsItem json.RawMessage) ([]any, bool, int, error) {
 	if limits.Advertised <= 0 && limits.Hard <= 0 {
-		return input, false, nil
+		return input, false, 0, nil
 	}
 	soft := limits.Advertised
 	if soft <= 0 || (limits.Hard > 0 && soft > limits.Hard) {
 		soft = limits.Hard
 	}
+	// Only the optional raw prefix can change. Reuse the history estimate for
+	// both limits and the rejection log, subtracting removed items only.
+	estimated := memo.estimatedTokens(input)
 	truncated := false
-	for codexSynthesisEstimatedTokens(input) > soft {
-		if skillsItem != nil {
-			input = removeCodexSynthItem(input, skillsItem)
-			skillsItem = nil
-			truncated = true
-			continue
+	if estimated > soft && skillsItem != nil {
+		before := len(input)
+		input = removeCodexSynthItem(input, skillsItem)
+		if removed := before - len(input); removed > 0 {
+			estimated -= removed * codexSynthesisItemTokens(skillsItem)
 		}
-		removed := false
-		for i, item := range input {
+		truncated = true
+	}
+	if estimated > soft {
+		out := input[:0]
+		for _, item := range input {
 			raw, ok := item.(json.RawMessage)
-			if ok && bytes.Contains(raw, []byte(`"content_item_kinds":["permissions.instructions"]`)) {
-				input = append(input[:i], input[i+1:]...)
-				removed = true
+			if estimated > soft && ok && bytes.Contains(raw, []byte(`"content_item_kinds":["permissions.instructions"]`)) {
+				estimated -= codexSynthesisItemTokens(raw)
 				truncated = true
-				break
+				continue
 			}
+			out = append(out, item)
 		}
-		if !removed {
-			break
-		}
+		input = out
 	}
-	if limits.Hard > 0 && codexSynthesisEstimatedTokens(input) > limits.Hard {
-		return input, true, ErrCodexSynthContextWindowExceeded
+	estimated = max(estimated, 1)
+	if limits.Hard > 0 && estimated > limits.Hard {
+		return input, true, estimated, ErrCodexSynthContextWindowExceeded
 	}
-	return input, truncated, nil
+	return input, truncated, estimated, nil
 }
 
 var codexSynthConfiguredLimitsCache sync.Map // model -> codexSynthContextLimits

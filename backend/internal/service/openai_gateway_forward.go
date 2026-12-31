@@ -826,6 +826,15 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 				Strict:         s.cfg != nil && s.cfg.Gateway.CodexWire.Strict,
 				OfficialClient: officialCodexClient,
 			}
+			if c != nil && len(body) >= 1<<20 {
+				const estimateKey = "sub2api.codex.synthesis.item_estimates"
+				cached, _ := c.Get(estimateKey)
+				synthOptions.estimates, _ = cached.(*codexItemEstimates)
+				if synthOptions.estimates == nil {
+					synthOptions.estimates = &codexItemEstimates{}
+					c.Set(estimateKey, synthOptions.estimates)
+				}
+			}
 			if attemptFingerprintIDs != nil {
 				synthOptions.TurnID = attemptFingerprintIDs.turnID
 				synthOptions.TurnStartedMs = attemptFingerprintIDs.turnStartedAtUnixMs
@@ -1121,7 +1130,7 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 			}
 			previousBody := body
 			var marshalErr error
-			body, marshalErr = marshalOpenAIUpstreamJSON(decoded)
+			body, marshalErr = marshalOpenAIForwardJSON(decoded, len(previousBody))
 			if marshalErr != nil {
 				return nil, fmt.Errorf("serialize request body: %w", marshalErr)
 			}
@@ -1803,7 +1812,7 @@ func (s *OpenAIGatewayService) forwardOpenAIResponsesAttempt(ctx context.Context
 					}
 					if removed {
 						previousBody := body
-						body, err = marshalOpenAIUpstreamJSON(decoded)
+						body, err = marshalOpenAIForwardJSON(decoded, len(previousBody))
 						if err != nil {
 							return nil, fmt.Errorf("serialize invalid_encrypted_content retry body: %w", err)
 						}

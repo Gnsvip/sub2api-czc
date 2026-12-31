@@ -11,6 +11,10 @@
           <Select v-model="orderFilters.payment_type" :options="paymentTypeFilterOptions" class="w-40" @change="loadOrders" />
           <Select v-model="orderFilters.order_type" :options="orderTypeFilterOptions" class="w-36" @change="loadOrders" />
           <div class="flex flex-1 flex-wrap items-center justify-end gap-2">
+            <button type="button" class="btn btn-primary whitespace-nowrap" @click="manualOpen = true">
+              <Icon name="plus" size="sm" />
+              {{ t('payment.admin.manual.title') }}
+            </button>
             <button type="button" class="btn btn-secondary whitespace-nowrap" @click="editTarget = 'default'">
               <Icon name="edit" size="sm" />
               {{ t('payment.orders.defaultContent') }}
@@ -35,26 +39,26 @@
               <Icon name="x" size="sm" />
               {{ t('payment.orders.cancel') }}
             </button>
-            <button v-if="row.status === 'FAILED'" @click="handleRetryOrder(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/20">
+            <button v-if="canRetryRecharge(row)" :disabled="retryingIds.has(row.id)" @click="handleRetryOrder(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-blue-600 hover:bg-blue-50 disabled:opacity-60 dark:text-blue-400 dark:hover:bg-blue-900/20">
               <Icon name="refresh" size="sm" />
               {{ t('payment.admin.retry') }}
             </button>
-            <template v-if="row.status === 'REFUND_REQUESTED'">
+            <template v-if="!isManualOrder(row) && row.status === 'REFUND_REQUESTED'">
               <span v-if="row.refund_amount" class="rounded-full bg-purple-100 px-1.5 py-0.5 text-xs font-medium text-purple-700 dark:bg-purple-900/30 dark:text-purple-300">{{ creditedAmountSymbol }}{{ row.refund_amount.toFixed(2) }}</span>
               <button @click="openRefundDialog(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-purple-600 hover:bg-purple-50 dark:text-purple-400 dark:hover:bg-purple-900/20">
                 <Icon name="check" size="sm" />
                 {{ t('payment.admin.approveRefund') }}
               </button>
             </template>
-            <button v-else-if="row.status === 'REFUND_FAILED'" @click="openRefundDialog(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-purple-600 hover:bg-purple-50 dark:text-purple-400 dark:hover:bg-purple-900/20">
+            <button v-else-if="!isManualOrder(row) && row.status === 'REFUND_FAILED'" @click="openRefundDialog(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-purple-600 hover:bg-purple-50 dark:text-purple-400 dark:hover:bg-purple-900/20">
               <Icon name="refresh" size="sm" />
               {{ t('payment.admin.retryRefund') }}
             </button>
-            <button v-else-if="row.status === 'REFUND_PENDING'" :disabled="refundQueryingIds.has(row.id)" @click="handleQueryRefund(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-orange-600 hover:bg-orange-50 disabled:opacity-60 dark:text-orange-400 dark:hover:bg-orange-900/20">
+            <button v-else-if="!isManualOrder(row) && row.status === 'REFUND_PENDING'" :disabled="refundQueryingIds.has(row.id)" @click="handleQueryRefund(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-orange-600 hover:bg-orange-50 disabled:opacity-60 dark:text-orange-400 dark:hover:bg-orange-900/20">
               <Icon name="refresh" size="sm" :class="refundQueryingIds.has(row.id) ? 'animate-spin' : ''" />
               {{ t('payment.admin.queryRefundStatus') }}
             </button>
-            <button v-else-if="row.status === 'COMPLETED' || row.status === 'PARTIALLY_REFUNDED'" @click="openRefundDialog(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20">
+            <button v-else-if="!isManualOrder(row) && (row.status === 'COMPLETED' || row.status === 'PARTIALLY_REFUNDED')" @click="openRefundDialog(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20">
               <Icon name="dollar" size="sm" />
               {{ t('payment.admin.refund') }}
             </button>
@@ -79,7 +83,11 @@
           <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.orderId') }}</p><p class="font-mono text-sm font-medium text-gray-900 dark:text-white">#{{ selectedOrder.id }}</p></div>
           <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.amount') }}</p><p class="text-sm font-medium text-gray-900 dark:text-white">{{ creditedAmountSymbol }}{{ selectedOrder.amount.toFixed(2) }}</p></div>
           <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.feeRate') }}</p><p class="text-sm text-gray-700 dark:text-gray-300">{{ selectedOrder.fee_rate }}%</p></div>
-          <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.expiresAt') }}</p><p class="text-sm text-gray-700 dark:text-gray-300">{{ formatDateTime(selectedOrder.expires_at) }}</p></div>
+          <template v-if="isManualOrder(selectedOrder)">
+            <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.manual.source') }}</p><p class="text-sm text-gray-700 dark:text-gray-300">{{ t('payment.admin.manual.title') }}</p></div>
+            <div class="col-span-2"><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.manual.tradeNo') }}</p><p class="break-all font-mono text-sm text-gray-700 dark:text-gray-300">{{ selectedOrder.payment_trade_no || t('payment.admin.manual.notProvided') }}</p></div>
+          </template>
+          <div v-else><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.expiresAt') }}</p><p class="text-sm text-gray-700 dark:text-gray-300">{{ formatDateTime(selectedOrder.expires_at) }}</p></div>
           <div v-if="selectedOrder.refund_reason" class="col-span-2"><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.refundReason') }}</p><p class="text-sm text-gray-700 dark:text-gray-300">{{ selectedOrder.refund_reason }}</p></div>
           <!-- Refund request info -->
           <div v-if="selectedOrder.refund_requested_at" class="col-span-2 border-t border-gray-200 pt-3 dark:border-dark-600">
@@ -105,7 +113,7 @@
             <div class="max-h-48 space-y-2 overflow-y-auto">
               <div v-for="log in orderAuditLogs" :key="log.id" class="rounded-lg border border-gray-100 bg-gray-50 p-2.5 dark:border-dark-600 dark:bg-dark-800">
                 <div class="flex items-center justify-between">
-                  <span class="break-all text-xs font-medium text-gray-700 dark:text-gray-300">{{ log.action?.startsWith('ORDER_CONTENT_') ? t('payment.orders.edited') : log.action }}</span>
+                  <span class="break-all text-xs font-medium text-gray-700 dark:text-gray-300">{{ auditAction(log) }}</span>
                   <span class="text-xs text-gray-400">{{ formatDateTime(log.created_at) }}</span>
                 </div>
                 <div v-if="log.detail" class="mt-1 break-all text-xs text-gray-500 dark:text-gray-400">{{ auditDetail(log) }}</div>
@@ -116,6 +124,8 @@
         </div>
       </div>
     </BaseDialog>
+
+    <ManualRechargeDialog v-if="manualOpen" @close="manualOpen = false" @created="handleOrderPageChange(1)" />
 
     <OrderContentEditor
       v-if="editTarget" :order="editTarget === 'default' ? undefined : editTarget"
@@ -132,7 +142,7 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminPaymentAPI, type OrderAuditLog } from '@/api/admin/payment'
 import { extractI18nErrorMessage } from '@/utils/apiError'
-import { formatOrderDateTime } from '@/components/payment/orderUtils'
+import { canRetryRecharge, formatOrderDateTime, isManualOrder } from '@/components/payment/orderUtils'
 import type { PaymentOrder } from '@/types/payment'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Pagination from '@/components/common/Pagination.vue'
@@ -140,6 +150,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import AdminRefundDialog from '@/components/admin/payment/AdminRefundDialog.vue'
+import ManualRechargeDialog from '@/components/admin/payment/ManualRechargeDialog.vue'
 import OrderContentEditor from '@/components/admin/payment/OrderContentEditor.vue'
 import OrderReceipt from '@/components/payment/OrderReceipt.vue'
 import InvoiceManagement from '@/components/payment/InvoiceManagement.vue'
@@ -150,6 +161,9 @@ const { t } = useI18n()
 const appStore = useAppStore()
 
 const ordersLoading = ref(false)
+const manualOpen = ref(false)
+const retryingIds = ref(new Set<number>())
+let listRequest = 0
 const orders = ref<PaymentOrder[]>([])
 const orderSearch = ref('')
 const orderFilters = reactive({ status: '', payment_type: '', order_type: '' })
@@ -173,6 +187,7 @@ function debounceLoadOrders() {
 }
 
 async function loadOrders() {
+  const request = ++listRequest
   ordersLoading.value = true
   try {
     const res = await adminPaymentAPI.getOrders({
@@ -180,11 +195,12 @@ async function loadOrders() {
       keyword: orderSearch.value || undefined, status: orderFilters.status || undefined,
       payment_type: orderFilters.payment_type || undefined, order_type: orderFilters.order_type || undefined,
     })
+    if (request !== listRequest) return
     orders.value = res.data.items || []
     orderPagination.total = res.data.total || 0
   } catch (err: unknown) {
-    appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
-  } finally { ordersLoading.value = false }
+    if (request === listRequest) appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
+  } finally { if (request === listRequest) ordersLoading.value = false }
 }
 
 function handleOrderPageChange(page: number) { orderPagination.page = page; loadOrders() }
@@ -208,6 +224,7 @@ const paymentTypeFilterOptions = computed(() => [
   { value: '', label: t('payment.admin.allPaymentTypes') },
   { value: 'alipay', label: t('payment.methods.alipay') },
   { value: 'wxpay', label: t('payment.methods.wxpay') },
+  { value: 'bank_transfer', label: t('payment.methods.bank_transfer') },
   { value: 'stripe', label: t('payment.methods.stripe') },
   { value: 'airwallex', label: t('payment.methods.airwallex') },
 ])
@@ -218,7 +235,30 @@ const orderTypeFilterOptions = computed(() => [
   { value: 'subscription', label: t('payment.admin.subscriptionOrder') },
 ])
 
+function auditAction(log: OrderAuditLog) {
+  if (log.action === 'MANUAL_RECHARGE_CONFLICT') return t('payment.admin.manual.conflict')
+  if (log.action === 'MANUAL_RECHARGE') return t('payment.admin.manual.title')
+  return log.action?.startsWith('ORDER_CONTENT_') ? t('payment.orders.edited') : log.action
+}
+
 function auditDetail(log: OrderAuditLog) {
+  if (log.action === 'MANUAL_RECHARGE_CONFLICT' && log.detail) {
+    try {
+      return t('payment.admin.manual.linked', { id: JSON.parse(log.detail).manual_order_id })
+    } catch {
+      return log.detail
+    }
+  }
+  if (log.action === 'MANUAL_RECHARGE' && log.detail) {
+    try {
+      const q = JSON.parse(log.detail)
+      const symbol = currencySymbol(q.currency)
+      const base = t('payment.orders.baseAmount') + ' ' + symbol + q.base_amount.toFixed(2)
+      return q.pay_base === q.base_amount ? base : base + ' · ' + t('payment.admin.manual.discounted') + ' ' + symbol + q.pay_base.toFixed(2)
+    } catch {
+      return log.detail
+    }
+  }
   if (!log.action?.startsWith('ORDER_CONTENT_') || !log.detail) return log.detail
   try {
     const { before, after } = JSON.parse(log.detail)
@@ -269,11 +309,15 @@ async function handleCancelOrder(order: PaymentOrder) {
 }
 
 async function handleRetryOrder(order: PaymentOrder) {
-  try { await adminPaymentAPI.retryRecharge(order.id); appStore.showSuccess(t('payment.admin.retrySuccess')); loadOrders() }
+  if (!canRetryRecharge(order) || retryingIds.value.has(order.id)) return
+  retryingIds.value.add(order.id)
+  try { await adminPaymentAPI.retryRecharge(order.id); appStore.showSuccess(t('payment.admin.retrySuccess')); await loadOrders() }
   catch (err: unknown) { appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error'))) }
+  finally { retryingIds.value.delete(order.id) }
 }
 
 function openRefundDialog(order: PaymentOrder) {
+  if (isManualOrder(order)) return
   selectedOrder.value = order
   refundRequireForce.value = false
   refundWarning.value = ''
@@ -291,7 +335,7 @@ function isRefundPendingWarning(warning: string | undefined): boolean {
 }
 
 async function handleRefund(data: { amount: number; reason: string; deduct_balance: boolean; force: boolean }) {
-  if (!selectedOrder.value) return
+  if (!selectedOrder.value || isManualOrder(selectedOrder.value)) return
   refundSubmitting.value = true
   try {
     const res = await adminPaymentAPI.refundOrder(selectedOrder.value.id, { amount: data.amount, reason: data.reason, deduct_balance: data.deduct_balance, force: data.force })
@@ -321,6 +365,7 @@ async function handleRefund(data: { amount: number; reason: string; deduct_balan
 }
 
 async function handleQueryRefund(order: PaymentOrder) {
+  if (isManualOrder(order)) return
   refundQueryingIds.value = new Set(refundQueryingIds.value).add(order.id)
   try {
     const res = await adminPaymentAPI.queryRefund(order.id)

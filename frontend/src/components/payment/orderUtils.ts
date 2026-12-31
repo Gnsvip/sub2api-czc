@@ -3,7 +3,19 @@
  * Used by AdminOrderDetail, AdminOrderTable, AdminRefundDialog, AdminOrdersView, etc.
  */
 
+import type { PaymentOrder } from '@/types/payment'
+
 export const DEFAULT_ORDER_CONTENT = '模型服务'
+
+export function isManualOrder(order: PaymentOrder): boolean {
+  return order.manual === true || order.provider_key === 'manual'
+}
+
+export function canRetryRecharge(order: PaymentOrder): boolean {
+  if (order.status === 'FAILED') return !!order.paid_at
+  if (!isManualOrder(order)) return false
+  return order.status === 'PAID' || (order.status === 'RECHARGING' && order.manual_lease_expired === true)
+}
 
 const STATUS_BADGE_MAP: Record<string, string> = {
   PENDING: 'badge-warning',

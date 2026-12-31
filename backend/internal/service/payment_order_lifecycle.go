@@ -198,7 +198,7 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 		notificationTradeNo := o.PaymentTradeNo
 		if upstreamTradeNo := strings.TrimSpace(resp.TradeNo); paymentOrderShouldPersistUpstreamTradeNo(queryRef, upstreamTradeNo, notificationTradeNo) {
 			if _, updateErr := s.entClient.PaymentOrder.Update().
-				Where(paymentorder.IDEQ(o.ID)).
+				Where(paymentorder.IDEQ(o.ID), paymentorder.PaidAtIsNil()).
 				SetPaymentTradeNo(upstreamTradeNo).
 				Save(ctx); updateErr != nil {
 				slog.Error("persist upstream trade no during checkPaid failed", "orderID", o.ID, "tradeNo", upstreamTradeNo, "error", updateErr)
@@ -366,7 +366,7 @@ func (s *PaymentService) VerifyOrderPublic(ctx context.Context, outTradeNo strin
 	o, err := s.entClient.PaymentOrder.Query().
 		Where(paymentorder.OutTradeNo(outTradeNo)).
 		Only(ctx)
-	if err != nil {
+	if err != nil || IsManualPaymentOrder(o) {
 		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
 	return o, nil

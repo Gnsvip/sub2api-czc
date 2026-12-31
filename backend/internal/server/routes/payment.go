@@ -113,6 +113,8 @@ func RegisterPaymentRoutes(
 		{
 			adminOrders.GET("", adminPaymentHandler.ListOrders)
 			adminOrders.GET("/:id", adminPaymentHandler.GetOrderDetail)
+			adminOrders.POST("/manual/quote", adminPaymentHandler.QuoteManualRecharge)
+			adminOrders.POST("/manual", adminPaymentHandler.CreateManualRecharge)
 			adminOrders.PUT("/:id/content", adminPaymentHandler.UpdateOrderContent)
 			adminOrders.POST("/:id/cancel", adminPaymentHandler.CancelOrder)
 			adminOrders.POST("/:id/retry", adminPaymentHandler.RetryFulfillment)

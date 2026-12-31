@@ -30,6 +30,10 @@ var createPaymentProviderFromInstance = provider.CreateProvider
 // For legacy orders without provider_instance_id, it resolves only when the
 // historical instance is uniquely identifiable from the stored order fields.
 func (s *PaymentService) getOrderProviderInstance(ctx context.Context, o *dbent.PaymentOrder) (*dbent.PaymentProviderInstance, error) {
+	if IsManualPaymentOrder(o) {
+		// Returning nil without an error would allow webhook registry fallback.
+		return nil, errManualPaymentGateway
+	}
 	if s == nil || s.entClient == nil || o == nil {
 		return nil, nil
 	}
@@ -54,7 +58,7 @@ func (s *PaymentService) getOrderProviderInstance(ctx context.Context, o *dbent.
 // Refunds must be pinned to an explicit historical binding, so legacy
 // "best-effort" provider guessing is intentionally not allowed here.
 func (s *PaymentService) getRefundOrderProviderInstance(ctx context.Context, o *dbent.PaymentOrder) (*dbent.PaymentProviderInstance, error) {
-	if s == nil || s.entClient == nil || o == nil {
+	if s == nil || s.entClient == nil || o == nil || IsManualPaymentOrder(o) {
 		return nil, nil
 	}
 
@@ -305,7 +309,14 @@ func (s *PaymentService) invalidateRefundBalanceCache(ctx context.Context, userI
 }
 
 func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*RefundResult, error) {
-	c, err := s.entClient.PaymentOrder.Update().Where(paymentorder.IDEQ(p.OrderID), paymentorder.StatusIn(OrderStatusCompleted, OrderStatusRefundRequested, OrderStatusRefundFailed)).SetStatus(OrderStatusRefunding).Save(ctx)
+	if IsManualPaymentOrder(p.Order) {
+		return nil, infraerrors.Forbidden("REFUND_DISABLED", "refund is not available for this order")
+	}
+	c, err := s.entClient.PaymentOrder.Update().Where(
+		paymentorder.IDEQ(p.OrderID),
+		paymentorder.Or(paymentorder.ProviderKeyIsNil(), paymentorder.ProviderKeyNEQ(ManualPaymentProviderKey)),
+		paymentorder.StatusIn(OrderStatusCompleted, OrderStatusRefundRequested, OrderStatusRefundFailed),
+	).SetStatus(OrderStatusRefunding).Save(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("lock: %w", err)
 	}

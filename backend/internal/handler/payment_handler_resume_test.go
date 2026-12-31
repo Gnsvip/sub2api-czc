@@ -86,6 +86,34 @@ func TestPublicOrderVerifyKeepsPaidDuringFulfillment(t *testing.T) {
 	require.False(t, buildPublicOrderVerifyResult(&dbent.PaymentOrder{Status: service.OrderStatusPending}).Paid)
 }
 
+func TestManualRechargeOwnerReceiptOmitsAdminDetails(t *testing.T) {
+	provider, notes := service.ManualPaymentProviderKey, "private notes"
+	order := &dbent.PaymentOrder{
+		ID: 2, UserID: 3, PaymentType: "bank_transfer", ProviderKey: &provider,
+		Amount: 11, BonusAmount: 1, PayAmount: 10.25,
+		PaymentTradeNo: "private-trade", UserNotes: &notes, ClientIP: "operator-ip",
+		ProviderSnapshot: map[string]any{"fee_amount": 0.25, "operator": "private-actor"},
+	}
+	items := sanitizePaymentOrdersForResponse([]*dbent.PaymentOrder{order}, map[int64]string{2: "模型服务"})
+	require.Len(t, items, 1)
+	got := items[0]
+	require.True(t, got.Manual)
+	require.NotNil(t, got.FeeAmount)
+	require.Equal(t, 0.25, *got.FeeAmount)
+	require.Equal(t, 1.0, got.BonusAmount)
+	require.Equal(t, "bank_transfer", got.PaymentType)
+	require.Equal(t, "模型服务", got.OrderContent)
+	body, err := json.Marshal(got)
+	require.NoError(t, err)
+	for _, hidden := range []string{"private", "operator-ip", "payment_trade_no", "provider_snapshot", "user_notes"} {
+		require.NotContains(t, string(body), hidden)
+	}
+	order.ProviderKey = nil
+	online := sanitizePaymentOrderForResponse(order)
+	require.False(t, online.Manual)
+	require.Nil(t, online.FeeAmount)
+}
+
 func TestVerifyOrderPublicReturnsLegacyOrderState(t *testing.T) {
 	t.Parallel()
 
@@ -174,6 +202,17 @@ func TestVerifyOrderPublicReturnsLegacyOrderState(t *testing.T) {
 		require.NotContains(t, resp.Data, field)
 	}
 	require.NotZero(t, order.ID)
+
+	// A receipt entered by an administrator has no public checkout session.
+	err = order.Update().SetProviderKey(service.ManualPaymentProviderKey).Exec(context.Background())
+	require.NoError(t, err)
+	recorder = httptest.NewRecorder()
+	ctx, _ = gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/v1/payment/public/orders/verify", bytes.NewBufferString(`{"out_trade_no":"legacy-order-no"}`))
+	h.VerifyOrderPublic(ctx)
+	require.Equal(t, http.StatusNotFound, recorder.Code)
+	require.NotContains(t, recorder.Body.String(), "legacy-order-no")
+	require.NotContains(t, recorder.Body.String(), "trade-public-verify")
 }
 
 func TestResolveOrderPublicByResumeTokenReturnsFrontendContractFields(t *testing.T) {
@@ -263,6 +302,16 @@ func TestResolveOrderPublicByResumeTokenReturnsFrontendContractFields(t *testing
 	require.Contains(t, resp.Data, "created_at")
 	require.Contains(t, resp.Data, "expires_at")
 	require.Contains(t, resp.Data, "refund_amount")
+
+	err = order.Update().SetProviderKey(service.ManualPaymentProviderKey).Exec(context.Background())
+	require.NoError(t, err)
+	recorder = httptest.NewRecorder()
+	ctx, _ = gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/v1/payment/public/orders/resolve", bytes.NewBufferString(`{"resume_token":"`+token+`"}`))
+	h.ResolveOrderPublicByResumeToken(ctx)
+	require.Equal(t, http.StatusNotFound, recorder.Code)
+	require.NotContains(t, recorder.Body.String(), "resolve-order-no")
+	require.NotContains(t, recorder.Body.String(), "trade-public-resolve")
 }
 
 func TestResolveOrderPublicByResumeTokenReturnsBadRequestForMismatchedToken(t *testing.T) {

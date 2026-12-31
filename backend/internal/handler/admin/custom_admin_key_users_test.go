@@ -65,6 +65,37 @@ func TestScopedAdminUserResponsePreservesFullAdminResponses(t *testing.T) {
 	}
 }
 
+func TestManualRechargeIdentitySearchPreservesAdminKeyPermissions(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &scopedUserResponseService{}
+	h := NewUserHandler(svc, nil, nil, nil, nil, nil, nil)
+	for _, restricted := range []bool{false, true} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest("GET", "/users?identity_only=true&include_subscriptions=true&search=%237&status=active", nil)
+		if restricted {
+			c.Request = c.Request.WithContext(adminaccess.WithPrincipal(c.Request.Context(), &adminaccess.Principal{
+				KeyID: "users", Policy: adminaccess.Policy{GlobalPermissions: []string{"users.read"}},
+			}))
+		}
+		h.List(c)
+		require.Equal(t, 200, w.Code)
+		require.Equal(t, !restricted, svc.filters.IdentityOnly)
+		require.Equal(t, "#7", svc.filters.Search)
+		require.Equal(t, service.StatusActive, svc.filters.Status)
+		require.NotNil(t, svc.filters.IncludeSubscriptions)
+		require.False(t, *svc.filters.IncludeSubscriptions)
+		require.Contains(t, w.Body.String(), "user@example.com")
+		require.NotContains(t, w.Body.String(), "内部")
+		require.NotContains(t, w.Body.String(), "subscriptions")
+		if restricted {
+			require.NotContains(t, w.Body.String(), "balance")
+		} else {
+			require.Contains(t, w.Body.String(), `"balance":123`)
+		}
+	}
+}
+
 func TestScopedAdminUserBalanceReplayRejectsDifferentCredential(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	previous := service.DefaultIdempotencyCoordinator()

@@ -148,6 +148,7 @@ type BindUserAuthIdentityChannelRequest struct {
 //   - status: filter by user status
 //   - role: filter by user role
 //   - search: search in email, username
+//   - identity_only: lightweight recipient picker, also accepts a numeric ID or #ID
 //   - attr[{id}]: filter by custom attribute value, e.g. attr[1]=company
 //   - group_name: fuzzy filter by allowed group name
 //   - api_key_group_id: filter by the exact group bound to the user's API keys
@@ -186,7 +187,8 @@ func (h *UserHandler) List(c *gin.Context) {
 		filters.IncludeSubscriptions = &includeSubscriptions
 	}
 	principal := adminaccess.RestrictedFromContext(c.Request.Context())
-	if principal != nil {
+	filters.IdentityOnly = principal == nil && parseBoolQueryWithDefault(c.Query("identity_only"), false)
+	if principal != nil || filters.IdentityOnly {
 		includeSubscriptions := false
 		filters.IncludeSubscriptions = &includeSubscriptions
 	}
@@ -201,6 +203,15 @@ func (h *UserHandler) List(c *gin.Context) {
 		out := make([]any, len(users))
 		for i := range users {
 			out[i] = adminUserResponse(c, &users[i])
+		}
+		response.Paginated(c, out, total, page, pageSize)
+		return
+	}
+
+	if filters.IdentityOnly {
+		out := make([]gin.H, len(users))
+		for i, u := range users {
+			out[i] = gin.H{"id": u.ID, "email": u.Email, "username": u.Username, "balance": u.Balance, "status": u.Status}
 		}
 		response.Paginated(c, out, total, page, pageSize)
 		return

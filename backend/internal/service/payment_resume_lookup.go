@@ -22,6 +22,9 @@ func (s *PaymentService) GetPublicOrderByResumeToken(ctx context.Context, token 
 		}
 		return nil, fmt.Errorf("get order by resume token: %w", err)
 	}
+	if IsManualPaymentOrder(order) {
+		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
+	}
 	if claims.UserID > 0 && order.UserID != claims.UserID {
 		return nil, invalidResumeTokenMatchError()
 	}

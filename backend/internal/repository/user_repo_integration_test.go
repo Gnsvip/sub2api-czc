@@ -5,6 +5,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -401,6 +402,34 @@ func (s *UserRepoSuite) TestListWithFilters_SearchByUsername() {
 	s.Require().NoError(err)
 	s.Require().Len(users, 1)
 	s.Require().Equal("JohnDoe", users[0].Username)
+}
+
+func (s *UserRepoSuite) TestListWithFilters_IdentityOnly() {
+	target := s.mustCreateUser(&service.User{Email: "pick@test.com", Username: "Alicia", Notes: "private-note", Balance: 12.5})
+	id := strconv.FormatInt(target.ID, 10)
+	s.mustCreateUser(&service.User{Email: "other" + id + "@test.com", Username: "Other"})
+	inactive := s.mustCreateUser(&service.User{Email: "inactive@test.com", Status: service.StatusDisabled})
+	for _, tc := range []struct {
+		search string
+		total  int64
+	}{
+		{id, 2}, {"#" + id, 1}, {"PICK@", 1}, {"alici", 1},
+		{"private-note", 0}, {"#" + strconv.FormatInt(inactive.ID, 10), 0},
+	} {
+		items, page, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 1},
+			service.UserListFilters{IdentityOnly: true, Search: tc.search, Status: service.StatusActive})
+		s.Require().NoError(err)
+		s.Require().Equal(tc.total, page.Total, "search %q", tc.search)
+		if tc.total == 0 {
+			s.Require().Empty(items)
+			continue
+		}
+		s.Require().Len(items, 1)
+		s.Require().Equal(target.ID, items[0].ID)
+		s.Require().Equal(target.Balance, items[0].Balance)
+		s.Require().Empty(items[0].Notes)
+		s.Require().Empty(items[0].PasswordHash)
+	}
 }
 
 func (s *UserRepoSuite) TestListWithFilters_LoadsActiveSubscriptions() {

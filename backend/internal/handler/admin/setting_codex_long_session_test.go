@@ -110,7 +110,7 @@ func TestCodexLongSessionMetricsAllowlist(t *testing.T) {
 	data := codexSettingsHTTP(t, r, http.MethodGet, codexLongSessionPath+"/metrics", "", http.StatusOK)
 	var metrics map[string]any
 	require.NoError(t, json.Unmarshal(data, &metrics))
-	allowed := strings.Fields(`requests large_requests soft_candidates soft_hints rejected_413 upstream_413 duplicates busy
+	allowed := strings.Fields(`requests large_requests soft_candidates soft_hints rejected_413 upstream_413 duplicates busy recovery_admitted recovery_busy early_413
  raw_bytes decoded_bytes history_image_bytes forwarded_bytes transfer_before_bytes transfer_saved_bytes transfer_compressed transfer_415
  delta_hit delta_skip delta_fallback delta_failed delta_saved_bytes compact_attempts compact_success compact_failed
  compact_before_bytes compact_after_bytes compact_pairs ws_message_bytes ws_rejected history_images_reduced history_images_saved_bytes forward_busy forward_too_large forward_auto_mib forward_inflight_bytes forward_user_busy

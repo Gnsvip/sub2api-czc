@@ -11,17 +11,17 @@
     </div>
     <p v-if="failed" role="alert" class="mt-2 text-sm text-red-600">{{ t('admin.settings.codexLongSession.metricsFailed') }}</p>
     <div v-if="metrics" class="mt-4 grid gap-4 lg:grid-cols-2">
-      <section v-for="(keys, name) in sections" :key="name" class="rounded-xl bg-gray-50 p-4 dark:bg-dark-800">
+      <section v-for="(keys, name) in sections" :key="name" class="rounded-xl bg-gray-50 p-4 dark:bg-dark-800" :class="{ 'lg:col-span-2': name === 'recovery' }">
         <h4 class="mb-3 text-sm font-medium text-gray-900 dark:text-white">
           {{ t('admin.settings.codexLongSession.' + name) }}
         </h4>
-        <dl class="space-y-2 text-sm">
+        <dl class="grid gap-y-2 text-sm" :class="{ 'lg:grid-cols-3 lg:gap-x-6': name === 'recovery' }">
           <div v-for="key in keys" :key="key" class="flex justify-between gap-2">
             <dt class="text-gray-600 dark:text-gray-400">{{ t('admin.settings.codexLongSession.' + key) }}</dt>
             <dd class="whitespace-nowrap tabular-nums" :data-testid="key">{{ format(key) }}</dd>
           </div>
         </dl>
-        <p v-if="name === 'forwarding' || name === 'forwardQueue'" class="mt-3 text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+        <p v-if="name === 'forwarding' || name === 'forwardQueue' || name === 'recovery'" class="mt-3 text-xs leading-relaxed text-gray-500 dark:text-gray-400">
           {{ t('admin.settings.codexLongSession.' + name + 'Hint') }}
         </p>
       </section>
@@ -59,6 +59,7 @@ const sections = {
     'forward_queue_depth', 'forward_waited', 'forward_admitted_after_wait',
     'forward_wait_timeout', 'forward_wait_canceled', 'forward_queue_full'
   ],
+  recovery: ['recovery_admitted', 'recovery_busy', 'early_413'],
   traffic: ['requests', 'large_requests', 'soft_candidates', 'soft_hints', 'rejected_413', 'upstream_413', 'ws_rejected', 'duplicates', 'busy'],
   transfer: [
     'raw_bytes', 'decoded_bytes', 'ws_message_bytes', 'history_image_bytes',

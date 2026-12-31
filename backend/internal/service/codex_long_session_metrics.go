@@ -76,6 +76,9 @@ func CodexLongSessionMetrics() map[string]any {
 	for _, name := range []string{"forward_queue_depth", "forward_waited", "forward_admitted_after_wait", "forward_wait_timeout", "forward_queue_full", "forward_wait_canceled"} {
 		result[name] = codexTotals.counters[name]
 	}
+	for _, name := range []string{"recovery_admitted", "recovery_busy", "early_413"} {
+		result[name] = codexTotals.counters[name]
+	}
 	result["forward_user_busy"] = codexTotals.counters["forward_user_busy"]
 	for _, name := range []string{"requests", "large_requests", "soft_candidates", "soft_hints", "rejected_413", "upstream_413", "duplicates", "busy", "raw_bytes", "decoded_bytes", "history_image_bytes", "forwarded_bytes", "transfer_before_bytes", "transfer_saved_bytes", "transfer_compressed", "transfer_415", "delta_hit", "delta_skip", "delta_fallback", "delta_failed", "delta_saved_bytes", "compact_attempts", "compact_success", "compact_failed", "compact_before_bytes", "compact_after_bytes", "compact_pairs", "ws_message_bytes", "ws_rejected", "history_images_reduced", "history_images_saved_bytes", "forward_busy", "forward_too_large"} {
 		result[name] = codexTotals.counters[name]
@@ -164,6 +167,7 @@ func RecordCodexDelta(ctx context.Context, outcome string, before, after int64) 
 type CodexIngressSample struct {
 	ImagesReduced, ImageSavings                                               int64
 	ForwardBusy, ForwardUserBusy, ForwardTooLarge                             bool
+	RecoveryAdmitted, RecoveryBusy, EarlyTooLarge                             bool
 	Raw, Decoded, HistoryImages                                               int64
 	Read, Decode                                                              time.Duration
 	Large, Soft, Hint, Duplicate, Busy, Rejected, WebSocket, Compact, Success bool
@@ -185,6 +189,16 @@ func (s CodexIngressSample) Record(c *gin.Context) {
 	}
 	if s.ForwardTooLarge {
 		m["forward_too_large"]++
+	}
+	// Admission may happen before the body identifies a compaction request.
+	if s.RecoveryAdmitted {
+		m["recovery_admitted"]++
+	}
+	if s.RecoveryBusy {
+		m["recovery_busy"]++
+	}
+	if s.EarlyTooLarge {
+		m["early_413"]++
 	}
 	if s.WebSocket {
 		m["ws_message_bytes"] += s.Decoded

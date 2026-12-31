@@ -91,6 +91,60 @@ func ReduceCodexHistoryImages(ctx context.Context, body []byte, targetBytes int6
 	return out, len(edits), "reduced"
 }
 
+// CodexHistoryPrefixProtected looks only at complete fields and items from
+// a bounded prefix. A positive result means that the existing screenshot
+// reducer would refuse the history even if there are more tools at the end.
+// Missing, truncated or unfamiliar fields can never authorize a rewrite.
+func CodexHistoryPrefixProtected(prefix []byte) bool {
+	d := json.NewDecoder(bytes.NewReader(prefix))
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
+		return false
+	}
+	var raw json.RawMessage
+	for fields := 0; fields < 96 && d.More(); fields++ {
+		tok, err := d.Token()
+		if err != nil {
+			return false
+		}
+		key, ok := tok.(string)
+		if !ok {
+			return false
+		}
+		if codexImageProtectedKey(key) {
+			return true
+		}
+		if key != "input" {
+			if d.Decode(&raw) != nil {
+				return false
+			}
+			continue
+		}
+		if t, err := d.Token(); err != nil || t != json.Delim('[') {
+			return false
+		}
+		for i := 0; i < 128 && d.More(); i++ {
+			if d.Decode(&raw) != nil {
+				return false
+			}
+			item := parseRawJSONView(raw)
+			if !codexImageObjectSafe(raw, item) {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+func codexImageProtectedKey(key string) bool {
+	switch key {
+	case "encrypted_content", "signature", "thought_signature", "digest", "compaction", "compaction_trigger",
+		"previous_response_id", "conversation", "conversation_id", "context_management":
+		return true
+	}
+	return false
+}
+
 // Inspect only validated objects. Do not materialize large string members
 // merely to detect duplicate keys or opaque state. Reject escaped identifiers
 // so a second decoder cannot pair different calls.
@@ -108,10 +162,10 @@ func codexImageObjectSafe(body []byte, obj gjson.Result) bool {
 			return false
 		}
 		seen[key] = true
-		switch key {
-		case "encrypted_content", "signature", "thought_signature", "digest", "compaction", "compaction_trigger",
-			"previous_response_id", "conversation", "conversation_id", "context_management":
+		if codexImageProtectedKey(key) {
 			return false
+		}
+		switch key {
 		case "type", "call_id", "status", "role", "model", "request_kind":
 			return len(v) <= 512 && v[0] == '"' && bytes.IndexByte(v, '\\') < 0
 		case "output", "input":

@@ -614,7 +614,8 @@ func restoreOpenAIUpstreamJSONTopLevelOrder(original, encoded []byte) []byte {
 	}
 	encodedMembers := make(map[string]member)
 	encodedOrder := make([]string, 0, 16)
-	root := gjson.ParseBytes(encoded)
+	// The borrowed raw values are copied to buf before this function returns.
+	root := parseRawJSONView(encoded)
 	if root.Type != gjson.JSON || !root.IsObject() {
 		return encoded
 	}
@@ -689,7 +690,7 @@ func restoreOpenAIUpstreamJSONTopLevelOrder(original, encoded []byte) []byte {
 // openAIUpstreamJSONTopLevelKeys lists the top-level object keys in document
 // order (first occurrence only). Returns nil for non-objects.
 func openAIUpstreamJSONTopLevelKeys(body []byte) []string {
-	root := gjson.ParseBytes(body)
+	root := parseRawJSONView(body)
 	if root.Type != gjson.JSON || !root.IsObject() {
 		return nil
 	}
@@ -700,7 +701,8 @@ func openAIUpstreamJSONTopLevelKeys(body []byte) []string {
 			return true
 		}
 		seen[key.String()] = true
-		keys = append(keys, key.String())
+		// Keep the returned keys independent of the borrowed request buffer.
+		keys = append(keys, strings.Clone(key.String()))
 		return true
 	})
 	return keys

@@ -1161,6 +1161,26 @@ export async function getSettings(): Promise<SystemSettings> {
   return data;
 }
 
+export interface CCSwitchCacheStatus {
+  enabled: boolean;
+  refreshing: boolean;
+  checked_at?: string;
+  failed: boolean;
+  local: Record<string, { version: string; size: number }>;
+}
+
+const ccSwitchCacheURL = "/admin/settings/cc-switch/cache";
+
+export async function getCCSwitchCache(signal?: AbortSignal): Promise<CCSwitchCacheStatus> {
+  const { data } = await apiClient.get<CCSwitchCacheStatus>(ccSwitchCacheURL, { signal });
+  return data;
+}
+
+export async function refreshCCSwitchCache(force: boolean, signal?: AbortSignal): Promise<CCSwitchCacheStatus> {
+  const { data } = await apiClient.post<CCSwitchCacheStatus>(ccSwitchCacheURL + "/refresh", { force }, { signal });
+  return data;
+}
+
 export interface PlazaCatalogGroup {
   id: number;
   name: string;
@@ -1856,6 +1876,8 @@ export const settingsAPI = {
   updateAstraAutoGroupSettings,
   getSettings,
   updateSettings,
+  getCCSwitchCache,
+  refreshCCSwitchCache,
   getGuideSettings,
   updateGuideSettings,
   restoreGuideSettings,

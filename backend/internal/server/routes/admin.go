@@ -73,7 +73,7 @@ func RegisterAdminRoutes(
 		registerRedeemCodeRoutes(admin, h)
 
 		// 系统设置
-		registerSettingsRoutes(admin, h, stepUpAuth)
+		registerSettingsRoutes(admin, h, stepUpAuth, settingService)
 
 		// 数据管理
 		registerDataManagementRoutes(admin, h, stepUpAuth)
@@ -576,12 +576,14 @@ func registerRedeemCodeRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	}
 }
 
-func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware) {
+func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware, settings *service.SettingService) {
 	adminSettings := admin.Group("/settings")
 	registerScopedAdminKeyRoutes(adminSettings, h, stepUpAuth)
 	{
 		adminSettings.GET("", h.Admin.Setting.GetSettings)
 		adminSettings.GET("/first-token-metrics", h.Admin.Setting.GetFirstTokenMetrics)
+		adminSettings.GET("/cc-switch/cache", h.User.CCSwitchCacheStatus(settings))
+		adminSettings.POST("/cc-switch/cache/refresh", h.User.CCSwitchCacheStatus(settings))
 		adminSettings.GET("/model-plaza-catalog", h.ModelPlaza.AdminCatalog)
 		adminSettings.PUT("", h.Admin.Setting.UpdateSettings)
 		adminSettings.GET("/astra-auto-group", h.Admin.Setting.GetAstraAutoGroupSettings)

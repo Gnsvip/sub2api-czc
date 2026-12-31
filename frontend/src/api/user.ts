@@ -204,8 +204,14 @@ export interface CcSwitchRelease {
   downloads: Partial<Record<'windows-x64' | 'windows-arm64' | 'macos' | 'linux-x64' | 'linux-arm64', string>>
 }
 
+export interface CcSwitchLocalInstaller {
+  version: string
+  size: number
+}
+
 export interface CcSwitchInstallers extends CcSwitchRelease {
   github?: CcSwitchRelease
+  local?: Partial<Record<keyof CcSwitchRelease['downloads'], CcSwitchLocalInstaller>>
   disabled?: boolean
   custom_url?: string
 }
@@ -213,6 +219,37 @@ export interface CcSwitchInstallers extends CcSwitchRelease {
 export async function getCcSwitchInstallers(): Promise<CcSwitchInstallers> {
   const { data } = await apiClient.get<CcSwitchInstallers>('/user/cc-switch/installers', { timeout: 5000 })
   return data
+}
+
+// Only the fixed site endpoint gets the user's credentials. A null result
+// allows an ordinary browser download from the public mirror.
+export async function downloadCcSwitchInstaller(
+  target: keyof CcSwitchRelease['downloads'],
+  installer: CcSwitchLocalInstaller,
+  signal: AbortSignal,
+  onProgress: (loaded: number) => void
+): Promise<Blob | null> {
+  try {
+    const { data, status } = await apiClient.get<Blob>(`/user/cc-switch/download/${target}`, {
+      params: { version: installer.version },
+      responseType: 'blob',
+      timeout: 0, // The guide applies a timeout to stalled transfers only.
+      signal,
+      onDownloadProgress: ({ loaded }) => onProgress(loaded),
+    })
+    if (status !== 200 || !(data instanceof Blob) || data.size !== installer.size ||
+        data.type.split(';')[0] !== 'application/octet-stream') return null
+    return data
+  } catch (error) {
+    const { status, code } = error as { status?: number; code?: string }
+    // Authentication failures, including a failed token refresh, and live
+    // policy changes must never turn into an external download.
+    if (code !== 'TOKEN_REFRESH_UNAVAILABLE' &&
+        (code === 'ERR_CANCELED' || status === 0 || status === 404 || status === 408 || status === 429 || (status ?? 0) >= 500)) {
+      return null
+    }
+    throw error
+  }
 }
 
 export const userAPI = {
@@ -233,6 +270,7 @@ export const userAPI = {
   rotateAffiliateInviteCode,
   getMyPlatformQuotas,
   getCcSwitchInstallers,
+  downloadCcSwitchInstaller,
 }
 
 export default userAPI

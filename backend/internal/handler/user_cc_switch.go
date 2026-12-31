@@ -25,15 +25,19 @@ const (
 type ccSwitchInstallerList struct {
 	Version   string            `json:"version"`
 	Downloads map[string]string `json:"downloads"`
+	// Old manifests without checksums are still useful for browser links.
+	// Only verified assets are eligible for a server-side copy.
+	verified map[string]ccSwitchFile
 }
 
 // Keep the original fields for older clients. The two sources may publish at
 // different times, so each list carries its own version.
 type ccSwitchInstallers struct {
 	ccSwitchInstallerList
-	GitHub    *ccSwitchInstallerList `json:"github,omitempty"`
-	Disabled  bool                   `json:"disabled,omitempty"`
-	CustomURL string                 `json:"custom_url,omitempty"`
+	GitHub    *ccSwitchInstallerList  `json:"github,omitempty"`
+	Disabled  bool                    `json:"disabled,omitempty"`
+	CustomURL string                  `json:"custom_url,omitempty"`
+	Local     map[string]ccSwitchFile `json:"local,omitempty"`
 }
 
 type ccSwitchInstallerCache struct {
@@ -66,7 +70,20 @@ func (h *UserHandler) GetCCSwitchInstallers(settings *service.SettingService) gi
 			})
 			return
 		}
-		response.Success(c, h.ccSwitchInstallers.get())
+		// A local hit must not wait for either external release API, even
+		// immediately after a restart or during a background refresh.
+		if m := h.ccSwitchMirror; m != nil {
+			m.waitForDisk(c.Request.Context())
+			if catalog := m.catalog(); len(catalog.Local) > 0 {
+				response.Success(c, catalog)
+				return
+			}
+		}
+		catalog := h.ccSwitchInstallers.get()
+		if m := h.ccSwitchMirror; m != nil {
+			catalog.Local = m.catalog().Local
+		}
+		response.Success(c, catalog)
 	}
 }
 
@@ -147,7 +164,10 @@ func readCCSwitchMetadata(transport http.RoundTripper, endpoint string, maxBytes
 func fetchCCSwitchInstallers(transport http.RoundTripper) ccSwitchInstallerList {
 	var manifest struct {
 		Version, Tag string
-		Files        []struct{ Platform, Kind, Arch, Name, URL string }
+		Files        []struct {
+			Platform, Kind, Arch, Name, URL, SHA256 string
+			Size                                    int64
+		}
 	}
 	if !readCCSwitchMetadata(transport, ccSwitchOrigin+"/manifest.json", 64<<10, &manifest) ||
 		!ccSwitchVersion.MatchString(manifest.Version) || manifest.Tag != "v"+manifest.Version {
@@ -162,6 +182,7 @@ func fetchCCSwitchInstallers(transport http.RoundTripper) ccSwitchInstallerList 
 		for _, f := range manifest.Files {
 			if f.Platform == pkg.platform && f.Kind == pkg.kind && f.Arch == pkg.arch && f.Name == name && f.URL == url {
 				result.Downloads[pkg.key] = url
+				result.addVerified(pkg.key, f.Size, f.SHA256)
 				break
 			}
 		}
@@ -175,10 +196,11 @@ func fetchCCSwitchGitHubInstallers(transport http.RoundTripper) ccSwitchInstalle
 		Draft      bool   `json:"draft"`
 		Prerelease bool   `json:"prerelease"`
 		Assets     []struct {
-			Name  string `json:"name"`
-			State string `json:"state"`
-			Size  int64  `json:"size"`
-			URL   string `json:"browser_download_url"`
+			Name   string `json:"name"`
+			State  string `json:"state"`
+			Size   int64  `json:"size"`
+			Digest string `json:"digest"`
+			URL    string `json:"browser_download_url"`
 		} `json:"assets"`
 	}
 	if !readCCSwitchMetadata(transport, ccSwitchGitHubLatest, 512<<10, &release) || release.Draft || release.Prerelease {
@@ -195,6 +217,9 @@ func fetchCCSwitchGitHubInstallers(transport http.RoundTripper) ccSwitchInstalle
 		for _, asset := range release.Assets {
 			if asset.Name == name && asset.URL == url && asset.State == "uploaded" && asset.Size > 0 {
 				result.Downloads[pkg.key] = url
+				if digest, ok := strings.CutPrefix(asset.Digest, "sha256:"); ok {
+					result.addVerified(pkg.key, asset.Size, digest)
+				}
 				break
 			}
 		}

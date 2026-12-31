@@ -353,6 +353,9 @@ describe('user KeysView column settings', () => {
       const dialog = wrapper.get('[role="dialog"]')
       expect(dialog.text().includes('consoleGuide.codexEnableHint')).toBe(platform === 'openai')
       if (platform === 'openai') {
+        const hint = dialog.get('span.text-amber-700')
+        expect(hint.text()).toBe('consoleGuide.codexEnableHint')
+        expect(hint.classes()).toEqual(expect.arrayContaining(['font-semibold', 'dark:text-amber-300']))
         expect(dialog.find('figure img').exists()).toBe(false)
         await getButtonByText(wrapper, 'consoleGuide.showExample').trigger('click')
         expect(dialog.get('figure img').attributes('src')).toContain('cc-enable-codex')

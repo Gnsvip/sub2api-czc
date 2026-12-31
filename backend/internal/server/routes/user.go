@@ -30,6 +30,7 @@ func RegisterUserRoutes(
 		{
 			user.GET("/profile", h.User.GetProfile)
 			user.GET("/cc-switch/installers", h.User.GetCCSwitchInstallers(settingService))
+			user.GET("/cc-switch/download/:target", panelRateLimiter.Heavy(), h.User.DownloadCCSwitchInstaller(settingService))
 			user.GET("/security-records", panelRateLimiter.Heavy(), h.Admin.ContentModeration.ListMySecurityRecords)
 			if h.MCPOAuth != nil {
 				user.GET("/mcp/config", h.MCPOAuth.ConnectionConfig)

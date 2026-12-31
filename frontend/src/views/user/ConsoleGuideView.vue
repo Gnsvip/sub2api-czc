@@ -16,14 +16,27 @@
               <select
                 v-if="!manifest.custom_url"
                 v-model="target"
+                :disabled="progress !== null"
                 class="h-9 rounded-lg border border-gray-200 bg-white px-2 text-sm focus:border-primary-500 dark:border-dark-600 dark:bg-dark-800"
                 :aria-label="t('consoleGuide.system')"
               >
                 <option disabled value="">{{ t('consoleGuide.system') }}</option>
                 <option v-for="(item, key) in installerTargets" :key="key" :value="key">{{ item.label }}</option>
               </select>
+              <button
+                v-if="links?.local"
+                type="button"
+                class="btn h-9 rounded-lg bg-primary-50 px-3 py-1 text-primary-700 hover:bg-primary-100 dark:bg-primary-900/40 dark:text-primary-300"
+                :disabled="progress !== null"
+                :aria-busy="progress !== null"
+                data-testid="cc-switch-download"
+                @click="downloadLocal"
+              >
+                <Icon name="download" size="sm" />
+                {{ progress === null ? t('consoleGuide.download') : t('consoleGuide.downloading', { percent: progress }) }}
+              </button>
               <a
-                v-if="links"
+                v-else-if="links"
                 class="btn h-9 rounded-lg bg-primary-50 px-3 py-1 text-primary-700 hover:bg-primary-100 dark:bg-primary-900/40 dark:text-primary-300"
                 :href="links.primary"
                 download
@@ -38,9 +51,13 @@
                 {{ t('consoleGuide.download') }}
               </button>
               <div class="flex flex-wrap items-center gap-x-4 sm:ml-2">
+                <span v-if="links?.local" class="text-xs text-gray-500 dark:text-gray-400">
+                  {{ t('consoleGuide.localVersion', { version: links.local.version }) }}
+                </span>
                 <a
                   v-if="links?.github"
                   :href="links.github"
+                  @click="cancelDownload"
                   download
                   rel="noopener noreferrer"
                   class="inline-flex min-h-9 items-center gap-1.5 text-gray-600 hover:underline dark:text-dark-200"
@@ -66,7 +83,7 @@
               id="cc-switch-download-help"
               class="my-2 max-w-2xl space-y-2 rounded-xl bg-gray-50 px-4 py-3 leading-6 dark:bg-dark-900"
             >
-              <p>{{ t('consoleGuide.chromeWarning') }}</p>
+              <p class="font-semibold text-amber-700 dark:text-amber-300">{{ t('consoleGuide.chromeWarning') }}</p>
               <div class="flex w-fit max-w-full items-center gap-1 rounded-lg border border-gray-200 bg-white px-2 py-1 dark:border-dark-700 dark:bg-dark-800 sm:gap-3 sm:px-3">
                 <code class="min-w-0 select-all break-all text-xs sm:text-[13px]">{{ chromeSecurityUrl }}</code>
                 <button
@@ -101,7 +118,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import GitHubMark from '@/components/auth/GitHubMark.vue'
@@ -126,7 +143,7 @@ const endpoint = computed(() => {
 })
 const manifest = ref<CcSwitchInstallers | null>(null)
 const target = ref<InstallerTarget | ''>('')
-const links = computed(() => {
+const links = computed<ReturnType<typeof installerLinks> | null>(() => {
   if (!manifest.value) return null
   if (manifest.value.custom_url) return { primary: manifest.value.custom_url, github: null }
   return target.value ? installerLinks(target.value, manifest.value) : null
@@ -134,6 +151,65 @@ const links = computed(() => {
 const showDownloadHelp = ref(false)
 const chromeSecurityUrl = 'chrome://settings/security'
 const { copied, copyToClipboard } = useClipboard()
+
+const progress = ref<number | null>(null)
+let activeDownload: AbortController | null = null
+
+function cancelDownload() {
+  activeDownload?.abort()
+  activeDownload = null
+  progress.value = null
+}
+onBeforeUnmount(cancelDownload)
+
+function saveInstaller(url: string, filename = '') {
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.rel = 'noopener noreferrer'
+  link.click()
+}
+
+async function downloadLocal() {
+  const source = links.value
+  if (!source?.local || !target.value || activeDownload) return
+  const installer = source.local
+  const request = new AbortController()
+  activeDownload = request
+  progress.value = 0
+  // Keep slow but active downloads alive. Abort a stalled connection so the
+  // browser can try the official source without saving a truncated installer.
+  let idleTimer: number | undefined
+  function onProgress(loaded: number) {
+    if (activeDownload !== request || request.signal.aborted) return
+    window.clearTimeout(idleTimer)
+    idleTimer = window.setTimeout(() => request.abort(), 30_000)
+    progress.value = Math.min(99, Math.floor(100 * loaded / installer.size))
+  }
+  onProgress(0)
+  try {
+    const blob = await userAPI.downloadCcSwitchInstaller(target.value, installer, request.signal, onProgress)
+    if (activeDownload !== request) return
+    if (!blob) {
+      app.showInfo(t('consoleGuide.downloadFallback'))
+      saveInstaller(source.primary)
+      return
+    }
+    const url = URL.createObjectURL(blob)
+    try {
+      saveInstaller(url, installer.filename)
+    } finally {
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    }
+  } catch {
+    if (activeDownload !== request) return
+    manifest.value = null
+    app.showWarning(t('consoleGuide.downloadUnavailable'))
+  } finally {
+    window.clearTimeout(idleTimer)
+    if (activeDownload === request) cancelDownload()
+  }
+}
 
 onMounted(async () => {
   // Resolve visibility first. An unreachable settings endpoint must not expose

@@ -11,6 +11,10 @@ describe('risk control locale copy', () => {
     expect(en.admin.riskControl.saveConfig).toBe('Save Risk Settings')
     expect(zh.admin.riskControl.recordTabs.usagePolicy).toBe('Usage Policy')
     expect(en.admin.riskControl.recordTabs.usagePolicy).toBe('Usage Policy')
+    expect(zh.admin.riskControl.recordTabs.upstreamSafety).toBe('上游安全拒绝')
+    expect(en.admin.riskControl.recordTabs.upstreamSafety).toBe('Upstream safety rejections')
+    expect(zh.admin.riskControl.inputSummaryMissing).toBe('未保存输入摘要')
+    expect(en.admin.riskControl.inputSummaryMissing).toBe('No input summary saved')
   })
 
   it('describes ordered failover and independent Shadow stages', () => {

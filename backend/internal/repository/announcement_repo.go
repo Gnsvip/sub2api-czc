@@ -7,6 +7,8 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/announcement"
+	"github.com/Wei-Shaw/sub2api/ent/predicate"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
@@ -15,6 +17,50 @@ import (
 
 type announcementRepository struct {
 	client *dbent.Client
+}
+
+// 旧版本只查询 active 且不识别 targeting.audience。单独存储定向公告的发布状态，
+// 确保回滚二进制后，旧版本不会把定向公告投放给所有用户。
+const announcementAudienceActive = "audience_active"
+
+func announcementStoredStatus(a *service.Announcement) string {
+	if a.Status != service.AnnouncementStatusActive {
+		return a.Status
+	}
+	switch a.Targeting.Audience {
+	case "", domain.AnnouncementAudienceAll:
+		return service.AnnouncementStatusActive
+	case domain.AnnouncementAudienceStandard, domain.AnnouncementAudienceSVIP:
+		return announcementAudienceActive
+	default:
+		return service.AnnouncementStatusDraft
+	}
+}
+
+func announcementPublicStatus(m *dbent.Announcement) string {
+	if m.Status != announcementAudienceActive {
+		return m.Status
+	}
+	switch m.Targeting.Audience {
+	case domain.AnnouncementAudienceStandard, domain.AnnouncementAudienceSVIP:
+		return service.AnnouncementStatusActive
+	default:
+		// 受限状态下受众缺失、无效或被改成 all 时，绝不能放宽为全员可见。
+		return service.AnnouncementStatusDraft
+	}
+}
+
+// 与 announcementPublicStatus 保持一致，按对外状态进行筛选、计数和排序。
+const announcementPublicStatusSQL = `CASE WHEN status = '` + announcementAudienceActive + `' THEN
+	CASE WHEN targeting->>'audience' IN ('` + domain.AnnouncementAudienceStandard + `', '` + domain.AnnouncementAudienceSVIP + `')
+	THEN 'active' ELSE 'draft' END ELSE status END`
+
+func announcementStatusFilter(status string) predicate.Announcement {
+	return func(s *entsql.Selector) {
+		s.Where(entsql.P(func(b *entsql.Builder) {
+			b.WriteString(announcementPublicStatusSQL + " = ").Arg(status)
+		}))
+	}
 }
 
 func NewAnnouncementRepository(client *dbent.Client) service.AnnouncementRepository {
@@ -26,7 +72,7 @@ func (r *announcementRepository) Create(ctx context.Context, a *service.Announce
 	builder := client.Announcement.Create().
 		SetTitle(a.Title).
 		SetContent(a.Content).
-		SetStatus(a.Status).
+		SetStatus(announcementStoredStatus(a)).
 		SetNotifyMode(a.NotifyMode).
 		SetTargeting(a.Targeting)
 
@@ -67,7 +113,7 @@ func (r *announcementRepository) Update(ctx context.Context, a *service.Announce
 	builder := client.Announcement.UpdateOneID(a.ID).
 		SetTitle(a.Title).
 		SetContent(a.Content).
-		SetStatus(a.Status).
+		SetStatus(announcementStoredStatus(a)).
 		SetNotifyMode(a.NotifyMode).
 		SetTargeting(a.Targeting)
 
@@ -115,7 +161,7 @@ func (r *announcementRepository) List(
 	q := r.client.Announcement.Query()
 
 	if filters.Status != "" {
-		q = q.Where(announcement.StatusEQ(filters.Status))
+		q = q.Where(announcementStatusFilter(filters.Status))
 	}
 	if filters.Search != "" {
 		q = q.Where(
@@ -174,6 +220,17 @@ func announcementListOrder(params pagination.PaginationParams) (string, string) 
 func announcementListOrders(params pagination.PaginationParams) []func(*entsql.Selector) {
 	field, sortOrder := announcementListOrder(params)
 
+	if field == announcement.FieldStatus {
+		return []func(*entsql.Selector){func(s *entsql.Selector) {
+			s.OrderExpr(entsql.Expr(announcementPublicStatusSQL + " " + sortOrder))
+			if sortOrder == pagination.SortOrderAsc {
+				s.OrderBy(entsql.Asc(s.C(announcement.FieldID)))
+			} else {
+				s.OrderBy(entsql.Desc(s.C(announcement.FieldID)))
+			}
+		}}
+	}
+
 	if sortOrder == pagination.SortOrderAsc {
 		if field == announcement.FieldID {
 			return []func(*entsql.Selector){
@@ -200,7 +257,8 @@ func announcementListOrders(params pagination.PaginationParams) []func(*entsql.S
 func (r *announcementRepository) ListActive(ctx context.Context, now time.Time) ([]service.Announcement, error) {
 	q := r.client.Announcement.Query().
 		Where(
-			announcement.StatusEQ(service.AnnouncementStatusActive),
+			announcement.StatusIn(service.AnnouncementStatusActive, announcementAudienceActive),
+			announcementStatusFilter(service.AnnouncementStatusActive),
 			announcement.Or(announcement.StartsAtIsNil(), announcement.StartsAtLTE(now)),
 			announcement.Or(announcement.EndsAtIsNil(), announcement.EndsAtGT(now)),
 		).
@@ -231,7 +289,7 @@ func announcementEntityToService(m *dbent.Announcement) *service.Announcement {
 		ID:         m.ID,
 		Title:      m.Title,
 		Content:    m.Content,
-		Status:     m.Status,
+		Status:     announcementPublicStatus(m),
 		NotifyMode: m.NotifyMode,
 		Targeting:  m.Targeting,
 		StartsAt:   m.StartsAt,

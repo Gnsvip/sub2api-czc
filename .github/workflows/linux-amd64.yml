@@ -263,12 +263,12 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends fonts-wqy-zenhei
           fi
-      - name: Guide and pelican preview browser checks
+      - name: Guide, personal menu, risk control and pelican preview browser checks
         working-directory: frontend
         env:
           PLAYWRIGHT_OUTPUT_DIR: ${{ runner.temp }}/guide-browser-results
           PLAYWRIGHT_PREVIEW_BUILD: '1'
-        run: pnpm exec playwright test e2e/guide.spec.ts e2e/guide-admin.spec.ts e2e/pelican-preview.spec.ts
+        run: pnpm exec playwright test e2e/guide.spec.ts e2e/guide-admin.spec.ts e2e/pelican-preview.spec.ts e2e/risk-control.spec.ts
       - uses: actions/upload-artifact@v7
         if: always()
         with:

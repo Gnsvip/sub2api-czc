@@ -7,6 +7,7 @@ import { resolveRouteDocumentTitle } from '@/router/title'
 import { getLocale } from '@/i18n'
 import { useAppStore, useAuthStore, useSubscriptionStore, useAnnouncementStore, useAdminComplianceStore, useAdminSettingsStore } from '@/stores'
 import { getSetupStatus } from '@/api/setup'
+import { usePersonalMenuStore } from '@/stores/personalMenu'
 import { updateFavicon } from '@/utils/branding'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
@@ -19,6 +20,7 @@ const appStore = useAppStore()
 const authStore = useAuthStore()
 const subscriptionStore = useSubscriptionStore()
 const announcementStore = useAnnouncementStore()
+const personalMenuStore = usePersonalMenuStore()
 const adminComplianceStore = useAdminComplianceStore()
 const adminSettingsStore = useAdminSettingsStore()
 
@@ -64,6 +66,7 @@ watch(
 function onVisibilityChange() {
   if (document.visibilityState === 'visible' && authStore.isAuthenticated) {
     announcementStore.fetchAnnouncements()
+    personalMenuStore.fetchMenu()
   }
 }
 
@@ -100,9 +103,29 @@ watch(subscriptionFeatureEnabled, (enabled) => {
   }
 })
 
+// Both menus and announcements are scoped to the current user and membership.
+watch(
+  [() => authStore.isAuthenticated, () => authStore.user?.id, () => !!authStore.user?.is_vip],
+  ([loggedIn], previous, onCleanup) => {
+    announcementStore.reset()
+    personalMenuStore.clear()
+    if (!loggedIn) return
+
+    personalMenuStore.fetchMenu(true)
+    if (previous?.[0] === false) {
+      // Keep the login delay, but never carry a timer into a different session.
+      const timer = setTimeout(() => announcementStore.fetchAnnouncements(true), 3000)
+      onCleanup(() => clearTimeout(timer))
+    } else {
+      announcementStore.fetchAnnouncements(true)
+    }
+  },
+  { immediate: true }
+)
+
 watch(
   () => authStore.isAuthenticated,
-  (isAuthenticated, oldValue) => {
+  (isAuthenticated) => {
     if (isAuthenticated) {
       if (authStore.isAdmin && !adminComplianceStore.initialized) {
         adminComplianceStore.fetchStatus().catch((error) => {
@@ -116,21 +139,11 @@ watch(
         startSubscriptionSync()
       }
 
-      // Announcements: new login vs page refresh restore
-      if (oldValue === false) {
-        // New login: delay 3s then force fetch
-        setTimeout(() => announcementStore.fetchAnnouncements(true), 3000)
-      } else {
-        // Page refresh restore (oldValue was undefined)
-        announcementStore.fetchAnnouncements()
-      }
-
       // Register visibility change listener
       document.addEventListener('visibilitychange', onVisibilityChange)
     } else {
       // User logged out: clear data and stop polling
       subscriptionStore.clear()
-      announcementStore.reset()
       adminComplianceStore.reset()
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
@@ -142,6 +155,7 @@ watch(
 router.afterEach(() => {
   if (authStore.isAuthenticated) {
     announcementStore.fetchAnnouncements()
+    personalMenuStore.fetchMenu()
   }
 })
 

@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { nextTick, reactive } from 'vue'
 import AppSidebar from '../AppSidebar.vue'
+import type { PersonalMenuEntry } from '@/api/personalMenu'
 
 const auth = reactive({ isAdmin: true, isSimpleMode: true })
+const personalMenu = reactive<{ entries: PersonalMenuEntry[] }>({ entries: [] })
 const app = reactive({
   siteName: 'Demo',
   siteLogo: '',
@@ -17,6 +19,8 @@ const app = reactive({
 })
 
 vi.mock('@/stores/announcements', () => ({ useAnnouncementStore: () => ({ unreadCount: 1 }) }))
+vi.mock('@/stores/personalMenu', () => ({ usePersonalMenuStore: () => personalMenu }))
+vi.mock('@/components/common/PersonalMenuPanel.vue', () => ({ default: { template: '<span />' } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => app }))
 vi.mock('@/stores', () => ({
   useAppStore: () => app,
@@ -43,6 +47,7 @@ function renderLinks() {
 
 describe('channel navigation', () => {
   beforeEach(() => {
+    personalMenu.entries = []
     auth.isAdmin = true
     auth.isSimpleMode = true
     app.cachedPublicSettings = { available_channels_enabled: true, channel_monitor_enabled: true }
@@ -118,5 +123,26 @@ describe('channel navigation', () => {
     for (const path of ['/available-channels', '/monitor', '/admin/channels/monitor', '/admin/channels/pricing']) {
       expect(links().filter((link) => link === path)).toHaveLength(1)
     }
+  })
+
+  it('keeps member entries under announcements and closes their dialog after revocation', async () => {
+    auth.isAdmin = false
+    app.sidebarCollapsed = false
+    personalMenu.entries = [
+      { id: 7, title: 'Member guide', mode: 'page', icon: 'book', audience: 'all' },
+      { id: 8, title: 'Private group', mode: 'popup', icon: 'users', audience: 'svip' }
+    ]
+    const wrapper = mount(AppSidebar, { global: { stubs: { RouterLink: RouterLinkStub, teleport: true } } })
+    const personal = wrapper.get('[data-group="personal"]')
+    expect(personal.findAllComponents(RouterLinkStub).map(link => link.props('to')).slice(-2))
+      .toEqual(['/announcements', '/personal-menu/7'])
+    const group = personal.get('button[aria-label="Private group"]')
+    expect(group.find('[data-testid="vip-badge"]').exists()).toBe(true)
+    await group.trigger('click')
+    expect(wrapper.get('[role="dialog"]').text()).toContain('Private group')
+    personalMenu.entries = []
+    await nextTick()
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    expect(personal.text()).not.toContain('Private group')
   })
 })

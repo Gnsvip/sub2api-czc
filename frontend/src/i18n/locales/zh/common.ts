@@ -197,6 +197,13 @@ export default {
     keys: '前往 API 密钥', full: '完整教程', manual: '手动配置',
     instructions: '在客户端的服务商设置中填写下方接口地址和自己的 API 密钥。选择分组支持的模型，保存后发送一条消息验证。'
   },
+  personalMenu: {
+    title: '会员内容',
+    imageAlt: '管理员提供的图片或二维码',
+    openLink: '打开外部链接',
+    loadFailed: '内容加载失败，请刷新重试。',
+    unavailable: '该内容已下架或你无权查看。'
+  },
   consoleRecords: {
     active: '当前用户状态正常', description: '这里仅显示你的模型请求被安全审核拦截的记录。展开可查看脱敏摘要和当时的处理结果。',
     history: '审核记录', empty: '暂无安全记录', blocked: '单次请求被拦截', details: '查看详情',

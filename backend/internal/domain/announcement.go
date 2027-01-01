@@ -19,6 +19,12 @@ const (
 )
 
 const (
+	AnnouncementAudienceAll      = "all"
+	AnnouncementAudienceStandard = "standard"
+	AnnouncementAudienceSVIP     = "svip"
+)
+
+const (
 	AnnouncementConditionTypeSubscription = "subscription"
 	AnnouncementConditionTypeBalance      = "balance"
 )
@@ -38,6 +44,8 @@ var (
 )
 
 type AnnouncementTargeting struct {
+	// Audience 限制用户类型，必须同时满足此条件和下方条件组。旧公告未设置时不限制类型。
+	Audience string `json:"audience,omitempty"`
 	// AnyOf 表示 OR：任意一个条件组满足即可展示。
 	AnyOf []AnnouncementConditionGroup `json:"any_of,omitempty"`
 }
@@ -63,8 +71,25 @@ type AnnouncementCondition struct {
 	Value float64 `json:"value,omitempty"`
 }
 
-func (t AnnouncementTargeting) Matches(balance float64, activeSubscriptionGroupIDs map[int64]struct{}) bool {
-	// 空规则：展示给所有用户
+// AnnouncementAudienceMatches checks the user's current SVIP flag. Only legacy
+// announcements may omit their audience. Unknown values never match.
+func AnnouncementAudienceMatches(audience string, isVIP bool) bool {
+	switch audience {
+	case "", AnnouncementAudienceAll:
+		return true
+	case AnnouncementAudienceStandard:
+		return !isVIP
+	case AnnouncementAudienceSVIP:
+		return isVIP
+	default:
+		return false
+	}
+}
+
+func (t AnnouncementTargeting) Matches(balance float64, activeSubscriptionGroupIDs map[int64]struct{}, isVIP bool) bool {
+	if !AnnouncementAudienceMatches(t.Audience, isVIP) {
+		return false
+	}
 	if len(t.AnyOf) == 0 {
 		return true
 	}
@@ -130,9 +155,14 @@ func (c AnnouncementCondition) Matches(balance float64, activeSubscriptionGroupI
 }
 
 func (t AnnouncementTargeting) NormalizeAndValidate() (AnnouncementTargeting, error) {
-	normalized := AnnouncementTargeting{AnyOf: make([]AnnouncementConditionGroup, 0, len(t.AnyOf))}
+	switch t.Audience {
+	case "", AnnouncementAudienceAll, AnnouncementAudienceStandard, AnnouncementAudienceSVIP:
+	default:
+		return AnnouncementTargeting{}, ErrAnnouncementInvalidTarget
+	}
+	normalized := AnnouncementTargeting{Audience: t.Audience, AnyOf: make([]AnnouncementConditionGroup, 0, len(t.AnyOf))}
 
-	// 允许空 targeting（展示给所有用户）
+	// 可仅按用户类型筛选，无需额外条件。
 	if len(t.AnyOf) == 0 {
 		return normalized, nil
 	}

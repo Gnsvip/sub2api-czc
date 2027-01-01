@@ -333,6 +333,14 @@ const isModalOpen = ref(false)
 const detailModalOpen = ref(false)
 const selectedAnnouncement = ref<UserAnnouncement | null>(null)
 
+watch(announcements, (items) => {
+  const id = selectedAnnouncement.value?.id
+  if (id === undefined) return
+  const current = items.find((item) => item.id === id)
+  if (current) selectedAnnouncement.value = current
+  else closeDetail()
+}, { flush: 'sync' })
+
 // Methods
 function openModal() {
   isModalOpen.value = true

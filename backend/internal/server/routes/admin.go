@@ -489,6 +489,14 @@ func registerAnnouncementRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		announcements.DELETE("/:id", h.Admin.Announcement.Delete)
 		announcements.GET("/:id/read-status", h.Admin.Announcement.ListReadStatus)
 	}
+
+	personalMenu := admin.Group("/personal-menu")
+	personalMenu.GET("", h.Admin.PersonalMenu.List)
+	personalMenu.POST("", h.Admin.PersonalMenu.Create)
+	personalMenu.GET("/:id", h.Admin.PersonalMenu.GetByID)
+	personalMenu.PUT("/:id", h.Admin.PersonalMenu.Update)
+	personalMenu.PATCH("/:id/enabled", h.Admin.PersonalMenu.SetEnabled)
+	personalMenu.DELETE("/:id", h.Admin.PersonalMenu.Delete)
 }
 
 func registerGeminiOAuthRoutes(admin *gin.RouterGroup, h *handler.Handlers) {

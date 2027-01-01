@@ -332,9 +332,54 @@ export default {
       failedToDelete: '删除兑换码失败'
     },
 
+    personalMenu: {
+      description: '启用后，所选用户可在「个人中心」的「公告」下方看到入口。菜单不会触发未读提醒或自动弹窗。',
+      create: '新增菜单项',
+      edit: '编辑菜单项',
+      delete: '删除菜单项',
+      deleteConfirm: '确定删除「{title}」及其全部内容吗？删除后无法恢复。',
+      toggle: '启用或停用「{title}」',
+      empty: '还没有专属菜单',
+      emptyHint: '试试创建一个仅 SVIP 可见的加群入口，附上群号或二维码。',
+      name: '菜单名称',
+      nameExample: '例如 SVIP 交流群',
+      mode: '打开方式',
+      modes: { page: '站内页面', popup: '弹窗', link: '外部链接' },
+      order: '排序',
+      sortHint: '排序（数字小的排在前面）',
+      icon: '菜单图标',
+      icons: {
+        users: '用户群', gift: '礼物', chat: '聊天', sparkles: '星光',
+        book: '书籍', link: '链接', mail: '邮件', badge: '徽章'
+      },
+      link: '外部链接（HTTPS）',
+      linkHint: '保存为外部链接时，只保留网址，原有正文、图片和复制文本会被清除。',
+      content: '正文（支持 Markdown）',
+      contentHint: '正文支持 HTTPS 链接。图片请在下方选择，正文中的外部图片不会显示。',
+      copyText: '群号或其他可复制文本',
+      copyHint: '用户可以一键复制，最多 256 个字符。',
+      image: '二维码或图片',
+      imageHint: '支持 PNG、JPEG 和 WebP，最大 1 MB，宽高各不超过 4096 像素。',
+      invalidImage: '无法使用这张图片。请选择有效的 PNG、JPEG 或 WebP，最大 1 MB，宽高各不超过 4096 像素。',
+      invalidName: '菜单名称需为 1 到 40 个字符。',
+      invalidOrder: '排序应为 0 到 9999 的整数。',
+      invalidLink: '请输入有效的 HTTPS 网址，最多 2048 个字符。',
+      requireContent: '请填写正文、复制文本或选择图片，至少提供一项。',
+      tooLong: '正文最多 30000 个字符，复制文本最多 256 个字符。',
+      loadFailed: '加载菜单失败，请刷新重试。',
+      saveFailed: '保存菜单项失败，请检查填写的内容后重试。',
+      deleteFailed: '删除菜单项失败，请稍后重试。'
+    },
+
     // Announcements
     announcements: {
       title: '公告管理',
+      menuTab: '专属菜单',
+      audiences: {
+        all: '全部用户',
+        standard: '仅普通用户',
+        svip: '仅 SVIP'
+      },
       description: '创建公告并按条件投放',
       createFirstAnnouncement: '还没有公告，创建您的第一条公告。',
       createAnnouncement: '创建公告',
@@ -371,8 +416,10 @@ export default {
         endsAt: '结束时间',
         startsAtHint: '留空表示立即生效',
         endsAtHint: '留空表示永久生效',
-        targetingMode: '展示条件',
-        targetingAll: '所有用户',
+        audience: '可见用户',
+        targetingMode: '附加条件',
+        targetingHint: '在所选用户中，进一步按订阅套餐或余额筛选。',
+        targetingAll: '不限制',
         targetingCustom: '按条件',
         addOrGroup: '添加 OR 条件组',
         addAndCondition: '添加 AND 条件',
@@ -390,8 +437,7 @@ export default {
         lte: '≤',
         eq: '='
       },
-      targetingSummaryAll: '全部用户',
-      targetingSummaryCustom: '自定义（{groups} 组）',
+      targetingSummaryCustom: '附加条件（{groups} 组）',
       timeImmediate: '立即',
       timeNever: '永久',
       readStatus: '已读情况',

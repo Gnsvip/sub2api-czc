@@ -24,6 +24,20 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks())
 
 describe('personal menu permissions', () => {
+  it('clears the sidebar on malformed responses and allows an immediate retry', async () => {
+    vi.spyOn(personalMenuAPI, 'list').mockResolvedValueOnce([entry])
+      .mockResolvedValueOnce({} as PersonalMenuEntry[]).mockResolvedValueOnce([])
+    const menu = usePersonalMenuStore()
+    await menu.fetchMenu()
+    expect(menu.entries).toHaveLength(1)
+    await menu.fetchMenu(true)
+    expect(menu.entries).toEqual([])
+    expect(menu.failed).toBe(true)
+    await menu.fetchMenu()
+    expect(menu.loaded).toBe(true)
+    expect(menu.failed).toBe(false)
+  })
+
   it('discards late list results from a previous session', async () => {
     let finish!: (items: PersonalMenuEntry[]) => void
     const list = vi.spyOn(personalMenuAPI, 'list')

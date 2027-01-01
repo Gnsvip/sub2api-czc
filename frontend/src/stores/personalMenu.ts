@@ -35,6 +35,7 @@ export const usePersonalMenuStore = defineStore('personalMenu', () => {
     try {
       const list = await personalMenuAPI.list()
       if (request !== generation) return
+      if (!Array.isArray(list)) throw new Error('Invalid personal menu response')
       entries.value = list
       loaded.value = true
     } catch {

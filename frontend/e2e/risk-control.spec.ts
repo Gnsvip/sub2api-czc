@@ -204,12 +204,12 @@ async function mockAPIs(page: Page) {
         checked_at: '2026-08-17T00:01:00Z',
       })
     }
-    if (path.endsWith('/announcements') || path.endsWith('/subscriptions/active')) return json(route, [])
+    if (path.endsWith('/personal-menu') || path.endsWith('/announcements') || path.endsWith('/subscriptions/active')) return json(route, [])
     return json(route, {})
   })
 }
 
-test('长摘要不会把审核结论、白名单说明或表头挤成竖排', async ({ page }) => {
+test('长摘要不会把审核结论、白名单说明或表头挤成竖排', async ({ page }, info) => {
   await mockAPIs(page)
   await page.goto('/admin/risk-control?result=usage_policy')
   const table = page.locator('[data-test="audit-log-table"]')
@@ -217,6 +217,8 @@ test('长摘要不会把审核结论、白名单说明或表头挤成竖排', as
   for (const text of ['上游拒绝', '网络安全策略']) {
     if (text === '网络安全策略') await page.locator('[data-test="record-tab-cyber_policy"]').click()
     await expect(label).toHaveText(text)
+    await table.scrollIntoViewIfNeeded()
+    await table.screenshot({ path: info.outputPath('audit-' + text + '.png'), animations: 'disabled' })
     if (text === '上游拒绝') {
       await expect(table.locator('[data-test="audit-decision-meta"]')).toHaveText('白名单 · 仅记录')
     }

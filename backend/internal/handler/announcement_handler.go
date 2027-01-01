@@ -27,6 +27,7 @@ func NewAnnouncementHandler(announcementService *service.AnnouncementService) *A
 // List handles listing announcements visible to current user
 // GET /api/v1/announcements
 func (h *AnnouncementHandler) List(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok {
 		response.Unauthorized(c, "User not found in context")

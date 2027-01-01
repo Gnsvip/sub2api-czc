@@ -12,6 +12,7 @@ type AdminHandlers struct {
 	SecurityPolicy         *admin.SecurityPolicyHandler
 	AccountHealth          *admin.AccountHealthHandler
 	Announcement           *admin.AnnouncementHandler
+	PersonalMenu           *admin.PersonalMenuHandler
 	DataManagement         *admin.DataManagementHandler
 	Backup                 *admin.BackupHandler
 	OAuth                  *admin.OAuthHandler
@@ -53,6 +54,7 @@ type Handlers struct {
 	Redeem           *RedeemHandler
 	Subscription     *SubscriptionHandler
 	Announcement     *AnnouncementHandler
+	PersonalMenu     *PersonalMenuHandler
 	ChannelMonitor   *ChannelMonitorUserHandler
 	ChannelMonitorV2 *ChannelMonitorV2Handler
 	Admin            *AdminHandlers

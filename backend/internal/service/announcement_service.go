@@ -179,7 +179,12 @@ func (s *AnnouncementService) Update(ctx context.Context, id int64, input *Updat
 	}
 
 	if input.Targeting != nil {
-		targeting, err := domain.AnnouncementTargeting(*input.Targeting).NormalizeAndValidate()
+		rules := *input.Targeting
+		// 旧客户端只提交条件组，保留已设定的用户类型。显式传 all 可解除限制。
+		if rules.Audience == "" {
+			rules.Audience = a.Targeting.Audience
+		}
+		targeting, err := rules.NormalizeAndValidate()
 		if err != nil {
 			return nil, err
 		}
@@ -252,7 +257,7 @@ func (s *AnnouncementService) ListForUser(ctx context.Context, userID int64, unr
 		if !a.IsActiveAt(now) {
 			continue
 		}
-		if !a.Targeting.Matches(user.Balance, activeGroupIDs) {
+		if !a.Targeting.Matches(user.Balance, activeGroupIDs, user.IsVIP) {
 			continue
 		}
 		visible = append(visible, a)
@@ -324,7 +329,7 @@ func (s *AnnouncementService) MarkRead(ctx context.Context, userID, announcement
 		activeGroupIDs[activeSubs[i].GroupID] = struct{}{}
 	}
 
-	if !a.Targeting.Matches(user.Balance, activeGroupIDs) {
+	if !a.Targeting.Matches(user.Balance, activeGroupIDs, user.IsVIP) {
 		return ErrAnnouncementNotFound
 	}
 
@@ -388,7 +393,7 @@ func (s *AnnouncementService) ListUserReadStatus(
 			Email:    u.Email,
 			Username: u.Username,
 			Balance:  u.Balance,
-			Eligible: domain.AnnouncementTargeting(ann.Targeting).Matches(u.Balance, activeGroupIDs),
+			Eligible: ann.Targeting.Matches(u.Balance, activeGroupIDs, u.IsVIP),
 			ReadAt:   ptr,
 		})
 	}

@@ -38,8 +38,95 @@ func (*announcementRepoStub) List(context.Context, pagination.PaginationParams, 
 	return nil, nil, nil
 }
 
-func (*announcementRepoStub) ListActive(context.Context, time.Time) ([]Announcement, error) {
+func (s *announcementRepoStub) ListActive(context.Context, time.Time) ([]Announcement, error) {
+	if s.item != nil {
+		return []Announcement{*s.item}, nil
+	}
 	return nil, nil
+}
+
+type announcementUserStub struct {
+	UserRepository
+	user User
+}
+
+func (s *announcementUserStub) GetByID(context.Context, int64) (*User, error) {
+	return &s.user, nil
+}
+
+func (s *announcementUserStub) ListWithFilters(context.Context, pagination.PaginationParams, UserListFilters) ([]User, *pagination.PaginationResult, error) {
+	return []User{s.user}, nil, nil
+}
+
+type announcementSubStub struct{ UserSubscriptionRepository }
+
+func (*announcementSubStub) ListActiveByUserID(context.Context, int64) ([]UserSubscription, error) {
+	return nil, nil
+}
+
+type announcementReadStub struct {
+	AnnouncementReadRepository
+	marked bool
+}
+
+func (*announcementReadStub) GetReadMapByUser(context.Context, int64, []int64) (map[int64]time.Time, error) {
+	return nil, nil
+}
+
+func (*announcementReadStub) GetReadMapByUsers(context.Context, int64, []int64) (map[int64]time.Time, error) {
+	return nil, nil
+}
+
+func (s *announcementReadStub) MarkRead(context.Context, int64, int64, time.Time) error {
+	s.marked = true
+	return nil
+}
+
+func TestAnnouncementServiceAudienceUsesCurrentVIP(t *testing.T) {
+	ctx := context.Background()
+	repo := &announcementRepoStub{item: &Announcement{
+		ID: 42, Status: AnnouncementStatusActive, NotifyMode: AnnouncementNotifyModePopup,
+		Targeting: AnnouncementTargeting{Audience: "svip"},
+	}}
+	users := &announcementUserStub{user: User{ID: 7, Balance: 10000}}
+	reads := &announcementReadStub{}
+	svc := NewAnnouncementService(repo, reads, users, &announcementSubStub{})
+	for _, vip := range []bool{false, true, false} {
+		users.user.IsVIP = vip
+		for _, unreadOnly := range []bool{false, true} {
+			items, err := svc.ListForUser(ctx, 7, unreadOnly)
+			require.NoError(t, err)
+			require.Equal(t, vip, len(items) == 1)
+		}
+		rows, _, err := svc.ListUserReadStatus(ctx, 42, pagination.PaginationParams{}, "")
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.Equal(t, vip, rows[0].Eligible)
+
+		reads.marked = false
+		err = svc.MarkRead(ctx, 7, 42)
+		if vip {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, ErrAnnouncementNotFound)
+		}
+		require.Equal(t, vip, reads.marked)
+	}
+}
+
+func TestAnnouncementServiceLegacyEditPreservesAudience(t *testing.T) {
+	repo := &announcementRepoStub{item: &Announcement{
+		ID: 42, Targeting: AnnouncementTargeting{Audience: "svip"},
+	}}
+	svc := NewAnnouncementService(repo, nil, nil, nil)
+	input := &UpdateAnnouncementInput{Targeting: &AnnouncementTargeting{}}
+	updated, err := svc.Update(context.Background(), 42, input)
+	require.NoError(t, err)
+	require.Equal(t, "svip", updated.Targeting.Audience)
+	input.Targeting.Audience = "all"
+	updated, err = svc.Update(context.Background(), 42, input)
+	require.NoError(t, err)
+	require.Equal(t, "all", updated.Targeting.Audience)
 }
 
 func TestAnnouncementServiceCreateRejectsEqualStartEndTimes(t *testing.T) {

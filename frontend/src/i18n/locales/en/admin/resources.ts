@@ -335,9 +335,54 @@ export default {
       failedToUpdate: 'Failed to update redeem code'
     },
 
+    personalMenu: {
+      description: 'Selected users see enabled items below Announcements in the sidebar. These items do not trigger unread badges or automatic popups.',
+      create: 'Add menu item',
+      edit: 'Edit menu item',
+      delete: 'Delete menu item',
+      deleteConfirm: 'Delete “{title}” and all its content? This cannot be undone.',
+      toggle: 'Enable or disable “{title}”',
+      empty: 'No exclusive menu items yet',
+      emptyHint: 'Add an SVIP group invitation with a group ID or QR code.',
+      name: 'Menu name',
+      nameExample: 'For example, SVIP community',
+      mode: 'Open as',
+      modes: { page: 'Internal page', popup: 'Popup', link: 'External link' },
+      order: 'Order',
+      sortHint: 'Order (lowest first)',
+      icon: 'Menu icon',
+      icons: {
+        users: 'Group', gift: 'Gift', chat: 'Chat', sparkles: 'Sparkles',
+        book: 'Book', link: 'Link', mail: 'Mail', badge: 'Badge'
+      },
+      link: 'External link (HTTPS)',
+      linkHint: 'Saving as an external link keeps only the URL and clears the body, image and copyable text.',
+      content: 'Body (Markdown supported)',
+      contentHint: 'Use HTTPS links in the body. Select an image below. External images in Markdown will be hidden.',
+      copyText: 'Group ID or other copyable text',
+      copyHint: 'Users can copy up to 256 characters in one click.',
+      image: 'QR code or image',
+      imageHint: 'PNG, JPEG or WebP up to 1 MB and 4096 pixels per side.',
+      invalidImage: 'Choose a valid PNG, JPEG or WebP up to 1 MB and 4096 pixels per side.',
+      invalidName: 'Enter a menu name of 1 to 40 characters.',
+      invalidOrder: 'Order must be an integer from 0 to 9999.',
+      invalidLink: 'Enter a valid HTTPS URL of up to 2048 characters.',
+      requireContent: 'Add a body, copyable text or an image.',
+      tooLong: 'The body can have up to 30,000 characters and the copyable text up to 256.',
+      loadFailed: 'Could not load the menu. Refresh to try again.',
+      saveFailed: 'Could not save the menu item. Check the details and try again.',
+      deleteFailed: 'Could not delete the menu item. Try again later.'
+    },
+
     // Announcements
     announcements: {
       title: 'Announcements',
+      menuTab: 'Exclusive menu',
+      audiences: {
+        all: 'All users',
+        standard: 'Standard users only',
+        svip: 'SVIP only'
+      },
       description: 'Create announcements and target by conditions',
       createFirstAnnouncement: 'No announcements yet. Create your first one.',
       createAnnouncement: 'Create Announcement',
@@ -374,8 +419,10 @@ export default {
         endsAt: 'Ends At',
         startsAtHint: 'Leave empty to start immediately',
         endsAtHint: 'Leave empty to never expire',
-        targetingMode: 'Targeting',
-        targetingAll: 'All users',
+        audience: 'Visible to',
+        targetingMode: 'Additional filters',
+        targetingHint: 'Narrow the selected audience by subscription or balance.',
+        targetingAll: 'None',
         targetingCustom: 'Custom rules',
         addOrGroup: 'Add OR group',
         addAndCondition: 'Add AND condition',
@@ -393,8 +440,7 @@ export default {
         lte: '≤',
         eq: '='
       },
-      targetingSummaryAll: 'All users',
-      targetingSummaryCustom: 'Custom ({groups} groups)',
+      targetingSummaryCustom: 'Additional filters ({groups} groups)',
       timeImmediate: 'Immediate',
       timeNever: 'Never',
       readStatus: 'Read Status',

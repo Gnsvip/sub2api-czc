@@ -148,6 +148,28 @@
               class="ml-auto rounded-full bg-primary-700 px-1.5 text-xs leading-[18px] text-white"
             >{{ unreadCount }}</span>
           </router-link>
+          <template v-if="group.key === 'personal'">
+            <component
+              :is="item.mode === 'page' ? 'router-link' : 'button'"
+              v-for="item in personalMenu.entries"
+              :key="item.id"
+              v-bind="item.mode === 'page' ? { to: '/personal-menu/' + item.id } : { type: 'button', 'aria-haspopup': 'dialog' }"
+              class="sidebar-link w-full text-left"
+              :class="{
+                'sidebar-link-active': item.mode === 'page' && isActive('/personal-menu/' + item.id),
+                'sidebar-link-collapsed': sidebarCollapsed
+              }"
+              :aria-label="item.title"
+              :title="item.title"
+              @click="openPersonalMenu(item)"
+            >
+              <Icon :name="item.icon" class="shrink-0" />
+              <template v-if="!sidebarCollapsed">
+                <span class="truncate">{{ item.title }}</span>
+                <VipBadge v-if="item.audience === 'svip'" size="xs" class="ml-auto shrink-0" />
+              </template>
+            </component>
+          </template>
         </section>
       </div>
     </nav>
@@ -192,16 +214,30 @@
       @click="closeMobile"
     ></div>
   </transition>
+
+  <BaseDialog
+    v-if="openEntry"
+    show
+    close-on-click-outside
+    :title="openEntry.title"
+    @close="openEntryID = null"
+  >
+    <PersonalMenuPanel :item-id="openEntry.id" popup />
+  </BaseDialog>
 </template>
 
 <script setup lang="ts">
 import { redeemShop } from '@/utils/redeemShops'
-import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useRoutePrefetch } from '@/composables/useRoutePrefetch'
 import { useMediaQuery, useMutationObserver } from '@vueuse/core'
 import { readAppearance, saveAppearance } from '@/utils/appearance'
 import { useAnnouncementStore } from '@/stores/announcements'
+import { usePersonalMenuStore } from '@/stores/personalMenu'
+import type { PersonalMenuEntry } from '@/api/personalMenu'
+import BaseDialog from '@/components/common/BaseDialog.vue'
+import VipBadge from '@/components/common/VipBadge.vue'
 import SidebarUsageSummary from './SidebarUsageSummary.vue'
 import { usePelicanStore } from '@/stores/pelican'
 import { useI18n } from 'vue-i18n'
@@ -212,6 +248,8 @@ import { sanitizeSvg } from '@/utils/sanitize'
 import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, makeSidebarFlag } from '@/utils/featureFlags'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
+
+const PersonalMenuPanel = defineAsyncComponent(() => import('@/components/common/PersonalMenuPanel.vue'))
 
 interface NavItem {
   path: string
@@ -256,6 +294,12 @@ const router = useRouter()
 const pelican = usePelicanStore()
 const appStore = useAppStore()
 const authStore = useAuthStore()
+const personalMenu = usePersonalMenuStore()
+const openEntryID = ref<number | null>(null)
+const openEntry = computed(() => personalMenu.entries.find(item => item.id === openEntryID.value && item.mode !== 'page'))
+watch(openEntry, entry => {
+  if (!entry) openEntryID.value = null
+})
 const prefetch = useRoutePrefetch(router, authStore)
 const props = defineProps<{ dashboardReady?: boolean }>()
 watch(() => props.dashboardReady, (ready, _, onCleanup) => {
@@ -856,6 +900,11 @@ function toggleTheme() {
 
 function closeMobile() {
   appStore.setMobileOpen(false)
+}
+
+function openPersonalMenu(item: PersonalMenuEntry) {
+  handleMenuItemClick('/personal-menu/' + item.id)
+  if (item.mode !== 'page') openEntryID.value = item.id
 }
 
 function handleMenuItemClick(itemPath: string) {

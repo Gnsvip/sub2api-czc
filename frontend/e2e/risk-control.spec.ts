@@ -177,6 +177,15 @@ async function mockAPIs(page: Page) {
       })
     }
     if (path.endsWith('/admin/risk-control/logs')) {
+      const action = new URL(request.url()).searchParams.get('result')
+      if (action === 'usage_policy' || action === 'cyber_policy') {
+        const row = {
+          id: 12, created_at: riskLog.created_at, action, model: 'gpt-6.3-astra', provider: 'openai',
+          highest_category: action, highest_score: 1, disposition_status: 'allowlisted',
+          mode: 'cyber_log_only', user_email: riskLog.user_email, input_excerpt: 'long_input_'.repeat(300),
+        }
+        return json(route, { items: [row], total: 1, page: 1, page_size: 20, pages: 1 })
+      }
       return json(route, { items: [riskLog], total: 1, page: 1, page_size: 20, pages: 1 })
     }
     if (path.endsWith('/admin/groups/all')) return json(route, [])
@@ -199,6 +208,32 @@ async function mockAPIs(page: Page) {
     return json(route, {})
   })
 }
+
+test('长摘要不会把审核结论、白名单说明或表头挤成竖排', async ({ page }) => {
+  await mockAPIs(page)
+  await page.goto('/admin/risk-control?result=usage_policy')
+  const table = page.locator('[data-test="audit-log-table"]')
+  const label = table.locator('[data-test="audit-decision-label"]')
+  for (const text of ['上游拒绝', '网络安全策略']) {
+    if (text === '网络安全策略') await page.locator('[data-test="record-tab-cyber_policy"]').click()
+    await expect(label).toHaveText(text)
+    if (text === '上游拒绝') {
+      await expect(table.locator('[data-test="audit-decision-meta"]')).toHaveText('白名单 · 仅记录')
+    }
+    const wrapped = await table.locator('th, [data-test="audit-decision-label"], [data-test="audit-decision-meta"]').evaluateAll(
+      (nodes) => nodes.filter((node) => {
+        const style = getComputedStyle(node)
+        const height = node.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+        return height > parseFloat(style.lineHeight) + 1 || node.scrollWidth > node.clientWidth + 1
+      }).map((node) => node.textContent?.trim())
+    )
+    expect(wrapped).toEqual([])
+    expect(await table.evaluate((el) => {
+      const root = parseFloat(getComputedStyle(document.documentElement).fontSize)
+      return el.scrollWidth <= Math.max(el.clientWidth, 75 * root) + 1
+    })).toBe(true)
+  }
+})
 
 test('风控中心在桌面与移动视口完整呈现', async ({ page }, testInfo) => {
   await mockAPIs(page)

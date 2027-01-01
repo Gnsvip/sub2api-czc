@@ -10,11 +10,13 @@ import type {
 } from '@/api/admin/riskControl'
 
 const {
+  riskRoute,
   getConfig,
   updateConfig,
   getStatus,
   listLogs,
   getLog,
+  previewArchive,
   testAPIAvailability,
   testDeepSeekChannel,
   getGroups,
@@ -22,17 +24,24 @@ const {
   showSuccess,
 } =
   vi.hoisted(() => ({
+    riskRoute: { query: {} as { result?: string | string[] } },
     getConfig: vi.fn(),
     updateConfig: vi.fn(),
     getStatus: vi.fn(),
     listLogs: vi.fn(),
     getLog: vi.fn(),
+    previewArchive: vi.fn(),
     testAPIAvailability: vi.fn(),
     testDeepSeekChannel: vi.fn(),
     getGroups: vi.fn(),
     showError: vi.fn(),
     showSuccess: vi.fn(),
   }))
+
+vi.mock('vue-router', async () => ({
+  ...await vi.importActual<typeof import('vue-router')>('vue-router'),
+  useRoute: () => riskRoute,
+}))
 
 vi.mock('@/api/admin', () => ({
   adminAPI: {
@@ -42,6 +51,7 @@ vi.mock('@/api/admin', () => ({
       getStatus,
       listLogs,
       getLog,
+      previewArchive,
       testAPIAvailability,
       testDeepSeekChannel,
     },
@@ -257,11 +267,13 @@ function configFromUpdate(payload: UpdateContentModerationConfig): ContentModera
 
 describe('admin RiskControlView', () => {
   beforeEach(() => {
+    riskRoute.query = {}
     getConfig.mockReset()
     updateConfig.mockReset()
     getStatus.mockReset()
     listLogs.mockReset()
     getLog.mockReset()
+    previewArchive.mockReset()
     testAPIAvailability.mockReset()
     testDeepSeekChannel.mockReset()
     getGroups.mockReset()
@@ -364,6 +376,107 @@ describe('admin RiskControlView', () => {
       expect(wrapper.get('[data-test="audit-log-detail"]').text()).toContain(row.input_excerpt)
       expect(wrapper.get('[data-test="input-detail-upstream-error"]').text()).toContain(row.error)
     }
+    wrapper.unmount()
+  })
+
+  it('shows an allowlisted keyword hit as logged only, even after switching to Enforce', async () => {
+    const items = [{
+      id: 19, created_at: '2026-08-17T01:00:00Z', action: 'allow', mode: 'risk_control_log_only',
+      flagged: true, review_outcome: 'confirmed_violation', highest_category: 'keyword', input_excerpt: 'example',
+    }]
+    listLogs.mockResolvedValue({ items, total: 1, page: 1, page_size: 20, pages: 1 })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get('[data-test="audit-decision-label"]').text()).toBe('admin.riskControl.usagePolicy.trusted')
+    expect(wrapper.get('[data-test="audit-input-summary"]').text()).toBe('example')
+    wrapper.unmount()
+  })
+
+  it('opens the upstream safety tab from a direct link and searches by category code', async () => {
+    riskRoute.query.result = 'upstream_safety'
+    const wrapper = mountView()
+    await flushPromises()
+
+    const tab = wrapper.get('[data-test="record-tab-upstream_safety"]')
+    expect(tab.attributes('aria-selected')).toBe('true')
+    expect(tab.text()).toContain('admin.riskControl.recordTabs.upstreamSafety')
+    expect(listLogs).toHaveBeenCalledTimes(1)
+    expect(listLogs).toHaveBeenCalledWith(expect.objectContaining({ result: 'upstream_safety' }))
+    const search = wrapper.get('input[type="search"][placeholder="admin.riskControl.filters.upstreamSearch"]')
+    await search.setValue('openai_safety:content_filter')
+    await search.trigger('keyup.enter')
+    await flushPromises()
+    expect(listLogs).toHaveBeenLastCalledWith(expect.objectContaining({
+      page: 1,
+      result: 'upstream_safety',
+      search: 'openai_safety:content_filter',
+    }))
+    wrapper.unmount()
+  })
+
+  it.each([
+    { result: 'hit' },
+    { result: ['upstream_safety', 'usage_policy'] },
+  ])('ignores unsupported or repeated record filters and keeps tabs independent ($result)', async ({ result }) => {
+    riskRoute.query.result = result
+    const wrapper = mountView()
+    await flushPromises()
+    expect(listLogs).toHaveBeenCalledWith(expect.objectContaining({ result: 'risky_shadow' }))
+    for (const view of ['upstream_safety', 'cyber_policy', 'usage_policy']) {
+      await wrapper.get(`[data-test="record-tab-${view}"]`).trigger('click')
+      await flushPromises()
+      expect(listLogs).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, result: view }))
+    }
+    wrapper.unmount()
+  })
+
+  it.each(['usage_policy', 'openai_safety'])('keeps a missing %s summary separate from the refusal reason', async (action) => {
+    const row = {
+      id: 30,
+      created_at: '2026-08-17T01:00:00Z',
+      action,
+      input_excerpt: '  ',
+      error: 'Upstream rejection details',
+      archive_id: 'archived-request',
+      archive_status: 'available',
+    }
+    listLogs.mockResolvedValue({ items: [row], total: 1, page: 1, page_size: 20, pages: 1 })
+    getLog.mockResolvedValue(row)
+    const wrapper = mountView()
+    await flushPromises()
+    const table = wrapper.get('[data-test="audit-log-table"]')
+    expect(table.findAll('th')[1].text()).toBe('admin.riskControl.table.input')
+    expect(table.get('[data-test="audit-input-summary"]').text()).toBe('admin.riskControl.inputSummaryMissing')
+    expect(table.text()).toContain('admin.riskControl.viewUpstreamError')
+    expect(table.text()).not.toContain(row.error)
+    await table.get('[data-test="open-audit-detail"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="input-detail-summary"]').text()).toBe('admin.riskControl.inputSummaryMissing')
+    expect(wrapper.get('[data-test="input-detail-upstream-error"]').text()).toContain(row.error)
+    expect(wrapper.find('[data-test="archive-controls"]').exists()).toBe(true)
+    expect(previewArchive).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-test="archive-preview"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('discards a late raw preview when another audit entry is open', async () => {
+    const items = [30, 31].map((id) => ({
+      ...auditLog(), id, archive_id: String(id), archive_status: 'available', input_excerpt: `summary ${id}`,
+    }))
+    listLogs.mockResolvedValue({ items, total: items.length, page: 1, page_size: 20, pages: 1 })
+    let finish!: (data: { content: string }) => void
+    previewArchive.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+    const wrapper = mountView()
+    await flushPromises()
+    const entries = wrapper.findAll('[data-test="open-audit-detail"]')
+    await entries[0].trigger('click')
+    await wrapper.get('[data-test="preview-archive"]').trigger('click')
+    expect(previewArchive).toHaveBeenCalledWith(30)
+    await entries[1].trigger('click')
+    finish({ content: 'previous request body' })
+    await flushPromises()
+    expect(wrapper.get('[data-test="input-detail-summary"]').text()).toBe('summary 31')
+    expect(wrapper.find('[data-test="archive-preview"]').exists()).toBe(false)
     wrapper.unmount()
   })
 

@@ -91,7 +91,9 @@ func TestContentModerationServiceListLogs_AllowsOnlyAuditRecordViews(t *testing.
 		expected string
 	}{
 		{name: "defaults to violation blocked view", result: "pass", expected: ContentModerationLogResultViolationBlocked},
+		{name: "normalizes upstream safety", result: " UPSTREAM_SAFETY ", expected: "upstream_safety"},
 		{name: "cyber policy", result: ContentModerationLogResultCyberPolicy, expected: ContentModerationLogResultCyberPolicy},
+		{name: "usage policy", result: ContentModerationLogResultUsagePolicy, expected: ContentModerationLogResultUsagePolicy},
 		{name: "violation blocked", result: ContentModerationLogResultViolationBlocked, expected: ContentModerationLogResultViolationBlocked},
 		{name: "legacy content blocked", result: ContentModerationLogResultContentBlocked, expected: ContentModerationLogResultViolationBlocked},
 		{name: "legacy blocked", result: ContentModerationLogResultBlocked, expected: ContentModerationLogResultViolationBlocked},

@@ -310,20 +310,15 @@ export interface ContentModerationLog {
 }
 
 export type ContentModerationLogResult =
+  | ContentModerationLogView
   | 'blocked'
   | 'hit'
   | 'pass'
   | 'error'
-  | 'cyber_policy'
-  | 'usage_policy'
   | 'content_blocked'
-  | 'violation_blocked'
-  | 'restricted'
-  | 'risky_shadow'
-  | 'review_unavailable'
-  | 'evidence_capacity_exceeded'
 
 export type ContentModerationLogView =
+  | 'upstream_safety'
   | 'cyber_policy'
   | 'usage_policy'
   | 'violation_blocked'

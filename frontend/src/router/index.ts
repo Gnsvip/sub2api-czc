@@ -217,6 +217,12 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true, requiresAdmin: false, title: 'Announcements', titleKey: 'nav.announcements' }
   },
   {
+    path: '/personal-menu/:id(\\d+)',
+    name: 'PersonalMenu',
+    component: () => import('@/views/user/PersonalMenuView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Member content', titleKey: 'personalMenu.title' }
+  },
+  {
     path: '/pelican-test',
     name: 'PelicanTest',
     component: () => import('@/views/user/PelicanTestView.vue'),

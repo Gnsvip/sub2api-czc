@@ -55,6 +55,7 @@ const (
 	ContentModerationLogResultBlocked                  = "blocked"         // legacy alias for violation_blocked
 	ContentModerationLogResultContentBlocked           = "content_blocked" // legacy alias for violation_blocked
 	ContentModerationLogResultViolationBlocked         = "violation_blocked"
+	ContentModerationLogResultUpstreamSafety           = "upstream_safety"
 	ContentModerationLogResultCyberPolicy              = "cyber_policy"
 	ContentModerationLogResultUsagePolicy              = "usage_policy"
 	ContentModerationLogResultRestricted               = "restricted"
@@ -1375,7 +1376,8 @@ func (s *ContentModerationService) ListLogs(ctx context.Context, filter ContentM
 	switch result := strings.ToLower(strings.TrimSpace(filter.Result)); result {
 	case ContentModerationLogResultBlocked, ContentModerationLogResultContentBlocked:
 		filter.Result = ContentModerationLogResultViolationBlocked
-	case ContentModerationLogResultCyberPolicy,
+	case ContentModerationLogResultUpstreamSafety,
+		ContentModerationLogResultCyberPolicy,
 		ContentModerationLogResultUsagePolicy,
 		ContentModerationLogResultViolationBlocked,
 		ContentModerationLogResultRestricted,
@@ -3463,6 +3465,7 @@ func (s *ContentModerationService) RecordUsagePolicyConversation(ctx context.Con
 		Flagged:                 true,
 		HighestCategory:         "usage_policy",
 		HighestScore:            1.0,
+		InputExcerpt:            trimRunes(redactContentModerationSecrets(in.Prompt), maxFlaggedModerationExcerptRunes),
 		Error:                   trimRunes(redactContentModerationSecrets(errBody), maxModerationErrorRunes),
 		CreatedAt:               time.Now(),
 		Protocol:                in.Protocol,

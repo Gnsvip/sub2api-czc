@@ -1,16 +1,34 @@
 <template>
   <div class="rounded-2xl border border-gray-200 bg-gray-50 p-4 dark:border-dark-700 dark:bg-dark-800/50">
+    <fieldset class="mb-4 border-b border-gray-200 pb-4 dark:border-dark-700">
+      <legend class="mb-2 text-sm font-medium text-gray-900 dark:text-white">
+        {{ t('admin.announcements.form.audience') }}
+      </legend>
+      <div class="flex flex-wrap gap-2">
+        <label
+          v-for="option in audienceOptions"
+          :key="option"
+          class="flex cursor-pointer items-center gap-2 whitespace-nowrap rounded-lg border px-3 py-2 text-sm"
+          :class="audience === option
+            ? 'border-primary-500 bg-primary-50 text-primary-800 dark:bg-primary-900/30 dark:text-primary-200'
+            : 'border-gray-200 bg-white text-gray-700 dark:border-dark-600 dark:bg-dark-800 dark:text-gray-300'"
+        >
+          <input v-model="audience" type="radio" name="announcement-audience" :value="option" class="h-4 w-4" />
+          {{ t(`admin.announcements.audiences.${option}`) }}
+        </label>
+      </div>
+    </fieldset>
     <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
       <div>
         <div class="text-sm font-medium text-gray-900 dark:text-white">
           {{ t('admin.announcements.form.targetingMode') }}
         </div>
         <div class="mt-1 text-xs text-gray-500 dark:text-dark-400">
-          {{ mode === 'all' ? t('admin.announcements.form.targetingAll') : t('admin.announcements.form.targetingCustom') }}
+          {{ t('admin.announcements.form.targetingHint') }}
         </div>
       </div>
 
-      <div class="flex items-center gap-3">
+      <div class="flex flex-shrink-0 flex-wrap items-center gap-3">
         <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
           <input
             type="radio"
@@ -165,10 +183,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type {
   AdminGroup,
+  AnnouncementAudience,
   AnnouncementTargeting,
   AnnouncementCondition,
   AnnouncementConditionGroup,
@@ -192,6 +211,11 @@ const emit = defineEmits<{
 }>()
 
 const anyOf = computed(() => props.modelValue?.any_of ?? [])
+const audienceOptions: AnnouncementAudience[] = ['all', 'standard', 'svip']
+const audience = computed<AnnouncementAudience>({
+  get: () => props.modelValue?.audience ?? 'all',
+  set: (value) => emit('update:modelValue', { ...props.modelValue, audience: value })
+})
 
 type Mode = 'all' | 'custom'
 const mode = computed<Mode>(() => (anyOf.value.length === 0 ? 'all' : 'custom'))
@@ -211,11 +235,11 @@ const balanceOperatorOptions = computed(() => [
 
 function setMode(next: Mode) {
   if (next === 'all') {
-    emit('update:modelValue', { any_of: [] })
+    emit('update:modelValue', { ...props.modelValue, any_of: [] })
     return
   }
   if (anyOf.value.length === 0) {
-    emit('update:modelValue', { any_of: [{ all_of: [defaultSubscriptionCondition()] }] })
+    emit('update:modelValue', { ...props.modelValue, any_of: [{ all_of: [defaultSubscriptionCondition()] }] })
   }
 }
 
@@ -235,7 +259,7 @@ function defaultBalanceCondition(): AnnouncementCondition {
   }
 }
 
-type TargetingDraft = {
+type TargetingDraft = AnnouncementTargeting & {
   any_of: AnnouncementConditionGroup[]
 }
 
@@ -350,6 +374,9 @@ watch(
 // Sync from subscriptionSelections to modelValue (one-way: local state -> model)
 // Use a debounced approach to avoid infinite loops
 let syncTimeout: ReturnType<typeof setTimeout> | null = null
+onBeforeUnmount(() => {
+  if (syncTimeout !== null) clearTimeout(syncTimeout)
+})
 watch(
   () => subscriptionSelections,
   () => {

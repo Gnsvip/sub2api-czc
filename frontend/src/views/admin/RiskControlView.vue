@@ -863,7 +863,8 @@
         </details>
 
         <section
-          class="overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-dark-700 dark:bg-dark-800"
+          ref="recordsSection"
+          class="scroll-mt-20 overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-dark-700 dark:bg-dark-800"
           aria-labelledby="records-heading"
         >
           <div class="border-b border-gray-200 px-4 py-4 dark:border-dark-700 sm:px-5">
@@ -879,7 +880,7 @@
                   v-model.trim="filters.search"
                   class="input"
                   type="search"
-                  :placeholder="t('admin.riskControl.filters.search')"
+                  :placeholder="t(filters.result === 'upstream_safety' ? 'admin.riskControl.filters.upstreamSearch' : 'admin.riskControl.filters.search')"
                   @keyup.enter="reloadLogs"
                 />
                 <input
@@ -932,7 +933,7 @@
             </div>
 
             <nav
-              class="mt-4 grid grid-cols-2 gap-1 rounded-lg bg-gray-100 p-1 dark:bg-dark-900 sm:grid-cols-3 lg:grid-cols-7"
+              class="mt-4 flex flex-wrap gap-1 rounded-lg bg-gray-100 p-1 dark:bg-dark-900"
               role="tablist"
               :aria-label="t('admin.riskControl.records')"
             >
@@ -941,7 +942,7 @@
                 :key="tab.value"
                 type="button"
                 role="tab"
-                class="min-h-10 rounded-md px-3 py-2 text-sm font-medium transition-colors"
+                class="min-h-10 flex-auto whitespace-nowrap rounded-md px-3 py-2 text-sm font-medium transition-colors"
                 :class="
                   filters.result === tab.value
                     ? 'bg-white text-gray-900 shadow-sm dark:bg-dark-700 dark:text-white'
@@ -954,16 +955,27 @@
                 {{ tab.label }}
               </button>
             </nav>
+            <p v-if="filters.result === 'upstream_safety'" class="mt-3 text-sm text-gray-600 dark:text-gray-300">
+              {{ t('admin.riskControl.upstreamSafetySummary') }}
+            </p>
           </div>
 
-          <div class="overflow-x-auto" data-test="audit-log-table">
-            <table class="min-w-[1120px] w-full divide-y divide-gray-200 dark:divide-dark-700">
+          <div
+            class="overflow-x-auto"
+            data-test="audit-log-table"
+            role="region"
+            aria-labelledby="records-heading"
+            tabindex="0"
+          >
+            <table class="w-full min-w-[75rem] table-fixed divide-y divide-gray-200 dark:divide-dark-700">
               <thead class="bg-gray-50 dark:bg-dark-900/40">
                 <tr>
                   <th
-                    v-for="column in logColumns"
+                    v-for="{ key: column, width } in logColumns"
                     :key="column"
-                    class="px-4 py-3 text-left text-xs font-medium uppercase text-gray-500 dark:text-gray-400"
+                    scope="col"
+                    :class="width"
+                    class="whitespace-nowrap px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400"
                   >
                     {{ t(`admin.riskControl.table.${column}`) }}
                   </th>
@@ -987,59 +999,70 @@
                   </td>
                 </tr>
                 <tr v-for="row in logs" v-else :key="row.id" class="hover:bg-gray-50 dark:hover:bg-dark-700/50">
-                  <td class="whitespace-nowrap px-4 py-3 text-sm text-gray-600 dark:text-gray-300">
+                  <td class="px-3 py-3 text-sm tabular-nums text-gray-600 dark:text-gray-300">
                     {{ formatDateTime(row.created_at) }}
                   </td>
-                  <td class="px-4 py-3 text-sm text-gray-700 dark:text-gray-300">
-                    <div class="max-w-48 truncate">{{ row.user_email || '-' }}</div>
-                    <div class="text-xs text-gray-400">{{ row.group_name || '-' }}</div>
+                  <td class="px-1 py-3 text-sm text-gray-700 dark:text-gray-300">
+                    <button
+                      type="button"
+                      class="group flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-gray-100 dark:hover:bg-dark-700"
+                      data-test="open-audit-detail"
+                      @click="openLog(row)"
+                    >
+                      <span class="min-w-0 flex-1">
+                        <span class="line-clamp-2 [overflow-wrap:anywhere]" data-test="audit-input-summary">
+                          {{ row.input_excerpt?.trim() || t('admin.riskControl.inputSummaryMissing') }}
+                        </span>
+                        <span v-if="row.error?.trim()" class="mt-1 block text-xs text-primary-600 dark:text-primary-400">
+                          {{ t(isUpstreamRejection(row) ? 'admin.riskControl.viewUpstreamError' : 'admin.riskControl.viewReviewError') }}
+                        </span>
+                      </span>
+                      <Icon name="eye" size="xs" class="flex-shrink-0 text-gray-400" />
+                    </button>
                   </td>
-                  <td class="px-4 py-3 text-sm text-gray-700 dark:text-gray-300">
-                    <div class="max-w-48 truncate">{{ row.model || '-' }}</div>
-                    <div class="text-xs text-gray-400">{{ row.keyword_tier || row.context_class || '-' }}</div>
+                  <td class="px-3 py-3 text-sm text-gray-700 dark:text-gray-300">
+                    <div class="truncate" :title="row.user_email">{{ row.user_email || '-' }}</div>
+                    <div class="truncate text-xs text-gray-400" :title="row.group_name">{{ row.group_name || '-' }}</div>
                   </td>
-                  <td class="px-4 py-3">
+                  <td class="px-3 py-3 text-sm text-gray-700 dark:text-gray-300">
+                    <div class="truncate" :title="row.model">{{ row.model || '-' }}</div>
+                    <div class="truncate text-xs text-gray-400" :title="row.keyword_tier || row.context_class">
+                      {{ row.keyword_tier || row.context_class || '-' }}
+                    </div>
+                  </td>
+                  <td class="px-3 py-3">
                     <span
-                      class="inline-flex rounded-md px-2 py-1 text-xs font-medium"
-                      :class="resultClass(row)"
+                      class="inline-block max-w-full rounded-md px-2 py-1 text-xs font-medium"
+                      :class="[resultClass(row), isUpstreamRejection(row) ? 'whitespace-nowrap' : 'break-words']"
                       data-test="audit-decision-label"
                     >{{
                       resultLabel(row)
                     }}</span>
                     <div
                       v-if="decisionMeta(row)"
-                      class="mt-1 max-w-48 text-xs text-gray-500 dark:text-gray-400"
+                      class="mt-1 break-words text-xs text-gray-500 dark:text-gray-400"
                       data-test="audit-decision-meta"
                     >
                       {{ decisionMeta(row) }}
                     </div>
                   </td>
-                  <td class="px-4 py-3 text-sm text-gray-700 dark:text-gray-300">
-                    <div>{{ row.deepseek_category || row.highest_category || '-' }}</div>
+                  <td class="px-3 py-3 text-sm text-gray-700 dark:text-gray-300">
+                    <div class="[overflow-wrap:anywhere]">{{ row.deepseek_category || row.highest_category || '-' }}</div>
                     <div class="text-xs text-gray-400" data-test="review-confidence">{{ confidenceText(row) }}</div>
                     <div
                       v-if="row.deepseek_reason"
-                      class="mt-1 max-w-48 truncate text-xs text-gray-500 dark:text-gray-400"
+                      class="mt-1 truncate text-xs text-gray-500 dark:text-gray-400"
+                      :title="row.deepseek_reason"
                     >
                       {{ row.deepseek_reason }}
                     </div>
                   </td>
-                  <td class="px-4 py-3 text-sm text-gray-700 dark:text-gray-300">
-                    <div>{{ firstAttemptName(row) }}</div>
+                  <td class="px-3 py-3 text-sm text-gray-700 dark:text-gray-300">
+                    <div class="truncate" :title="firstAttemptName(row)">{{ firstAttemptName(row) }}</div>
                     <div class="text-xs text-gray-400">{{ attemptSummary(row) }}</div>
                   </td>
-                  <td class="whitespace-nowrap px-4 py-3 text-sm text-gray-700 dark:text-gray-300">
+                  <td class="whitespace-nowrap px-3 py-3 text-sm tabular-nums text-gray-700 dark:text-gray-300">
                     {{ latencyText(row.upstream_latency_ms) }}
-                  </td>
-                  <td class="w-72 px-4 py-3 text-sm text-gray-700 dark:text-gray-300">
-                    <button
-                      type="button"
-                      class="group flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-gray-100 dark:hover:bg-dark-700"
-                      @click="openLog(row)"
-                    >
-                      <span class="min-w-0 flex-1 truncate">{{ row.input_excerpt || row.error || '-' }}</span>
-                      <Icon name="eye" size="xs" class="flex-shrink-0 text-gray-400" />
-                    </button>
                   </td>
                 </tr>
               </tbody>
@@ -1121,6 +1144,17 @@
             </div>
           </div>
 
+          <div class="space-y-2">
+            <h3 class="text-sm font-semibold text-gray-900 dark:text-white">
+              {{ t('admin.riskControl.table.input') }}
+              <span v-if="originalLog"> · {{ t('admin.riskControl.auditReplaySource') }}</span>
+            </h3>
+            <div
+              class="max-h-52 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-4 text-sm text-gray-700 dark:bg-dark-900/40 dark:text-gray-300"
+              data-test="input-detail-summary"
+            >{{ evidenceLog?.input_excerpt?.trim() || t('admin.riskControl.inputSummaryMissing') }}</div>
+          </div>
+
           <div v-if="evidenceWindows.length" class="space-y-3" data-test="evidence-windows">
             <h3 class="text-sm font-semibold text-gray-900 dark:text-white">
               {{
@@ -1167,10 +1201,6 @@
             </div>
           </div>
 
-          <div v-else class="rounded-lg bg-gray-50 p-4 text-sm text-gray-700 dark:bg-dark-900/40 dark:text-gray-300">
-            {{ evidenceLog?.input_excerpt || evidenceLog?.error || '-' }}
-          </div>
-
           <section
             v-if="selectedLog.archive_id"
             class="space-y-3 rounded-lg border border-gray-200 p-4 dark:border-dark-700"
@@ -1189,6 +1219,7 @@
                   type="button"
                   class="btn btn-secondary inline-flex items-center gap-1.5"
                   :disabled="archiveActionLoading"
+                  data-test="preview-archive"
                   @click="previewSelectedArchive"
                 >
                   <Icon name="eye" size="sm" />
@@ -1244,12 +1275,14 @@
           </div>
 
           <div
-            v-if="inputDetailSecondaryError"
+            v-if="selectedLog.error?.trim()"
             data-test="input-detail-upstream-error"
             class="rounded-xl border border-gray-100 bg-white p-4 shadow-sm dark:border-dark-700 dark:bg-dark-800"
           >
-            <p class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.riskControl.inputDetailUpstreamError') }}</p>
-            <pre class="mt-3 max-h-[280px] overflow-auto whitespace-pre-wrap break-words rounded-lg bg-gray-950 p-4 text-xs leading-6 text-gray-200 shadow-inner dark:bg-black/50">{{ inputDetailSecondaryError }}</pre>
+            <p class="text-sm font-semibold text-gray-900 dark:text-white">
+              {{ t(isUpstreamRejection(selectedLog) ? 'admin.riskControl.inputDetailUpstreamError' : 'admin.riskControl.inputDetailReviewError') }}
+            </p>
+            <pre class="mt-3 max-h-[280px] overflow-auto whitespace-pre-wrap break-words rounded-lg bg-gray-950 p-4 text-xs leading-6 text-gray-200 shadow-inner dark:bg-black/50">{{ selectedLog.error }}</pre>
           </div>
         </div>
         <template #footer>
@@ -1263,6 +1296,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -1337,6 +1371,8 @@ const restrictedConsensusRequired = 2
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const route = useRoute()
+const recordsSection = ref<HTMLElement | null>(null)
 
 const loading = ref(true)
 const configLoaded = ref(false)
@@ -1363,6 +1399,7 @@ const channelTestResults = reactive<Record<string, TestDeepSeekChannelResponse |
 const savedChannelDigests = reactive<Record<string, string | undefined>>({})
 let refreshTimer: number | null = null
 let logRequestSequence = 0
+let logDetailSequence = 0
 
 const isFlaggedHashInputValid = computed(() => /^[a-f0-9]{64}$/i.test(flaggedHashInput.value))
 const contextFilterOptions = computed(() =>
@@ -1447,17 +1484,42 @@ const policyCategories = [
   'hateHarassment',
 ]
 
-const logColumns = ['time', 'user', 'request', 'decision', 'modelResult', 'channelAttempts', 'latency', 'input']
+// Size the header row so long excerpts cannot squeeze the decision into a vertical strip.
+const logColumns = [
+  { key: 'time', width: 'w-[10%]' },
+  { key: 'input', width: 'w-[18%]' },
+  { key: 'user', width: 'w-[12%]' },
+  { key: 'request', width: 'w-[11%]' },
+  { key: 'decision', width: 'w-[18%]' },
+  { key: 'modelResult', width: 'w-[12%]' },
+  { key: 'channelAttempts', width: 'w-[12%]' },
+  { key: 'latency', width: 'w-[7%]' },
+]
 
 const recordTabs = computed<Array<{ value: ContentModerationLogView; label: string }>>(() => [
   { value: 'risky_shadow', label: t('admin.riskControl.recordTabs.riskyShadow') },
   { value: 'violation_blocked', label: t('admin.riskControl.recordTabs.violationBlocked') },
+  { value: 'upstream_safety', label: t('admin.riskControl.recordTabs.upstreamSafety') },
   { value: 'restricted', label: t('admin.riskControl.recordTabs.restricted') },
   { value: 'review_unavailable', label: t('admin.riskControl.recordTabs.reviewUnavailable') },
   { value: 'evidence_capacity_exceeded', label: t('admin.riskControl.recordTabs.evidenceCapacityExceeded') },
   { value: 'cyber_policy', label: t('admin.riskControl.recordTabs.cyberPolicy') },
   { value: 'usage_policy', label: t('admin.riskControl.recordTabs.usagePolicy') },
 ])
+
+watch(
+  [() => route.query.result, loading],
+  ([requested, isLoading]) => {
+    const view = recordTabs.value.find((tab) => tab.value === requested)?.value
+    if (isLoading || !configLoaded.value) {
+      filters.result = view ?? 'risky_shadow'
+      return
+    }
+    selectLogView(view ?? 'risky_shadow')
+    if (view) recordsSection.value?.scrollIntoView?.({ block: 'start' })
+  },
+  { immediate: true, flush: 'post' }
+)
 
 const stageOptions = computed(() => [
   {
@@ -1600,10 +1662,6 @@ watch(() => configForm.auto_ban_enabled, (enabled) => {
   if (!enabled) configForm.cyber_policy_ban_mode = 'log_only'
 })
 
-const inputDetailSecondaryError = computed(() => {
-  const log = selectedLog.value
-  return log?.error && log.input_excerpt && log.error !== log.input_excerpt ? log.error : ''
-})
 const selectedLogMeta = computed(() => {
   const row = selectedLog.value
   if (!row) return []
@@ -2013,10 +2071,8 @@ function changePageSize(pageSize: number) {
 }
 
 async function openLog(row: ContentModerationLog) {
+  closeLogDetail()
   selectedLog.value = row
-  originalLog.value = null
-  sourceLogLoading.value = false
-  sourceLogError.value = false
   try {
     const detail = await adminAPI.riskControl.getLog(row.id)
     if (selectedLog.value?.id === row.id && detail.id === row.id) {
@@ -2026,6 +2082,7 @@ async function openLog(row: ContentModerationLog) {
 }
 
 function closeLogDetail() {
+  logDetailSequence++
   selectedLog.value = null
   originalLog.value = null
   archivePreview.value = null
@@ -2070,13 +2127,16 @@ async function requestClearFlaggedHashes() {
 async function previewSelectedArchive() {
   const log = selectedLog.value
   if (!log || archiveActionLoading.value) return
+  const detail = logDetailSequence
   archiveActionLoading.value = true
   try {
-    archivePreview.value = await adminAPI.riskControl.previewArchive(log.id)
+    const preview = await adminAPI.riskControl.previewArchive(log.id)
+    // Closing or switching records invalidates any pending raw preview.
+    if (detail === logDetailSequence) archivePreview.value = preview
   } catch (error: unknown) {
-    appStore.showError(extractApiErrorMessage(error, t('admin.riskControl.archivePreviewFailed')))
+    if (detail === logDetailSequence) appStore.showError(extractApiErrorMessage(error, t('admin.riskControl.archivePreviewFailed')))
   } finally {
-    archiveActionLoading.value = false
+    if (detail === logDetailSequence) archiveActionLoading.value = false
   }
 }
 
@@ -2448,7 +2508,16 @@ function auditDecisionState(row: ContentModerationLog): AuditDecisionState {
   return 'restricted_unconfirmed'
 }
 
+function isUpstreamRejection(row: ContentModerationLog): boolean {
+  return ['usage_policy', 'cyber_policy', 'claude_safeguard', 'openai_safety', 'image_safety'].includes(row.action ?? '')
+}
+
+function isAllowlistedHit(row: ContentModerationLog): boolean {
+  return row.action === 'whitelist_shadow' || (row.action === 'allow' && row.mode === 'risk_control_log_only')
+}
+
 function resultLabel(row: ContentModerationLog): string {
+  if (isAllowlistedHit(row)) return t('admin.riskControl.usagePolicy.trusted')
   if (row.action === 'usage_policy') return t('admin.riskControl.usagePolicy.refused')
   if (row.action === 'claude_safeguard') return t('admin.riskControl.action.claudeSafeguard')
   if (row.action === 'openai_safety') return t('admin.riskControl.action.openaiSafety')
@@ -2481,6 +2550,7 @@ function resultLabel(row: ContentModerationLog): string {
 }
 
 function resultClass(row: ContentModerationLog): string {
+  if (isAllowlistedHit(row)) return statusClasses.healthy
   if (row.action === 'cyber_policy' || row.action === 'claude_safeguard' || row.action === 'openai_safety') {
     if (row.mode !== 'risk_control_log_only' && row.mode !== 'cyber_log_only') return statusClasses.danger
     return 'bg-pink-100 text-pink-700 dark:bg-pink-900/30 dark:text-pink-300'
@@ -2494,6 +2564,7 @@ function resultClass(row: ContentModerationLog): string {
 }
 
 function decisionMeta(row: ContentModerationLog): string {
+  if (isAllowlistedHit(row)) return ''
   if (row.action === 'usage_policy') {
     if (row.auto_banned) return t(row.disposition_status === 'extended'
       ? 'admin.riskControl.usagePolicy.extended'
@@ -2510,7 +2581,7 @@ function decisionMeta(row: ContentModerationLog): string {
     }
   }
   // These rows store the upstream refusal in error, not a reviewer outage.
-  if (['cyber_policy', 'claude_safeguard', 'openai_safety', 'image_safety'].includes(row.action ?? '')) return ''
+  if (isUpstreamRejection(row)) return ''
   const state = auditDecisionState(row)
   if (state === 'restricted_confirmed') {
     const votes = restrictedVoteStats(row)

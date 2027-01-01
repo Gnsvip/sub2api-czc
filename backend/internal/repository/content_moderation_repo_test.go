@@ -33,6 +33,12 @@ func TestBuildContentModerationLogWhere_AuditRecordViews(t *testing.T) {
 		notContain string
 	}{
 		{
+			name:       "upstream safety includes log-only rejections",
+			result:     service.ContentModerationLogResultUpstreamSafety,
+			contains:   "l.action IN ('openai_safety', 'claude_safeguard', 'image_safety')",
+			notContain: "l.flagged",
+		},
+		{
 			name:     "cyber policy",
 			result:   service.ContentModerationLogResultCyberPolicy,
 			contains: "l.action = 'cyber_policy'",
@@ -51,7 +57,7 @@ func TestBuildContentModerationLogWhere_AuditRecordViews(t *testing.T) {
 		{
 			name:     "risky shadow",
 			result:   service.ContentModerationLogResultRiskyShadow,
-			contains: "l.action IN ('first_layer_shadow', 'second_layer_shadow', 'whitelist_shadow') AND COALESCE(BTRIM(l.highest_category), '') <> ''",
+			contains: "l.action IN ('first_layer_shadow', 'second_layer_shadow', 'whitelist_shadow')",
 		},
 		{
 			name:     "review unavailable",
@@ -77,6 +83,39 @@ func TestBuildContentModerationLogWhere_AuditRecordViews(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBuildContentModerationLogWhere_AllowlistedHitsAreShadowOnly(t *testing.T) {
+	where, _ := buildContentModerationLogWhere(service.ContentModerationLogFilter{Result: service.ContentModerationLogResultRiskyShadow})
+	query := strings.Join(where, " AND ")
+	require.Contains(t, query, "l.action = 'allow' AND l.mode = 'risk_control_log_only'")
+	require.Contains(t, query, "l.flagged OR RIGHT(l.decision_source, 7) = '_shadow'")
+	require.Contains(t, query, "AND COALESCE(BTRIM(l.highest_category), '') <> ''")
+	blocked, _ := buildContentModerationLogWhere(service.ContentModerationLogFilter{Result: service.ContentModerationLogResultViolationBlocked})
+	require.NotContains(t, strings.Join(blocked, " AND "), "'allow'")
+}
+
+func TestBuildContentModerationLogWhere_UpstreamSafetyCategorySearch(t *testing.T) {
+	groupID := int64(7)
+	from := time.Now()
+	filter := service.ContentModerationLogFilter{
+		Result:  service.ContentModerationLogResultUpstreamSafety,
+		GroupID: &groupID,
+		Search:  " openai_safety:content_filter ",
+		From:    &from,
+	}
+	where, args := buildContentModerationLogWhere(filter)
+	require.Equal(t, []any{groupID, `%openai\_safety:content\_filter%`, from}, args)
+	query := strings.Join(where, " AND ")
+	require.Contains(t, query, "l.group_id = $1 AND (l.request_id ILIKE $2")
+	require.Contains(t, query, "l.input_excerpt ILIKE $2 OR l.highest_category ILIKE $2) AND l.created_at >= $3")
+	require.NotContains(t, query, "cyber_policy")
+	require.NotContains(t, query, "usage_policy")
+
+	filter.Result = service.ContentModerationLogResultCyberPolicy
+	where, args = buildContentModerationLogWhere(filter)
+	require.NotContains(t, strings.Join(where, " AND "), "l.highest_category ILIKE")
+	require.Equal(t, []any{groupID, "%openai_safety:content_filter%", from}, args)
 }
 
 func TestBuildContentModerationLogWhere_ErrorExcludesImageSafetyEvidence(t *testing.T) {

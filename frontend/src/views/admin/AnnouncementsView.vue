@@ -1,6 +1,22 @@
 <template>
   <AppLayout>
-    <TablePageLayout>
+    <div class="mb-4 flex h-10 gap-5 border-b border-gray-200 dark:border-dark-700">
+      <button
+        v-for="tab in tabs"
+        :key="tab.value"
+        type="button"
+        :aria-pressed="activeTab === tab.value"
+        class="whitespace-nowrap border-b-2 px-1 text-sm font-medium transition-colors"
+        :class="activeTab === tab.value
+          ? 'border-primary-500 text-primary-600 dark:text-primary-400'
+          : 'border-transparent text-gray-500 hover:text-gray-800 dark:text-dark-400 dark:hover:text-white'"
+        @click="activeTab = tab.value"
+      >
+        {{ tab.label }}
+      </button>
+    </div>
+    <PersonalMenuManager v-if="activeTab === 'menu'" />
+    <TablePageLayout v-else class="announcement-table">
       <template #filters>
         <div class="flex flex-wrap items-center gap-3">
           <!-- Left: Search + Filters -->
@@ -90,9 +106,18 @@
           </template>
 
           <template #cell-targeting="{ row }">
-            <span class="text-sm text-gray-600 dark:text-gray-300">
-              {{ targetingSummary(row.targeting) }}
-            </span>
+            <div class="flex flex-col items-start gap-1 whitespace-nowrap">
+              <span
+                class="badge"
+                :class="row.targeting?.audience === 'svip' ? 'badge-warning'
+                  : row.targeting?.audience === 'standard' ? 'badge-primary' : 'badge-gray'"
+              >
+                {{ t(`admin.announcements.audiences.${row.targeting?.audience ?? 'all'}`) }}
+              </span>
+              <span v-if="row.targeting?.any_of?.length" class="text-xs text-gray-500 dark:text-dark-400">
+                {{ t('admin.announcements.targetingSummaryCustom', { groups: row.targeting.any_of.length }) }}
+              </span>
+            </div>
           </template>
 
           <template #cell-timeRange="{ row }">
@@ -278,10 +303,16 @@ import Icon from '@/components/icons/Icon.vue'
 
 import AnnouncementTargetingEditor from '@/components/admin/announcements/AnnouncementTargetingEditor.vue'
 import AnnouncementReadStatusDialog from '@/components/admin/announcements/AnnouncementReadStatusDialog.vue'
+import PersonalMenuManager from '@/components/admin/announcements/PersonalMenuManager.vue'
 import AnnouncementPopup from '@/components/common/AnnouncementPopup.vue'
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const activeTab = ref<'announcements' | 'menu'>('announcements')
+const tabs = computed(() => [
+  { value: 'announcements', label: t('admin.announcements.title') },
+  { value: 'menu', label: t('admin.announcements.menuTab') }
+] as const)
 
 const announcements = ref<Announcement[]>([])
 const loading = ref(false)
@@ -336,12 +367,6 @@ const statusLabel = (status: string) => {
   if (status === 'active') return t('admin.announcements.statusLabels.active')
   if (status === 'archived') return t('admin.announcements.statusLabels.archived')
   return status
-}
-
-const targetingSummary = (targeting: AnnouncementTargeting) => {
-  const anyOf = targeting?.any_of ?? []
-  if (!anyOf || anyOf.length === 0) return t('admin.announcements.targetingSummaryAll')
-  return t('admin.announcements.targetingSummaryCustom', { groups: anyOf.length })
 }
 
 // ===== CRUD / list =====
@@ -434,7 +459,7 @@ const form = reactive({
   notify_mode: 'silent',
   starts_at_str: '',
   ends_at_str: '',
-  targeting: { any_of: [] } as AnnouncementTargeting
+  targeting: { audience: 'all', any_of: [] } as AnnouncementTargeting
 })
 
 const subscriptionGroups = ref<AdminGroup[]>([])
@@ -456,7 +481,7 @@ function resetForm() {
   form.notify_mode = 'silent'
   form.starts_at_str = ''
   form.ends_at_str = ''
-  form.targeting = { any_of: [] }
+  form.targeting = { audience: 'all', any_of: [] }
 }
 
 function fillFormFromAnnouncement(a: Announcement) {
@@ -623,3 +648,10 @@ onUnmounted(() => {
   currentController?.abort()
 })
 </script>
+
+<style scoped>
+/* Reserve the tab bar and its bottom margin above TablePageLayout. */
+.announcement-table.table-page-layout:not(.mobile-mode) {
+  height: calc(100vh - 64px - 4rem - 3.5rem);
+}
+</style>

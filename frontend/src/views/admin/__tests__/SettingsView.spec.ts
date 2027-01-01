@@ -2439,6 +2439,73 @@ describe("admin SettingsView wechat connect controls", () => {
     ).toContain("密钥已配置");
   });
 
+  it("defaults signup keys to off and saves selected active groups across platforms by ID", async () => {
+    getGroups.mockResolvedValue([
+      { id: 42, name: "Starter", status: "active", platform: "openai", is_exclusive: true },
+      { id: 73, name: "Starter", status: "active", platform: "anthropic", subscription_type: "subscription" },
+      { id: 99, name: "Retired", status: "inactive", platform: "openai" },
+    ]);
+    const wrapper = mountView();
+    await flushPromises();
+    await openUsersTab(wrapper);
+    const toggle = wrapper.get<HTMLInputElement>("#signup-api-key-enabled");
+    expect(toggle.element.checked).toBe(false);
+    await toggle.setValue(true);
+    const groups = wrapper.get('[data-testid="signup-api-key-groups"]');
+    expect(groups.findAll('input[type="checkbox"]')).toHaveLength(2);
+    expect(groups.text()).toContain("admin.settings.defaults.signupKeysAccess");
+    await groups.get('input[value="73"]').setValue(true);
+    await groups.get('input[value="42"]').setValue(true);
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      signup_api_key_enabled: true,
+      signup_api_key_group_ids: [73, 42],
+    }));
+
+    await toggle.setValue(false);
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings.mock.calls[1][0]).toHaveProperty("signup_api_key_enabled", false);
+    expect(updateSettings.mock.calls[1][0]).not.toHaveProperty("signup_api_key_group_ids");
+    await toggle.setValue(true);
+    const checked = wrapper.findAll('[data-testid="signup-api-key-groups"] input:checked');
+    expect(checked).toHaveLength(2);
+    for (const checkbox of checked) await checkbox.setValue(false);
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings.mock.calls[2][0]).toHaveProperty("signup_api_key_group_ids", []);
+    wrapper.unmount();
+  });
+
+  it("preserves stored signup groups on a failed lookup and removes stale IDs only on request", async () => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      signup_api_key_enabled: true,
+      signup_api_key_group_ids: [8, 12],
+    });
+    getGroups.mockRejectedValueOnce(new Error("lookup failed")).mockResolvedValue([
+      { id: 8, name: "Renamed group", status: "active", platform: "openai" },
+    ]);
+    const wrapper = mountView();
+    await flushPromises();
+    await openUsersTab(wrapper);
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings.mock.calls[0][0]).not.toHaveProperty("signup_api_key_enabled");
+    expect(updateSettings.mock.calls[0][0]).not.toHaveProperty("signup_api_key_group_ids");
+    await wrapper.get('[data-testid="signup-api-key-retry"]').trigger("click");
+    await flushPromises();
+    const groups = wrapper.get('[data-testid="signup-api-key-groups"]');
+    expect(groups.get<HTMLInputElement>('input[value="8"]').element.checked).toBe(true);
+    expect(groups.text()).toContain("admin.settings.defaults.signupKeysUnavailable");
+    await groups.get("button").trigger("click");
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings.mock.calls[1][0]).toHaveProperty("signup_api_key_group_ids", [8]);
+    wrapper.unmount();
+  });
+
   it("collapses auth source defaults until the source is enabled", async () => {
     const wrapper = mountView();
 

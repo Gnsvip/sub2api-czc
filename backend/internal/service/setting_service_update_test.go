@@ -298,6 +298,51 @@ func TestSettingService_CCSwitchDownloadAddress(t *testing.T) {
 	require.Empty(t, address)
 }
 
+func TestSettingService_SignupAPIKeyGroupSelections(t *testing.T) {
+	ctx := context.Background()
+	site := &forwardedIPMigrationRepoStub{values: map[string]string{}}
+	svc := NewSettingService(site, &config.Config{})
+	other := NewSettingService(&forwardedIPMigrationRepoStub{values: map[string]string{}}, &config.Config{})
+	read := func(s *SettingService) []int64 {
+		t.Helper()
+		got, err := s.GetSignupAPIKeyGroupIDs(ctx)
+		require.NoError(t, err)
+		return got
+	}
+	require.Empty(t, read(svc))
+	settings := &SystemSettings{SignupAPIKeyEnabled: true, SignupAPIKeyGroupIDs: []int64{42, 12, 42}}
+	require.NoError(t, svc.UpdateSettings(ctx, settings))
+	require.Equal(t, []int64{12, 42}, read(svc))
+	require.Empty(t, read(other))
+	settings.SignupAPIKeyEnabled = false
+	require.NoError(t, svc.UpdateSettings(ctx, settings))
+	require.Empty(t, read(svc))
+	require.Equal(t, "[12,42]", site.values[SettingKeySignupAPIKeyGroupIDs])
+	settings.SignupAPIKeyEnabled = true
+	settings.SignupAPIKeyGroupIDs = nil
+	require.NoError(t, svc.UpdateSettings(ctx, settings))
+	require.Empty(t, read(svc))
+	require.Equal(t, "[]", site.values[SettingKeySignupAPIKeyGroupIDs])
+	site.getMultipleErr = errors.New("settings unavailable")
+	_, err := svc.GetSignupAPIKeyGroupIDs(ctx)
+	require.ErrorIs(t, err, site.getMultipleErr)
+}
+
+func TestSettingService_SignupAPIKeyGroupsValidateOnlyAdditions(t *testing.T) {
+	ctx := context.Background()
+	svc := NewSettingService(nil, nil)
+	reader := &defaultSubGroupReaderStub{byID: map[int64]*Group{
+		11: {ID: 11, Status: StatusActive, Platform: PlatformAnthropic},
+		12: {ID: 12, Status: StatusDisabled},
+	}}
+	svc.SetDefaultSubscriptionGroupReader(reader)
+	require.NoError(t, svc.ValidateSignupAPIKeyGroups(ctx, []int64{11, 11, 12, 13}, []int64{12, 13}))
+	require.Equal(t, []int64{11}, reader.calls)
+	for _, id := range []int64{0, -1, 12, 13} {
+		require.Error(t, svc.ValidateSignupAPIKeyGroups(ctx, []int64{id}, nil))
+	}
+}
+
 func TestSettingService_UpdateSettings_DefaultSubscriptions_ValidGroup(t *testing.T) {
 	repo := &settingUpdateRepoStub{}
 	groupReader := &defaultSubGroupReaderStub{

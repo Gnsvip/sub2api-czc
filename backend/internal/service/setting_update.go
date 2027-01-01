@@ -454,6 +454,13 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 		return nil, fmt.Errorf("marshal default subscriptions: %w", err)
 	}
 	updates[SettingKeyDefaultSubscriptions] = string(defaultSubsJSON)
+	settings.SignupAPIKeyGroupIDs = normalizeInt64IDs(settings.SignupAPIKeyGroupIDs)
+	signupGroupIDs, err := json.Marshal(settings.SignupAPIKeyGroupIDs)
+	if err != nil {
+		return nil, fmt.Errorf("marshal signup API key groups: %w", err)
+	}
+	updates[SettingKeySignupAPIKeyEnabled] = strconv.FormatBool(settings.SignupAPIKeyEnabled)
+	updates[SettingKeySignupAPIKeyGroupIDs] = string(signupGroupIDs)
 
 	// Model fallback configuration
 	updates[SettingKeyEnableModelFallback] = strconv.FormatBool(settings.EnableModelFallback)
@@ -908,6 +915,32 @@ func (s *SettingService) refreshCachedSettings(settings *SystemSettings) {
 
 func (s *SettingService) defaultRewriteMessageCacheControl() bool {
 	return false
+}
+
+// ValidateSignupAPIKeyGroups checks additions only. Retired selections may be
+// kept or removed without blocking other edits or turning the switch off.
+func (s *SettingService) ValidateSignupAPIKeyGroups(ctx context.Context, ids, previous []int64) error {
+	known := make(map[int64]bool, len(previous))
+	for _, id := range previous {
+		known[id] = true
+	}
+	for _, id := range ids {
+		if known[id] {
+			continue
+		}
+		if id <= 0 || s.defaultSubGroupReader == nil {
+			return infraerrors.BadRequest("INVALID_SIGNUP_API_KEY_GROUP", "Choose an active group for signup API keys")
+		}
+		group, err := s.defaultSubGroupReader.GetByID(ctx, id)
+		if err != nil && !errors.Is(err, ErrGroupNotFound) {
+			return fmt.Errorf("get signup API key group %d: %w", id, err)
+		}
+		if err != nil || group == nil || !group.IsActive() {
+			return infraerrors.BadRequest("INVALID_SIGNUP_API_KEY_GROUP", "Choose an active group for signup API keys")
+		}
+		known[id] = true
+	}
+	return nil
 }
 
 func (s *SettingService) validateDefaultSubscriptionGroups(ctx context.Context, items []DefaultSubscriptionSetting) error {

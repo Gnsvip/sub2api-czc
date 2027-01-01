@@ -17,6 +17,8 @@ export const useAnnouncementStore = defineStore('announcements', () => {
   // Session-scoped dedup set — not reactive, used as plain lookup only
   let shownPopupIds = new Set<number>()
   let fetchGeneration = 0
+  let sessionGeneration = 0
+  let nextPopupTimer: ReturnType<typeof setTimeout> | undefined
 
   // Getters
   const unreadCount = computed(() =>
@@ -40,7 +42,7 @@ export const useAnnouncementStore = defineStore('announcements', () => {
       const all = await announcementsAPI.list(false)
       if (generation !== fetchGeneration) return
       announcements.value = all.slice(0, 20)
-      enqueueNewPopups()
+      syncPopups()
     } catch (err: any) {
       if (generation !== fetchGeneration) return
       loadFailed.value = true
@@ -52,19 +54,15 @@ export const useAnnouncementStore = defineStore('announcements', () => {
     }
   }
 
-  function enqueueNewPopups() {
-    const newPopups = announcements.value.filter(
-      (a) => a.notify_mode === 'popup' && !a.read_at && !shownPopupIds.has(a.id)
+  function syncPopups() {
+    // Rebuild from the latest eligible set, including a popup that is already open.
+    const eligible = announcements.value.filter(
+      (a) => a.notify_mode === 'popup' && !a.read_at
     )
-    if (newPopups.length === 0) return
-
-    for (const p of newPopups) {
-      if (!popupQueue.value.some((q) => q.id === p.id)) {
-        popupQueue.value.push(p)
-      }
-    }
-
-    if (!currentPopup.value) {
+    const currentID = currentPopup.value?.id
+    currentPopup.value = eligible.find((a) => a.id === currentID) ?? null
+    popupQueue.value = eligible.filter((a) => !shownPopupIds.has(a.id))
+    if (!currentPopup.value && nextPopupTimer === undefined) {
       showNextPopup()
     }
   }
@@ -88,18 +86,36 @@ export const useAnnouncementStore = defineStore('announcements', () => {
 
     // Show next popup after a short delay
     if (popupQueue.value.length > 0) {
-      setTimeout(() => showNextPopup(), 300)
+      nextPopupTimer = setTimeout(() => {
+        nextPopupTimer = undefined
+        showNextPopup()
+      }, 300)
     }
+  }
+
+  async function markRead(id: number) {
+    const session = sessionGeneration
+    try {
+      await announcementsAPI.markRead(id)
+    } catch (err: any) {
+      if (session !== sessionGeneration) return false
+      if (err?.status === 404) {
+        announcements.value = announcements.value.filter((a) => a.id !== id)
+        syncPopups()
+      }
+      throw err
+    }
+    if (session !== sessionGeneration) return false
+    const ann = announcements.value.find((a) => a.id === id)
+    if (ann) ann.read_at = new Date().toISOString()
+    return true
   }
 
   async function markAsRead(id: number) {
     try {
-      await announcementsAPI.markRead(id)
-      const ann = announcements.value.find((a) => a.id === id)
-      if (ann) {
-        ann.read_at = new Date().toISOString()
-      }
-      return true
+      const marked = await markRead(id)
+      if (marked) syncPopups()
+      return marked
     } catch (err: any) {
       console.error('Failed to mark announcement as read:', err)
       return false
@@ -107,27 +123,31 @@ export const useAnnouncementStore = defineStore('announcements', () => {
   }
 
   async function markAllAsRead() {
+    const session = sessionGeneration
+    const generation = fetchGeneration
     const unread = announcements.value.filter((a) => !a.read_at)
     if (unread.length === 0) return
 
     try {
       loading.value = true
-      const results = await Promise.allSettled(unread.map(async (a) => {
-        await announcementsAPI.markRead(a.id)
-        a.read_at = new Date().toISOString()
-      }))
+      const results = await Promise.allSettled(unread.map((a) => markRead(a.id)))
+      if (session !== sessionGeneration) return
+      syncPopups()
       const failure = results.find((result) => result.status === 'rejected')
       if (failure) throw failure.reason
     } catch (err: any) {
       console.error('Failed to mark all as read:', err)
       throw err
     } finally {
-      loading.value = false
+      if (generation === fetchGeneration) loading.value = false
     }
   }
 
   function reset() {
     fetchGeneration++
+    sessionGeneration++
+    clearTimeout(nextPopupTimer)
+    nextPopupTimer = undefined
     loadFailed.value = false
     announcements.value = []
     lastFetchTime.value = 0

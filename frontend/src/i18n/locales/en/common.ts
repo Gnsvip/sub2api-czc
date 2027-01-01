@@ -197,6 +197,13 @@ export default {
     keys: 'Go to API Keys', full: 'Full guide', manual: 'Manual setup',
     instructions: 'Enter the endpoint below and your own API key in your client’s provider settings. Choose a model supported by your group, save and send a test message.'
   },
+  personalMenu: {
+    title: 'Member content',
+    imageAlt: 'Image or QR code provided by the administrator',
+    openLink: 'Open external link',
+    loadFailed: 'Content failed to load. Refresh to try again.',
+    unavailable: 'This content is unavailable or your account does not have access.'
+  },
   consoleRecords: {
     active: 'Your user profile is active', description: 'Only your blocked model requests appear here. Expand an entry for a redacted summary and the outcome at the time.',
     history: 'Review history', empty: 'No security records', blocked: 'Request blocked', details: 'View details',

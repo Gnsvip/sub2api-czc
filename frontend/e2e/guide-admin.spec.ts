@@ -175,12 +175,38 @@ async function prepareAdminGuide(page: Page, paymentEnabled = false) {
       return json(route, { enabled: false, cron_expr: '0 2 * * *', retain_days: 30, retain_count: 10 })
     }
     if (path.endsWith('/admin/backups')) return json(route, { items: [] })
-    if (path.endsWith('/announcements') || path.endsWith('/subscriptions/active')) {
+    if (path.endsWith('/admin/announcements')) {
+      return json(route, { items: [], page: 1, page_size: 20, total: 0, pages: 0 })
+    }
+    if (path.endsWith('/personal-menu') || path.endsWith('/announcements') || path.endsWith('/subscriptions/active')) {
       return json(route, [])
     }
     return json(route, {})
   })
 }
+
+test('管理员可指定 SVIP 公告并预览独立的加群菜单', async ({ page }, info) => {
+  await prepareAdminGuide(page)
+  await page.goto('/admin/announcements')
+  await page.getByRole('button', { name: '创建公告', exact: true }).first().click()
+  const form = page.locator('#announcement-form')
+  const audience = form.locator('input[name="announcement-audience"][value="svip"]')
+  await audience.check()
+  await expect(audience).toBeChecked()
+  await expect(form.locator('input[name="announcement-targeting-mode"][value="all"]')).toBeChecked()
+  await page.screenshot({ path: info.outputPath('svip-announcement.png'), animations: 'disabled' })
+  await page.keyboard.press('Escape')
+  await expect(form).toHaveCount(0)
+  await page.getByRole('button', { name: '专属菜单', exact: true }).click()
+  await page.getByRole('button', { name: '新增菜单项', exact: true }).click()
+  const menu = page.locator('#personal-menu-form')
+  await expect(menu.locator('[name="audience"]')).toHaveValue('svip')
+  await menu.locator('[name="title"]').fill('会员交流群')
+  await menu.locator('[name="copy_text"]').fill('123456')
+  await menu.locator('summary').click()
+  await expect(menu.locator('details')).toContainText('123456')
+  await page.screenshot({ path: info.outputPath('svip-menu-editor.png'), animations: 'disabled' })
+})
 
 test('关闭价格页时仍可独立选择各分组的展示模型并保存', async ({ page }, testInfo) => {
   await prepareAdminGuide(page)

@@ -19,6 +19,20 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); document.body.style.overflow = '' })
 
 describe('announcement read confirmation', () => {
+  it('closes the detail view when the current audience loses the announcement', async () => {
+    markRead.mockResolvedValueOnce(undefined)
+    const wrapper = mount(AnnouncementBell, { global: { stubs: { Teleport: true, Transition: true, Icon: true } } })
+    await wrapper.get('button').trigger('click')
+    await wrapper.get('.group.relative').trigger('click')
+    await vi.dynamicImportSettled()
+    await flushPromises()
+    expect(wrapper.find('.markdown-body').exists()).toBe(true)
+    useAnnouncementStore().reset()
+    await flushPromises()
+    expect(wrapper.find('.markdown-body').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Notice')
+  })
+
   it('keeps a failed read confirmation open and only reports success after retry', async () => {
     markRead.mockRejectedValue(new Error('offline'))
     const wrapper = mount(AnnouncementBell, { global: { stubs: { Teleport: true, Transition: true, Icon: true } } })

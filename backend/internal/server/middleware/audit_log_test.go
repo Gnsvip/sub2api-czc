@@ -135,6 +135,13 @@ func TestRiskControlArchiveAuditRoutesHaveStableActions(t *testing.T) {
 	}
 }
 
+func TestAudienceContentAuditOmitsPrivateBody(t *testing.T) {
+	for _, resource := range []string{"announcements", "personal-menu"} {
+		require.Contains(t, auditBodyOmittedRoutes, "POST /api/v1/admin/"+resource)
+		require.Contains(t, auditBodyOmittedRoutes, "PUT /api/v1/admin/"+resource+"/:id")
+	}
+}
+
 func TestPasskeyLoginAuditUsesCanonicalLoginActionAndOmitsCredentialBody(t *testing.T) {
 	route := "POST /api/v1/auth/passkey/login/finish"
 	require.Equal(t, service.AuditActionLogin, auditActionOverrides[route])

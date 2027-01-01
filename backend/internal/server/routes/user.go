@@ -134,6 +134,10 @@ func RegisterUserRoutes(
 			announcements.POST("/:id/read", h.Announcement.MarkRead)
 		}
 
+		personalMenu := authenticated.Group("/personal-menu")
+		personalMenu.GET("", h.PersonalMenu.List)
+		personalMenu.GET("/:id", h.PersonalMenu.GetByID)
+
 		// 卡密兑换
 		redeem := authenticated.Group("/redeem")
 		{

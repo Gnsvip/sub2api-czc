@@ -49,6 +49,7 @@ type UpdateAnnouncementRequest struct {
 // List handles listing announcements with filters
 // GET /api/v1/admin/announcements
 func (h *AnnouncementHandler) List(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	page, pageSize := response.ParsePagination(c)
 	status := strings.TrimSpace(c.Query("status"))
 	search := strings.TrimSpace(c.Query("search"))
@@ -85,6 +86,7 @@ func (h *AnnouncementHandler) List(c *gin.Context) {
 // GetByID handles getting an announcement by ID
 // GET /api/v1/admin/announcements/:id
 func (h *AnnouncementHandler) GetByID(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	announcementID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || announcementID <= 0 {
 		response.BadRequest(c, "Invalid announcement ID")

@@ -3,8 +3,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useAnnouncementStore } from '../announcements'
 import type { UserAnnouncement } from '@/types'
 
-const list = vi.hoisted(() => vi.fn())
-vi.mock('@/api', () => ({ announcementsAPI: { list } }))
+const { list, markRead } = vi.hoisted(() => ({ list: vi.fn(), markRead: vi.fn() }))
+vi.mock('@/api', () => ({ announcementsAPI: { list, markRead } }))
 
 const notice = (id: number): UserAnnouncement => ({
   id, title: `Notice ${id}`, content: 'Content', notify_mode: 'popup',
@@ -26,6 +26,51 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks())
 
 describe('announcement fetch ownership', () => {
+  it('drops open and queued notices that no longer match the audience', async () => {
+    const store = useAnnouncementStore()
+    list.mockResolvedValueOnce([notice(1), notice(2)]).mockResolvedValueOnce([notice(3)])
+    await store.fetchAnnouncements()
+    expect(store.currentPopup?.id).toBe(1)
+    await store.fetchAnnouncements(true)
+    expect(store.currentPopup?.id).toBe(3)
+    expect(store.unreadCount).toBe(1)
+    markRead.mockRejectedValueOnce({ status: 404 })
+    expect(await store.markAsRead(3)).toBe(false)
+    expect(store.currentPopup).toBeNull()
+    expect(store.unreadCount).toBe(0)
+  })
+
+  it('cancels delayed popup transitions when the user changes', async () => {
+    vi.useFakeTimers()
+    try {
+      const store = useAnnouncementStore()
+      list.mockResolvedValueOnce([notice(1), notice(2)]).mockResolvedValueOnce([notice(3), notice(4)])
+      await store.fetchAnnouncements()
+      await store.dismissPopup()
+      store.reset()
+      await store.fetchAnnouncements()
+      vi.advanceTimersByTime(300)
+      expect(store.currentPopup?.id).toBe(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ignores a read confirmation from a previous session for the same ID', async () => {
+    const store = useAnnouncementStore()
+    list.mockResolvedValueOnce([notice(1)]).mockResolvedValueOnce([notice(1)])
+    await store.fetchAnnouncements()
+    let finish!: () => void
+    markRead.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve }))
+    const oldRead = store.markAsRead(1)
+    store.reset()
+    await store.fetchAnnouncements()
+    finish()
+    await oldRead
+    expect(store.unreadCount).toBe(1)
+    expect(store.currentPopup?.id).toBe(1)
+  })
+
   it('does not restore announcements or popups after logout resets the store', async () => {
     const store = useAnnouncementStore()
     const old = pendingList()

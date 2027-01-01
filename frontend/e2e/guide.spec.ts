@@ -486,7 +486,7 @@ test('white label keeps local contact and guide links isolated across guest and 
     const path = new URL(route.request().url()).pathname.slice('/api/v1/'.length)
     const data: Record<string, unknown> = {
       'settings/public': site,
-      'auth/me': { ...user, run_mode: 'standard' }, 'announcements': [], 'subscriptions/active': [],
+      'auth/me': { ...user, run_mode: 'standard' }, 'announcements': [], 'personal-menu': [], 'subscriptions/active': [],
       'user/cc-switch/installers': { disabled: true }, 'usage/stats': {}, 'groups/available': [],
       'pelican-tests/visibility': { visible: false }, 'keys': { items: [], total: 0 },
       'settings/guide': published
@@ -689,7 +689,7 @@ test('CC Switch prefers the authenticated local installer and only falls back on
     }
     const data: Record<string, unknown> = {
       'settings/public': settings, 'auth/me': { ...user, run_mode: 'standard' },
-      'announcements': [], 'subscriptions/active': [], 'pelican-tests/visibility': { visible: false },
+      'announcements': [], 'personal-menu': [], 'subscriptions/active': [], 'pelican-tests/visibility': { visible: false },
       'user/cc-switch/installers': { version: '', downloads: {}, local: { 'windows-x64': { version: '5.2.3', size: body.length } } },
     }
     return json(route, { code: 0, data: data[pathname.slice('/api/v1/'.length)] ?? {} })
@@ -726,6 +726,53 @@ test('CC Switch prefers the authenticated local installer and only falls back on
   await expect(page.getByRole('link', { name: 'GitHub 备用下载' })).toHaveCount(0)
   expect(localRequests).toBe(5)
   expect(remoteRequests).toBe(3)
+})
+
+test('专属菜单只在授权时显示，取消资格后无法从原地址读取', async ({ page }, info) => {
+  const settings = { ...publicSettings, backend_mode_enabled: false, subscription_enabled: false }
+  const user = { id: 71, email: 'preview@example.test', role: 'user', status: 'active', is_vip: true, balance: 0 }
+  const entry = { id: 12, title: '会员交流群', icon: 'users', audience: 'svip', mode: 'page' }
+  let opened = 0
+  await page.addInitScript(({ settings, user }) => {
+    localStorage.setItem('auth_token', 'browser-test-token')
+    localStorage.setItem('auth_user', JSON.stringify(user))
+    localStorage.setItem('sub2api_locale', 'zh')
+    localStorage.setItem('user_guide_71_user_v4_interactive', 'true')
+    Object.defineProperty(window, '__APP_CONFIG__', { value: settings, configurable: true, writable: true })
+  }, { settings, user })
+  await page.route('**/*', route => {
+    const { hostname, pathname } = new URL(route.request().url())
+    if (hostname !== '127.0.0.1' && hostname !== 'localhost') return route.abort()
+    const ok = (data: unknown) => json(route, { code: 0, data })
+    if (pathname.endsWith('/setup/status')) return ok({ needs_setup: false })
+    if (!pathname.startsWith('/api/v1/')) return route.continue()
+    if (pathname.endsWith('/settings/public')) return ok(settings)
+    if (pathname.endsWith('/auth/me')) return ok({ ...user, run_mode: 'standard' })
+    if (pathname.endsWith('/personal-menu')) return ok(user.is_vip ? [entry] : [])
+    if (pathname.endsWith('/personal-menu/12')) {
+      opened++
+      return ok({ ...entry, content: '**仅限会员**', copy_text: '123456', image_data: '', url: '' })
+    }
+    if (pathname.endsWith('/pelican-tests/visibility')) return ok({ visible: false })
+    return ok([])
+  })
+  await page.goto('/announcements')
+  if (page.viewportSize()!.width < 1024) await page.getByRole('button', { name: '切换菜单' }).click()
+  const link = page.locator('.self-nav a[href="/personal-menu/12"]')
+  await expect(link).toContainText('SVIP')
+  await link.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: info.outputPath('svip-sidebar.png'), animations: 'disabled' })
+  expect(opened).toBe(0)
+  await link.click()
+  await expect(page.locator('main strong')).toHaveText('仅限会员')
+  await expect(page.locator('main')).toContainText('123456')
+  expect(opened).toBe(1)
+  user.is_vip = false
+  await page.reload()
+  await expect(page.locator('main')).toContainText('该内容已下架或你无权查看。')
+  await expect(link).toHaveCount(0)
+  await expect(page.locator('body')).not.toContainText('123456')
+  expect(opened).toBe(1)
 })
 
 test('console switches between single pages and retains appearance and read states', async ({ page, context }, info) => {
@@ -766,6 +813,7 @@ test('console switches between single pages and retains appearance and read stat
     if (pathname.endsWith('/announcements/8/read')) reads++
     const data: Record<string, unknown> = {
       'auth/me': { ...user, run_mode: 'standard' }, 'settings/public': settings,
+      'personal-menu': [],
       'announcements': [{ id: 8, title: '测试公告', content: '**演示内容**', created_at: '2026-12-18T12:01:00Z' }],
       'user/security-records': { items: [{ model: 'demo', excerpt: '脱敏摘要', created_at: '2026-12-18T12:01:00Z' }], has_more: false },
       'pelican-tests/visibility': { visible: true }, 'subscriptions/active': [],
@@ -1106,7 +1154,7 @@ test('dashboard prices and redemption keep tiered rows and long histories compac
         ? groups.map(group => group.id === 3 ? { ...group, name: 'Gemini family' } : group)
         : groups },
       'redeem/history': { items, total: 64 },
-      'announcements': [], 'subscriptions/active': []
+      'announcements': [], 'personal-menu': [], 'subscriptions/active': []
     }
     return json(route, { code: 0, data: data[pathname.slice('/api/v1/'.length)] ?? {} })
   })

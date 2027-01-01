@@ -147,6 +147,11 @@ var auditActionOverrides = map[string]string{
 // auditBodyOmittedRoutes 请求体几乎整体由凭证构成的路由（如整块粘贴 auth JSON 的导入接口）。
 // 这类 body 的凭证内嵌在普通字符串值里，键级脱敏无法覆盖，整体不入库。
 var auditBodyOmittedRoutes = map[string]struct{}{
+	// 定向内容可能包含专属群号、邀请链接或二维码，只记录操作和目标。
+	"POST /api/v1/admin/announcements":                          {},
+	"PUT /api/v1/admin/announcements/:id":                       {},
+	"POST /api/v1/admin/personal-menu":                          {},
+	"PUT /api/v1/admin/personal-menu/:id":                       {},
 	"POST /api/v1/admin/payment/orders/manual":                  {}, // 流水号与报价凭据只在补单业务层处理。
 	"POST /api/v1/admin/payment/orders/manual/quote":            {},
 	"POST /api/v1/admin/payment/invoices/:id/review":            {},

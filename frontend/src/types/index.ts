@@ -341,6 +341,7 @@ export interface UpdateSubscriptionRequest {
 
 export type AnnouncementStatus = 'draft' | 'active' | 'archived'
 export type AnnouncementNotifyMode = 'silent' | 'popup'
+export type AnnouncementAudience = 'all' | 'standard' | 'svip'
 
 export type AnnouncementConditionType = 'subscription' | 'balance'
 
@@ -358,6 +359,7 @@ export interface AnnouncementConditionGroup {
 }
 
 export interface AnnouncementTargeting {
+  audience?: AnnouncementAudience
   any_of?: AnnouncementConditionGroup[]
 }
 

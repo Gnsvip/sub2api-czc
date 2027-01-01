@@ -313,7 +313,38 @@ func TestUsagePolicyArchiveConversation(t *testing.T) {
 	require.Len(t, archiver.calls, 1)
 	require.Equal(t, int64(9), archiver.calls[0].UserID)
 	require.Equal(t, int64(4), archiver.calls[0].APIKeyID)
+	require.Equal(t, "hi", archiver.calls[0].Prompt)
 	require.Equal(t, []byte(`{"input":"hi"}`), archiver.calls[0].RawRequest.Body)
+}
+
+func TestUsagePolicyInputExcerpt(t *testing.T) {
+	repo := &contentModerationTestRepo{}
+	svc := NewUsagePolicyService(nil, usagePolicyEnabledSettings(), nil)
+	svc.SetConversationArchiver(&ContentModerationService{repo: repo})
+	long := strings.Repeat("字", maxFlaggedModerationExcerptRunes)
+	for _, tc := range []struct{ name, body, want string }{
+		{"chat", `{"messages":[{"role":"system","content":"private"},{"role":"user","content":"检查 token=abcdef123456"},{"role":"tool","content":"tool data"}]}`, "检查 token=[已脱敏]"},
+		{"responses websocket", `{"type":"response.create","response":{"input":[{"role":"user","content":[{"type":"input_text","text":"你好"}]},{"type":"function_call_output","output":"tool data"}]}}`, "你好"},
+		{"only tool", `{"input":[{"type":"function_call_output","output":"tool data"}]}`, ""},
+		{"no input", `{"instructions":"system message"}`, ""},
+		{"system reminder", `{"input":"<system-reminder>private</system-reminder>"}`, ""},
+		{"malformed", `{"input":"partial"`, ""},
+		{"length", `{"input":"` + long + `尾"}`, long},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(repo.logs)
+			svc.ArchiveConversation(context.Background(), &OpsInsertErrorLogInput{
+				ErrorMessage: usagePolicyFlagPhrase,
+			}, ContentModerationCheckInput{
+				Body:       []byte(tc.body),
+				RawRequest: ContentModerationRawRequest{Body: []byte(`{"input":"raw fallback"}`)},
+			})
+			require.Len(t, repo.logs, before+1)
+			log := repo.logs[before]
+			require.Equal(t, ContentModerationActionUsagePolicy, log.Action)
+			require.Equal(t, tc.want, log.InputExcerpt)
+		})
+	}
 }
 
 func TestUsagePolicyInsertFailureDoesNotBan(t *testing.T) {

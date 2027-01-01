@@ -929,19 +929,27 @@ func buildContentModerationLogWhere(filter service.ContentModerationLogFilter) (
 		args = append(args, value)
 		where = append(where, fmt.Sprintf(expr, len(args)))
 	}
-	switch strings.ToLower(strings.TrimSpace(filter.Result)) {
+	result := strings.ToLower(strings.TrimSpace(filter.Result))
+	switch result {
 	case "hit", "flagged":
 		where = append(where, "l.flagged = TRUE")
 	case "blocked", "block", service.ContentModerationLogResultContentBlocked, service.ContentModerationLogResultViolationBlocked:
 		where = append(where, "l.flagged = TRUE AND l.action IN ('block', 'keyword_block', 'hash_block', 'second_layer_block', 'cache_block')")
 	case service.ContentModerationLogResultRestricted:
 		where = append(where, "l.action = 'restricted_block'")
+	case service.ContentModerationLogResultUpstreamSafety:
+		where = append(where, "l.action IN ('openai_safety', 'claude_safeguard', 'image_safety')")
 	case service.ContentModerationLogResultCyberPolicy:
 		where = append(where, "l.action = 'cyber_policy'")
 	case service.ContentModerationLogResultUsagePolicy:
 		where = append(where, "l.action = 'usage_policy'")
 	case service.ContentModerationLogResultRiskyShadow:
-		where = append(where, "l.action IN ('first_layer_shadow', 'second_layer_shadow', 'whitelist_shadow') AND COALESCE(BTRIM(l.highest_category), '') <> ''")
+		// Current allowlist hits are recorded as allow, even in Enforce mode.
+		// Keep ordinary successful requests out of the incident list.
+		where = append(where, `(l.action IN ('first_layer_shadow', 'second_layer_shadow', 'whitelist_shadow')
+ OR (l.action = 'allow' AND l.mode = 'risk_control_log_only'
+     AND (l.flagged OR RIGHT(l.decision_source, 7) = '_shadow')))
+ AND COALESCE(BTRIM(l.highest_category), '') <> ''`)
 	case service.ContentModerationLogResultReviewFailure:
 		where = append(where, "l.action IN ('review_unavailable', 'degraded_allow')")
 	case service.ContentModerationLogResultEvidenceCapacityExceeded:
@@ -972,10 +980,13 @@ func buildContentModerationLogWhere(filter service.ContentModerationLogFilter) (
 		add("l.decision_source = $%d", source)
 	}
 	if search := strings.TrimSpace(filter.Search); search != "" {
-		like := "%" + search + "%"
-		args = append(args, like, like, like, like, like)
-		idx := len(args) - 4
-		where = append(where, fmt.Sprintf("(l.request_id ILIKE $%d OR l.user_email ILIKE $%d OR l.api_key_name ILIKE $%d OR l.model ILIKE $%d OR l.input_excerpt ILIKE $%d)", idx, idx+1, idx+2, idx+3, idx+4))
+		fields := "l.request_id ILIKE $%[1]d OR l.user_email ILIKE $%[1]d OR l.api_key_name ILIKE $%[1]d OR l.model ILIKE $%[1]d OR l.input_excerpt ILIKE $%[1]d"
+		if result == service.ContentModerationLogResultUpstreamSafety {
+			// Category codes such as openai_safety:content_filter contain literal underscores.
+			fields += " OR l.highest_category ILIKE $%[1]d"
+			search = escapeLikePattern(search)
+		}
+		add("("+fields+")", "%"+search+"%")
 	}
 	if filter.From != nil && !filter.From.IsZero() {
 		add("l.created_at >= $%d", *filter.From)

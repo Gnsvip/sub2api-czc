@@ -493,12 +493,29 @@ func InferContentModerationProtocol(inboundEndpoint string, body []byte) string 
 // attaches a concise trailing [Tool Output] excerpt when present. It also
 // unwraps Responses WebSocket response.create envelopes.
 func ExtractPostModerationAuditText(protocol string, body []byte) string {
-	if len(body) == 0 {
+	latestUserText, trailingToolText := postModerationAuditParts(protocol, body)
+	switch {
+	case latestUserText != "" && trailingToolText != "":
+		const userBudget = 2600
+		const toolBudget = 1200
+		return trimRunes(latestUserText, userBudget) + "\n\n[Tool Output]\n" + trimRunes(trailingToolText, toolBudget)
+	case latestUserText != "":
+		return latestUserText
+	case trailingToolText != "":
+		return "[Tool Output]\n" + trailingToolText
+	default:
 		return ""
+	}
+}
+
+// Keep user input separate so a summary need not include trailing tool output.
+func postModerationAuditParts(protocol string, body []byte) (string, string) {
+	if len(body) == 0 {
+		return "", ""
 	}
 	root := openAIRequestPayloadView(body)
 	if !root.Exists() || !root.IsObject() {
-		return ""
+		return "", ""
 	}
 	if strings.TrimSpace(protocol) == "" {
 		protocol = InferContentModerationProtocol("", body)
@@ -531,21 +548,7 @@ func ExtractPostModerationAuditText(protocol string, body []byte) string {
 		}
 	}
 
-	latestUserText = cleanPostAuditMultilineText(latestUserText)
-	trailingToolText = cleanPostAuditMultilineText(trailingToolText)
-
-	switch {
-	case latestUserText != "" && trailingToolText != "":
-		const userBudget = 2600
-		const toolBudget = 1200
-		return trimRunes(latestUserText, userBudget) + "\n\n[Tool Output]\n" + trimRunes(trailingToolText, toolBudget)
-	case latestUserText != "":
-		return latestUserText
-	case trailingToolText != "":
-		return "[Tool Output]\n" + trailingToolText
-	default:
-		return ""
-	}
+	return cleanPostAuditMultilineText(latestUserText), cleanPostAuditMultilineText(trailingToolText)
 }
 
 func extractPostAuditAnthropicMessages(messages gjson.Result) (string, string) {

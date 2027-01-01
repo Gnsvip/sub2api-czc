@@ -174,7 +174,21 @@ func (s *UsagePolicyService) archiveConversation(ctx context.Context, entry *Ops
 	if s == nil || s.archiver == nil || entry == nil || !IsUsagePolicyViolation(entry) {
 		return
 	}
+	body := input.Body
+	if len(body) == 0 {
+		body = input.RawRequest.Body
+	}
+	// The summary is visible independently of the protected request archive.
+	// Never fall back to raw JSON, tool output, or an upstream error as input.
+	var prompt string
+	if gjson.ValidBytes(body) {
+		prompt, _ = postModerationAuditParts(input.Protocol, body)
+		if strings.Contains(prompt, "<system-reminder>") || isInlineBase64MediaURL(prompt) {
+			prompt = ""
+		}
+	}
 	in := CyberPolicyRecordInput{usageDisposition: decision,
+		Prompt:          prompt,
 		RequestID:       entry.RequestID,
 		UserEmail:       input.UserEmail,
 		APIKeyName:      input.APIKeyName,

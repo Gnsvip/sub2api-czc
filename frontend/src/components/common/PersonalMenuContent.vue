@@ -61,8 +61,7 @@ const image = computed(() => /^data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9+/]+
 const html = computed(() => {
   if (!props.item.content) return ''
   const source = marked.parse(props.item.content, { async: false, breaks: true, gfm: true })
-  const container = document.createElement('div')
-  container.append(DOMPurify.sanitize(source, {
+  const fragment = DOMPurify.sanitize(source, {
     ALLOWED_TAGS: [
       'a', 'p', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'strong', 'b', 'i', 'em',
       'del', 'ul', 'ol', 'li', 'pre', 'code', 'blockquote', 'table', 'thead', 'tbody', 'th', 'tr', 'td'
@@ -70,7 +69,10 @@ const html = computed(() => {
     ALLOWED_ATTR: ['href', 'title'],
     ALLOW_DATA_ATTR: false,
     RETURN_DOM_FRAGMENT: true
-  }))
+  })
+  if (!fragment) return ''
+  const container = document.createElement('div')
+  container.append(fragment)
   for (const anchor of container.querySelectorAll('a')) {
     if (props.preview || !isPersonalMenuLink(anchor.getAttribute('href') || '')) {
       anchor.removeAttribute('href')

@@ -12275,9 +12275,11 @@ async function saveSettings() {
         payload[key] = form[key];
       }
     }
-    // A disabled toggle, stale group list or unrelated tab must not erase stored IDs.
+    // Enabling must apply the selection shown here, even when empty. Another
+    // tab could have saved a different set of exclusive groups in the meantime.
     const signupIds = form.signup_api_key_group_ids;
     if (
+      payload.signup_api_key_enabled === true ||
       signupIds.length !== savedSignupGroupIds.length ||
       signupIds.some((id, i) => id !== savedSignupGroupIds[i])
     ) {

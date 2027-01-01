@@ -2478,6 +2478,30 @@ describe("admin SettingsView wechat connect controls", () => {
     wrapper.unmount();
   });
 
+  it("sends the visible selection when enabling even if another tab could have changed it", async () => {
+    getGroups.mockResolvedValue([
+      { id: 8, name: "Private", status: "active", platform: "openai", is_exclusive: true },
+    ]);
+    for (const ids of [[], [8]]) {
+      getSettings.mockResolvedValueOnce({
+        ...baseSettingsResponse,
+        signup_api_key_enabled: false,
+        signup_api_key_group_ids: ids,
+      });
+      const wrapper = mountView();
+      await flushPromises();
+      await openUsersTab(wrapper);
+      await wrapper.get("#signup-api-key-enabled").setValue(true);
+      await wrapper.get("form").trigger("submit.prevent");
+      await flushPromises();
+      expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+        signup_api_key_enabled: true,
+        signup_api_key_group_ids: ids,
+      }));
+      wrapper.unmount();
+    }
+  });
+
   it("preserves stored signup groups on a failed lookup and removes stale IDs only on request", async () => {
     getSettings.mockResolvedValueOnce({
       ...baseSettingsResponse,

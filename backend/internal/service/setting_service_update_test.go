@@ -343,6 +343,24 @@ func TestSettingService_SignupAPIKeyGroupsValidateOnlyAdditions(t *testing.T) {
 	}
 }
 
+func TestSettingService_SignupAPIKeyGroupsSimpleMode(t *testing.T) {
+	ctx := context.Background()
+	cfg := &config.Config{RunMode: config.RunModeSimple}
+	composite := Group{ID: 18, Status: StatusActive, Platform: PlatformComposite, Name: "Combo", IsExclusive: true}
+	svc := NewSettingService(nil, cfg)
+	svc.SetDefaultSubscriptionGroupReader(&defaultSubGroupReaderStub{byID: map[int64]*Group{18: &composite}})
+	require.Error(t, svc.ValidateSignupAPIKeyGroups(ctx, []int64{18}, nil))
+	require.NoError(t, svc.ValidateSignupAPIKeyGroups(ctx, []int64{18}, []int64{18}))
+	keys := &defaultSignupAPIKeyRepoStub{}
+	apiKeys := &APIKeyService{cfg: cfg, apiKeyRepo: keys, groupRepo: &defaultSignupGroupRepoStub{
+		groups: []Group{composite, {ID: 19, Name: "Active", Status: StatusActive, Platform: PlatformOpenAI}},
+	}}
+	require.NoError(t, apiKeys.ProvisionDefaultSignupAPIKeys(ctx, 77, []int64{18, 19}))
+	require.Len(t, keys.created, 1)
+	require.Equal(t, int64(19), *keys.created[0].Key.GroupID)
+	require.False(t, keys.created[0].GrantExclusiveGroup)
+}
+
 func TestSettingService_UpdateSettings_DefaultSubscriptions_ValidGroup(t *testing.T) {
 	repo := &settingUpdateRepoStub{}
 	groupReader := &defaultSubGroupReaderStub{

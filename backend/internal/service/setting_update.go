@@ -935,7 +935,7 @@ func (s *SettingService) ValidateSignupAPIKeyGroups(ctx context.Context, ids, pr
 		if err != nil && !errors.Is(err, ErrGroupNotFound) {
 			return fmt.Errorf("get signup API key group %d: %w", id, err)
 		}
-		if err != nil || group == nil || !group.IsActive() {
+		if err != nil || !eligibleSignupAPIKeyGroup(group, s.cfg) {
 			return infraerrors.BadRequest("INVALID_SIGNUP_API_KEY_GROUP", "Choose an active group for signup API keys")
 		}
 		known[id] = true

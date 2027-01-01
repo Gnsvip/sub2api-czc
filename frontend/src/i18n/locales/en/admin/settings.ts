@@ -701,7 +701,7 @@ export default {
         signupKeysGroups: 'Default key groups (select one or more)',
         signupKeysSearch: 'Search by group name or ID',
         signupKeysAccess: 'Selecting an exclusive standard group also grants access to all new users. Selecting a subscription group does not grant a subscription.',
-        signupKeysUnavailable: 'Group #{id} is inactive or deleted and will be skipped at signup.',
+        signupKeysUnavailable: 'Group #{id} is unavailable and will be skipped at signup.',
         defaultSubscriptions: 'Default Subscriptions',
         defaultSubscriptionsHint: 'Auto-assign these subscriptions when a new user is created or registered',
         addDefaultSubscription: 'Add Default Subscription',

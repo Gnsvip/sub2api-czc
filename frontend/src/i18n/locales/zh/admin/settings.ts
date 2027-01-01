@@ -697,7 +697,7 @@ export default {
         signupKeysGroups: '默认 Key 分组（可多选）',
         signupKeysSearch: '搜索分组名称或 ID',
         signupKeysAccess: '选中专属标准分组会同时授予新用户访问权限。选中订阅分组不会赠送订阅。',
-        signupKeysUnavailable: '分组 #{id} 已停用或删除，注册时会跳过。',
+        signupKeysUnavailable: '分组 #{id} 当前不可用，注册时会跳过。',
         defaultSubscriptions: '默认订阅列表',
         defaultSubscriptionsHint: '新用户创建或注册时自动分配这些订阅',
         addDefaultSubscription: '添加默认订阅',

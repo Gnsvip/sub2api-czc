@@ -442,6 +442,12 @@ func (s *APIKeyService) GenerateKey() (string, error) {
 	return key, nil
 }
 
+// Match the groups offered by the admin group selector, including after a mode change.
+func eligibleSignupAPIKeyGroup(group *Group, cfg *config.Config) bool {
+	return group != nil && group.ID > 0 && group.IsActive() &&
+		(cfg == nil || cfg.RunMode != config.RunModeSimple || IsGroupBindableInSimpleMode(group))
+}
+
 // ProvisionDefaultSignupAPIKeys issues one key per active selection. Renames
 // keep the binding, and a retired group never redirects keys to its namesake.
 func (s *APIKeyService) ProvisionDefaultSignupAPIKeys(ctx context.Context, userID int64, groupIDs []int64) error {
@@ -464,7 +470,7 @@ func (s *APIKeyService) ProvisionDefaultSignupAPIKeys(ctx context.Context, userI
 	}
 	active := make(map[int64]*Group, len(groups))
 	for i := range groups {
-		if groups[i].IsActive() && groups[i].ID > 0 {
+		if eligibleSignupAPIKeyGroup(&groups[i], s.cfg) {
 			active[groups[i].ID] = &groups[i]
 		}
 	}

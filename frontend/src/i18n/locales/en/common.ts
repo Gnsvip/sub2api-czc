@@ -358,6 +358,8 @@ export default {
     registrationFailed: 'Registration failed. Please try again.',
     registrationSettingsFailed: 'Unable to load registration settings. Check your connection and try again.',
     registrationSubmitLimited: 'Too many registration attempts. Submit again in {seconds} seconds.',
+    registrationRetryLater: 'Registration is temporarily unavailable. Try again in {seconds} seconds.',
+    registrationSendUnavailable: 'Registration is temporarily unavailable. Request a new code when the countdown ends.',
     retryRegistrationSettings: 'Reload registration settings',
     emailVerificationNowRequired: 'Registration now requires email verification. Check your details and select Continue to request a code.',
     emailDomainRegistrationLimit:
@@ -389,7 +391,7 @@ export default {
     codeSentSuccess: 'Verification code sent! Please check your inbox.',
     registrationCodeAccepted: 'The email provider accepted your message. Delivery may take a few minutes. Check your inbox and spam folder, and use only the latest code.',
     codeResendLimited: 'Too many code requests. Check your latest email or request another code later.',
-    sendCodeUnconfirmed: 'We could not confirm whether the email was sent. Check your inbox and spam folder before requesting another code.',
+    sendCodeUnconfirmed: 'We could not confirm that the new code is active. Check your inbox and spam folder. Request another code if it does not arrive or does not work.',
     emailCodeInvalid: 'The code is incorrect or has expired. Use the code from the most recent email or request another one.',
     emailCodeAttemptsExceeded: 'You have reached the attempt limit for this code. Request a new code.',
     verifying: 'Verifying...',

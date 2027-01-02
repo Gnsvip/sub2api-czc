@@ -56,6 +56,7 @@ export default {
         TENCENT_CAPTCHA_NOT_CONFIGURED: 'Tencent Cloud CAPTCHA not configured',
         INVALID_REQUEST: 'Invalid request parameters',
         RATE_LIMITED: 'Request rate limit reached',
+        RATE_LIMIT_UNAVAILABLE: 'Request blocked because the rate limiter was unavailable',
         SERVICE_UNAVAILABLE: 'Service temporarily unavailable',
         UNKNOWN: 'Unknown failure reason'
       }

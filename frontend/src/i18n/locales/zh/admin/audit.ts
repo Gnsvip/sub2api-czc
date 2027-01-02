@@ -56,6 +56,7 @@ export default {
         TENCENT_CAPTCHA_NOT_CONFIGURED: '腾讯云人机验证未配置',
         INVALID_REQUEST: '请求参数无效',
         RATE_LIMITED: '请求频率超过限制',
+        RATE_LIMIT_UNAVAILABLE: '限流服务暂时不可用，已暂停本次请求',
         SERVICE_UNAVAILABLE: '服务暂时不可用',
         UNKNOWN: '失败原因未知'
       }

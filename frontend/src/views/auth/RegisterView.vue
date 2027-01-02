@@ -230,7 +230,7 @@
 
         <!-- Submit Button -->
         <p v-if="submitCountdown > 0" role="alert" class="text-center text-sm text-amber-700 dark:text-amber-300">
-          {{ t('auth.registrationSubmitLimited', { seconds: submitCountdown }) }}
+          {{ t(submitMessage, { seconds: submitCountdown }) }}
         </p>
         <button
           type="submit"
@@ -366,7 +366,7 @@ const appStore = useAppStore()
 const isLoading = ref<boolean>(false)
 const settingsLoaded = ref<boolean>(false)
 const settingsLoadFailed = ref(false)
-const { countdown: submitCountdown, applyRateLimit: applySubmitLimit } = useRegistrationRateLimit()
+const { countdown: submitCountdown, applyRateLimit: applySubmitLimit, submitMessage } = useRegistrationRateLimit()
 const errorMessage = ref<string>('')
 const showPassword = ref<boolean>(false)
 const showConfirmPassword = ref<boolean>(false)
@@ -986,7 +986,7 @@ async function handleRegister(): Promise<void> {
       return
     }
     if (applySubmitLimit(error)) {
-      appStore.showError(t('auth.registrationSubmitLimited', { seconds: submitCountdown.value }))
+      appStore.showError(t(submitMessage.value, { seconds: submitCountdown.value }))
       return
     }
     // Handle registration error

@@ -1,10 +1,12 @@
-import { onScopeDispose, ref } from 'vue'
+import { computed, onScopeDispose, ref } from 'vue'
 import { extractApiErrorCode, extractApiErrorMetadata } from '@/utils/apiError'
 
 // The send-code and register routes have independent one-minute rate limits.
 // Each caller owns its own timer so a registration retry never delays a resend.
 export function useRegistrationRateLimit() {
   const countdown = ref(0)
+  const unavailable = ref(false)
+  const submitMessage = computed(() => unavailable.value ? 'auth.registrationRetryLater' : 'auth.registrationSubmitLimited')
   let timer: ReturnType<typeof setInterval> | undefined
   let disposed = false
 
@@ -31,6 +33,7 @@ export function useRegistrationRateLimit() {
     // A spent code needs replacing. Waiting will not restore its attempts.
     if (reason === 'VERIFY_CODE_MAX_ATTEMPTS') return false
     if (response?.status !== 429 && reason !== 'VERIFY_CODE_TOO_FREQUENT') return false
+    unavailable.value = reason === 'RATE_LIMIT_UNAVAILABLE'
     const metadata = extractApiErrorMetadata(error)
     const seconds = [metadata?.retry_after, response?.retry_after_seconds]
       .map(Number)
@@ -39,5 +42,5 @@ export function useRegistrationRateLimit() {
     return true
   }
 
-  return { countdown, startCountdown, applyRateLimit }
+  return { countdown, startCountdown, applyRateLimit, submitMessage, unavailable }
 }

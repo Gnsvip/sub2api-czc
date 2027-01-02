@@ -290,6 +290,22 @@ describe('EmailVerifyView', () => {
     wrapper.unmount()
   })
 
+  it('distinguishes an unavailable rate limiter from excessive requests', async () => {
+    const outage = { status: 429, reason: 'RATE_LIMIT_UNAVAILABLE', metadata: { retry_after: '60' } }
+    sendVerifyCodeMock.mockRejectedValueOnce(outage)
+    registerMock.mockRejectedValueOnce(outage)
+    const wrapper = mountEmailRegistration()
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toBe('auth.registrationSendUnavailable')
+    expect(wrapper.text()).toContain('Resend in 60s')
+    await wrapper.get('#code').setValue('123456')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toBe('auth.registrationRetryLater')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
   it('keeps the registration retry delay independent of the resend countdown', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
     registerMock.mockRejectedValueOnce({ status: 429, retry_after_seconds: 3 })

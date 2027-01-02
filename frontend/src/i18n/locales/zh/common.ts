@@ -358,6 +358,8 @@ export default {
     registrationFailed: '注册失败，请重试。',
     registrationSettingsFailed: '未能加载注册设置，请检查网络后重试。',
     registrationSubmitLimited: '注册提交过于频繁，请在 {seconds} 秒后重新提交。',
+    registrationRetryLater: '注册服务暂时不可用，请在 {seconds} 秒后重试。',
+    registrationSendUnavailable: '注册服务暂时不可用。请等倒计时结束后重新发送验证码。',
     retryRegistrationSettings: '重新加载注册设置',
     emailVerificationNowRequired: '注册现在需要验证邮箱。请确认填写的信息，再点“继续”获取验证码。',
     emailDomainRegistrationLimit:
@@ -388,7 +390,7 @@ export default {
     codeSentSuccess: '验证码已发送！请查收您的邮箱。',
     registrationCodeAccepted: '邮件服务商已接收验证码邮件，送达可能需要几分钟。请检查收件箱和垃圾邮件，只使用最新的验证码。',
     codeResendLimited: '验证码请求过于频繁。请先查看最近的验证码邮件，稍后可重新发送。',
-    sendCodeUnconfirmed: '暂时无法确认邮件是否发出。请先查看收件箱和垃圾邮件，若未收到可重新发送。',
+    sendCodeUnconfirmed: '暂时无法确认新验证码是否生效。请查看收件箱和垃圾邮件。如果没收到或验证码无效，请重新发送。',
     emailCodeInvalid: '验证码错误或已过期。请使用最新邮件中的验证码，或重新发送。',
     emailCodeAttemptsExceeded: '此验证码已达到尝试次数上限。请重新获取验证码。',
     verifying: '验证中...',

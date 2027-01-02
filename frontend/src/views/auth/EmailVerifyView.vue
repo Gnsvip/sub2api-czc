@@ -129,7 +129,7 @@
 
         <!-- Submit Button -->
         <p v-if="submitCountdown > 0" role="alert" class="text-center text-sm text-amber-700 dark:text-amber-300">
-          {{ t('auth.registrationSubmitLimited', { seconds: submitCountdown }) }}
+          {{ t(submitMessage, { seconds: submitCountdown }) }}
         </p>
         <button
           type="submit"
@@ -250,8 +250,8 @@ const isSendingCode = ref<boolean>(false)
 const errorMessage = ref<string>('')
 const codeSent = ref<boolean>(false)
 const verifyCode = ref<string>('')
-const { countdown, startCountdown, applyRateLimit: applyResendLimit } = useRegistrationRateLimit()
-const { countdown: submitCountdown, applyRateLimit: applySubmitLimit } = useRegistrationRateLimit()
+const { countdown, startCountdown, applyRateLimit: applyResendLimit, unavailable: sendUnavailable } = useRegistrationRateLimit()
+const { countdown: submitCountdown, applyRateLimit: applySubmitLimit, submitMessage } = useRegistrationRateLimit()
 let unmounted = false
 
 // Registration data from sessionStorage
@@ -616,7 +616,7 @@ async function sendCode(resend = false): Promise<void> {
     codeSent.value = false
     const status = (error as { status?: number } | null)?.status
     if (applyResendLimit(error)) {
-      errorMessage.value = t('auth.codeResendLimited')
+      errorMessage.value = sendUnavailable.value ? t('auth.registrationSendUnavailable') : t('auth.codeResendLimited')
     } else if (status === 0 || status === 504 || extractApiErrorCode(error) === 'VERIFY_CODE_SEND_TIMEOUT') {
       errorMessage.value = t('auth.sendCodeUnconfirmed')
     } else if (extractApiErrorCode(error) === 'VERIFY_CODE_SEND_FAILED') {
@@ -783,7 +783,7 @@ async function handleVerify(): Promise<void> {
     if (unmounted) return
     codeSent.value = false
     if (applySubmitLimit(error)) {
-      appStore.showError(t('auth.registrationSubmitLimited', { seconds: submitCountdown.value }))
+      appStore.showError(t(submitMessage.value, { seconds: submitCountdown.value }))
       return
     }
     errorMessage.value = buildRegistrationErrorMessage(error, t('auth.verifyFailed'))

@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"log/slog"
+	"strconv"
 	"sync"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -170,19 +171,34 @@ func (h *AuthHandler) isBackendModeEnabled(ctx context.Context) bool {
 	return h.settingSvc.IsBackendModeEnabled(ctx)
 }
 
+// registrationFailure records stable diagnostic fields only. In particular,
+// never copy SMTP errors, request payloads or captcha proofs to audit data.
+func registrationFailure(c *gin.Context, email string, err error) {
+	appErr := infraerrors.FromError(err)
+	fields := map[string]any{"registration_reason": appErr.Reason}
+	if email != "" {
+		fields["masked_email"] = service.MaskEmail(email)
+	}
+	if seconds, parseErr := strconv.Atoi(appErr.Metadata["retry_after"]); parseErr == nil && seconds > 0 {
+		c.Header("Retry-After", strconv.Itoa(seconds))
+	}
+	middleware2.SetAuditExtra(c, fields)
+	response.ErrorFrom(c, err)
+}
+
 // Register handles user registration
 // POST /api/v1/auth/register
 func (h *AuthHandler) Register(c *gin.Context) {
 	var req RegisterRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+		registrationFailure(c, "", infraerrors.BadRequest("INVALID_REQUEST", "Invalid registration request"))
 		return
 	}
 
 	// 验证当前启用的验证码（邮箱验证码注册场景避免重复校验一次性票据）
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
 	if err := h.authService.VerifyCaptchaForRegister(c.Request.Context(), proof, ip.GetClientIP(c), req.VerifyCode); err != nil {
-		response.ErrorFrom(c, err)
+		registrationFailure(c, req.Email, err)
 		return
 	}
 
@@ -195,7 +211,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		req.AffCode,
 	)
 	if err != nil {
-		response.ErrorFrom(c, err)
+		registrationFailure(c, req.Email, err)
 		return
 	}
 
@@ -207,19 +223,19 @@ func (h *AuthHandler) Register(c *gin.Context) {
 func (h *AuthHandler) SendVerifyCode(c *gin.Context) {
 	var req SendVerifyCodeRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+		registrationFailure(c, "", infraerrors.BadRequest("INVALID_REQUEST", "Invalid verification email request"))
 		return
 	}
 
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
 	if err := h.authService.VerifyCaptcha(c.Request.Context(), proof, ip.GetClientIP(c)); err != nil {
-		response.ErrorFrom(c, err)
+		registrationFailure(c, req.Email, err)
 		return
 	}
 
 	result, err := h.authService.SendVerifyCodeAsync(c.Request.Context(), req.Email, c.GetHeader("Accept-Language"))
 	if err != nil {
-		response.ErrorFrom(c, err)
+		registrationFailure(c, req.Email, err)
 		return
 	}
 

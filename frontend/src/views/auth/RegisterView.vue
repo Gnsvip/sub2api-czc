@@ -10,6 +10,17 @@
         </p>
       </div>
 
+      <div
+        v-if="settingsLoadFailed"
+        role="alert"
+        class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-800/50 dark:bg-amber-900/20 dark:text-amber-300"
+      >
+        <p>{{ t('auth.registrationSettingsFailed') }}</p>
+        <button type="button" class="mt-2 font-semibold underline" @click="loadRegistrationSettings">
+          {{ t('auth.retryRegistrationSettings') }}
+        </button>
+      </div>
+
       <!-- Registration Disabled Message -->
       <div
         v-if="!registrationEnabled && settingsLoaded"
@@ -218,9 +229,12 @@
         />
 
         <!-- Submit Button -->
+        <p v-if="submitCountdown > 0" role="alert" class="text-center text-sm text-amber-700 dark:text-amber-300">
+          {{ t(submitMessage, { seconds: submitCountdown }) }}
+        </p>
         <button
           type="submit"
-          :disabled="registrationActionDisabled || (turnstileEnabled && !turnstileToken)"
+          :disabled="registrationActionDisabled || submitCountdown > 0 || (turnstileEnabled && !turnstileToken)"
           class="btn btn-primary w-full"
         >
           <svg
@@ -255,7 +269,7 @@
       </form>
       <AuthPageNav registering />
 
-      <div v-if="showOAuthLogin" class="space-y-3 pt-1">
+      <div v-if="settingsLoaded && showOAuthLogin" class="space-y-3 pt-1">
         <div class="flex items-center gap-3">
           <div class="h-px flex-1 bg-gray-200 dark:bg-dark-700"></div>
           <span class="text-xs text-gray-500 dark:text-dark-400">
@@ -323,6 +337,7 @@ import {
   validateInvitationCode
 } from '@/api/auth'
 import { buildAuthErrorMessage } from '@/utils/authError'
+import { useRegistrationRateLimit } from '@/composables/useRegistrationRateLimit'
 import { extractApiErrorCode, extractI18nErrorMessage } from '@/utils/apiError'
 import {
   formatRegistrationEmailSuffixWhitelistForMessage,
@@ -350,6 +365,8 @@ const appStore = useAppStore()
 
 const isLoading = ref<boolean>(false)
 const settingsLoaded = ref<boolean>(false)
+const settingsLoadFailed = ref(false)
+const { countdown: submitCountdown, applyRateLimit: applySubmitLimit, submitMessage } = useRegistrationRateLimit()
 const errorMessage = ref<string>('')
 const showPassword = ref<boolean>(false)
 const showConfirmPassword = ref<boolean>(false)
@@ -509,11 +526,25 @@ function syncAffiliateReferralCode(): string {
 
 // ==================== Lifecycle ====================
 
-onMounted(async () => {
+onMounted(() => {
   syncAffiliateReferralCode()
+  void loadRegistrationSettings()
+})
 
+async function loadRegistrationSettings(): Promise<void> {
+  settingsLoaded.value = false
+  settingsLoadFailed.value = false
   try {
     const settings = await getPublicSettings()
+    // An incomplete response must never select direct registration by default.
+    if (
+      typeof settings.registration_enabled !== 'boolean' ||
+      typeof settings.email_verify_enabled !== 'boolean' ||
+      typeof settings.turnstile_enabled !== 'boolean' ||
+      (settings.turnstile_enabled && !settings.turnstile_site_key)
+    ) {
+      throw new Error('Missing registration settings')
+    }
     registrationEnabled.value = settings.registration_enabled
     emailVerifyEnabled.value = settings.email_verify_enabled
     invitationCodeEnabled.value = settings.invitation_code_enabled
@@ -541,14 +572,11 @@ onMounted(async () => {
     emailDomainQuotaEnabled.value = settings.registration_email_domain_quota_enabled === true
     applyLoginAgreementSettings(settings)
     syncAffiliateReferralCode()
-  } catch (error) {
-    console.error('Failed to load public settings:', error)
-    loginAgreementEnabled.value = false
-    agreementAccepted.value = true
-  } finally {
     settingsLoaded.value = true
+  } catch {
+    settingsLoadFailed.value = true
   }
-})
+}
 
 watch(
   () => [route.query.aff, route.query.aff_code],
@@ -859,6 +887,8 @@ function validateForm(): boolean {
 // ==================== Form Handlers ====================
 
 async function handleRegister(): Promise<void> {
+  if (!settingsLoaded.value || !registrationEnabled.value || isLoading.value || submitCountdown.value > 0) return
+
   // Clear previous error
   errorMessage.value = ''
 
@@ -891,13 +921,10 @@ async function handleRegister(): Promise<void> {
     }
   }
 
-  if (!(await acquireActionProof())) {
-    return
-  }
-
   isLoading.value = true
 
   try {
+    if (!(await acquireActionProof())) return
     const affCode = formData.aff_code.trim() || loadAffiliateReferralCode()
     if (affCode) {
       formData.aff_code = affCode
@@ -944,6 +971,24 @@ async function handleRegister(): Promise<void> {
     // Redirect to dashboard
     await router.push('/dashboard')
   } catch (error: unknown) {
+    if (extractApiErrorCode(error) === 'EMAIL_VERIFY_REQUIRED') {
+      // A tab can outlive a settings change. Keep the form, but never replay a
+      // submission with a consumed proof or without the new agreement.
+      await loadRegistrationSettings()
+      if (settingsLoaded.value && registrationEnabled.value) {
+        if (emailVerifyEnabled.value) {
+          appStore.showWarning(t('auth.emailVerificationNowRequired'))
+        } else {
+          settingsLoaded.value = false
+          settingsLoadFailed.value = true
+        }
+      }
+      return
+    }
+    if (applySubmitLimit(error)) {
+      appStore.showError(t(submitMessage.value, { seconds: submitCountdown.value }))
+      return
+    }
     // Handle registration error
     errorMessage.value = buildRegistrationErrorMessage(error, t('auth.registrationFailed'))
 

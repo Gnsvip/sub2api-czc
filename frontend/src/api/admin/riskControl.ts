@@ -90,6 +90,8 @@ export interface ContentModerationChannelHeartbeat {
 export interface ContentModerationConfig {
   enabled: boolean
   mode: ModerationMode
+  /** 0 selects the node's automatic budget. Manual values are in MiB. */
+  pending_body_budget_mib?: number
   deepseek_enabled?: boolean
   remote_reviewers_enabled?: boolean
   remote_consensus_required?: number
@@ -131,6 +133,7 @@ export interface ContentModerationConfig {
 export interface UpdateContentModerationConfig {
   enabled?: boolean
   mode?: ModerationMode
+  pending_body_budget_mib?: number
   deepseek_enabled?: boolean
   remote_reviewers_enabled?: boolean
   remote_consensus_required?: number
@@ -179,6 +182,12 @@ export interface ContentModerationRuntimeStatus {
   enabled: boolean
   risk_control_enabled: boolean
   mode: ModerationMode
+  pending_body_bytes?: number
+  pending_body_max_seen?: number
+  pending_body_budget_bytes?: number
+  pending_body_rejections?: number
+  pending_body_auto_mib?: number
+  pending_body_limit_mib?: number
   pre_block_active?: number
   pre_block_checked?: number
   pre_block_allowed?: number

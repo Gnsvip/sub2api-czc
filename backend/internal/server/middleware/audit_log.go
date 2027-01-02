@@ -3,6 +3,8 @@ package middleware
 import (
 	"bytes"
 	"io"
+	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -52,6 +54,7 @@ func SkipAudit(c *gin.Context) {
 // scalar, non-secret operation summaries. Request bodies and arbitrary maps
 // are never accepted through this channel.
 var auditExtraAllowedKeys = map[string]struct{}{
+	"registration_reason": {}, "masked_email": {},
 	"admin_key_id": {}, "full_access": {}, "full_access_before": {},
 	"mcp_grant_id": {}, "mcp_tool": {},
 	"result": {}, "error_code": {}, "enabled": {}, "blocking_enabled": {},
@@ -147,6 +150,8 @@ var auditActionOverrides = map[string]string{
 // auditBodyOmittedRoutes 请求体几乎整体由凭证构成的路由（如整块粘贴 auth JSON 的导入接口）。
 // 这类 body 的凭证内嵌在普通字符串值里，键级脱敏无法覆盖，整体不入库。
 var auditBodyOmittedRoutes = map[string]struct{}{
+	"POST " + service.AuditRegisterPath:       {},
+	"POST " + service.AuditSendVerifyCodePath: {},
 	// 定向内容可能包含专属群号、邀请链接或二维码，只记录操作和目标。
 	"POST /api/v1/admin/announcements":                          {},
 	"PUT /api/v1/admin/announcements/:id":                       {},
@@ -293,7 +298,25 @@ func NewAuditLogMiddleware(auditService *service.AuditLogService) AuditLogMiddle
 			}
 			extra["params"] = params
 		}
-		if q := service.RedactAuditQuery(c.Request.URL.RawQuery); q != "" {
+		// Never capture registration query strings, including rejected
+		// requests that the rate limiter handles before JSON binding.
+		if routeKey == "POST "+service.AuditRegisterPath || routeKey == "POST "+service.AuditSendVerifyCodePath {
+			if status >= http.StatusBadRequest {
+				extra["registration_stage"] = "register"
+				if entry.Path == service.AuditSendVerifyCodePath {
+					extra["registration_stage"] = "send_code"
+				}
+				if reason, _ := extra["registration_reason"].(string); reason == "" {
+					extra["registration_reason"] = "UNKNOWN"
+					if status == http.StatusTooManyRequests {
+						extra["registration_reason"] = "RATE_LIMITED"
+					}
+				}
+				if seconds, err := strconv.Atoi(c.Writer.Header().Get("Retry-After")); err == nil && seconds > 0 {
+					extra["retry_after"] = seconds
+				}
+			}
+		} else if q := service.RedactAuditQuery(c.Request.URL.RawQuery); q != "" {
 			extra["query"] = q
 		}
 		if len(extra) > 0 {

@@ -75,6 +75,14 @@ func (h *AuditLogHandler) List(c *gin.Context) {
 		success := v == "true"
 		filter.Success = &success
 	}
+	if v := strings.TrimSpace(c.Query("registration_failed")); v != "" {
+		enabled, err := strconv.ParseBool(v)
+		if err != nil {
+			response.BadRequest(c, "Invalid registration_failed")
+			return
+		}
+		filter.RegistrationFailed = enabled
+	}
 
 	result, err := h.auditService.List(c.Request.Context(), filter)
 	if err != nil {

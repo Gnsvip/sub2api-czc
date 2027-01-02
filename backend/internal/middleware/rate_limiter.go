@@ -26,6 +26,9 @@ const (
 // RateLimitOptions 限流可选配置
 type RateLimitOptions struct {
 	FailureMode RateLimitFailureMode
+	// OnFailClosed optionally renders a distinct response for store errors.
+	// The request is already aborted and Retry-After set before it is called.
+	OnFailClosed gin.HandlerFunc
 	// IPv6PrefixBits 按网段（如 64）合并 IPv6 客户端计数，避免轮换同一分配内的地址绕过限流；0 表示按单个地址计数。
 	IPv6PrefixBits int
 }
@@ -159,6 +162,12 @@ func (r *RateLimiter) LimitWithOptions(key string, limit int, window time.Durati
 		if err != nil {
 			log.Printf("[RateLimit] redis error: key=%s mode=%s err=%v", r.prefix+key, failureModeLabel(failureMode), err)
 			if failureMode == RateLimitFailClose {
+				if opts.OnFailClosed != nil {
+					c.Abort()
+					setRateLimitRetryAfter(c, window)
+					opts.OnFailClosed(c)
+					return
+				}
 				abortRateLimit(c, window)
 				return
 			}
@@ -185,7 +194,7 @@ func windowTTLMillis(window time.Duration) int64 {
 	return ttl
 }
 
-func abortRateLimit(c *gin.Context, retryAfter time.Duration) {
+func setRateLimitRetryAfter(c *gin.Context, retryAfter time.Duration) {
 	if retryAfter > 0 {
 		seconds := int64(retryAfter / time.Second)
 		if retryAfter%time.Second > 0 {
@@ -193,6 +202,10 @@ func abortRateLimit(c *gin.Context, retryAfter time.Duration) {
 		}
 		c.Header("Retry-After", strconv.FormatInt(seconds, 10))
 	}
+}
+
+func abortRateLimit(c *gin.Context, retryAfter time.Duration) {
+	setRateLimitRetryAfter(c, retryAfter)
 	c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
 		"error":   "rate limit exceeded",
 		"message": "Too many requests, please try again later",

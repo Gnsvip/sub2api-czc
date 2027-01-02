@@ -6,7 +6,7 @@
         <h2 class="text-2xl font-bold text-gray-900 dark:text-white">
           {{ t('auth.verifyYourEmail') }}
         </h2>
-        <p class="mt-2 text-sm text-gray-500 dark:text-dark-400">
+        <p v-if="hasRegisterData" class="mt-2 break-words text-sm text-gray-500 dark:text-dark-400">
           {{ t('auth.sendCodeDesc') }}
           <span class="font-medium text-gray-700 dark:text-gray-300">{{ email }}</span>
         </p>
@@ -27,6 +27,20 @@
           </div>
         </div>
       </div>
+
+      <div
+        v-else-if="settingsLoadFailed"
+        role="alert"
+        class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-800/50 dark:bg-amber-900/20 dark:text-amber-300"
+      >
+        <p>{{ t('auth.registrationSettingsFailed') }}</p>
+        <button type="button" class="mt-2 font-semibold underline" @click="loadVerificationSettings">
+          {{ t('auth.retryRegistrationSettings') }}
+        </button>
+      </div>
+      <p v-else-if="!settingsLoaded" role="status" class="text-center text-sm text-gray-500">
+        {{ t('common.loading') }}
+      </p>
 
       <!-- Verification Form -->
       <form v-else @submit.prevent="handleVerify" class="space-y-5">
@@ -52,8 +66,16 @@
         </div>
 
         <!-- Code Status -->
+        <p
+          v-if="errorMessage"
+          role="alert"
+          class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-800/50 dark:bg-amber-900/20 dark:text-amber-300"
+        >
+          {{ errorMessage }}
+        </p>
         <div
-          v-if="codeSent"
+          v-else-if="codeSent"
+          role="status"
           class="rounded-xl border border-green-200 bg-green-50 p-4 dark:border-green-800/50 dark:bg-green-900/20"
         >
           <div class="flex items-start gap-3">
@@ -61,13 +83,13 @@
               <Icon name="checkCircle" size="md" class="text-green-500" />
             </div>
             <p class="text-sm text-green-700 dark:text-green-400">
-              {{ t('auth.codeSentSuccess') }}
+              {{ t('auth.registrationCodeAccepted') }}
             </p>
           </div>
         </div>
 
         <!-- Turnstile Widget for Resend -->
-        <div v-if="actionCaptchaEnabled || (turnstileEnabled && showResendTurnstile)">
+        <div v-if="actionCaptchaEnabled || (turnstileEnabled && showResendTurnstile && !countdown)">
           <TurnstileWidget
             ref="turnstileRef"
             :site-key="turnstileSiteKey"
@@ -106,9 +128,12 @@
         </div>
 
         <!-- Submit Button -->
+        <p v-if="submitCountdown > 0" role="alert" class="text-center text-sm text-amber-700 dark:text-amber-300">
+          {{ t(submitMessage, { seconds: submitCountdown }) }}
+        </p>
         <button
           type="submit"
-          :disabled="isLoading || !verifyCode || (pendingOAuthCreateTurnstileRequired && !createAccountTurnstileToken)"
+          :disabled="isLoading || isSendingCode || submitCountdown > 0 || !verifyCode || (pendingOAuthCreateTurnstileRequired && !createAccountTurnstileToken)"
           class="btn btn-primary w-full"
         >
           <svg
@@ -150,7 +175,7 @@
             type="button"
             @click="handleResendCode"
             :disabled="
-              isSendingCode || (turnstileEnabled && showResendTurnstile && !resendTurnstileToken)
+              isLoading || isSendingCode || (turnstileEnabled && showResendTurnstile && !resendTurnstileToken)
             "
             class="text-sm text-primary-600 transition-colors hover:text-primary-500 disabled:cursor-not-allowed disabled:opacity-50 dark:text-primary-400 dark:hover:text-primary-300"
           >
@@ -194,6 +219,7 @@ import {
   sendVerifyCode,
 } from '@/api/auth'
 import { apiClient } from '@/api/client'
+import { useRegistrationRateLimit } from '@/composables/useRegistrationRateLimit'
 import { buildAuthErrorMessage } from '@/utils/authError'
 import { extractApiErrorCode } from '@/utils/apiError'
 import {
@@ -218,12 +244,15 @@ const appStore = useAppStore()
 // ==================== State ====================
 
 const isLoading = ref<boolean>(false)
+const settingsLoaded = ref(false)
+const settingsLoadFailed = ref(false)
 const isSendingCode = ref<boolean>(false)
 const errorMessage = ref<string>('')
 const codeSent = ref<boolean>(false)
 const verifyCode = ref<string>('')
-const countdown = ref<number>(0)
-let countdownTimer: ReturnType<typeof setInterval> | null = null
+const { countdown, startCountdown, applyRateLimit: applyResendLimit, unavailable: sendUnavailable } = useRegistrationRateLimit()
+const { countdown: submitCountdown, applyRateLimit: applySubmitLimit, submitMessage } = useRegistrationRateLimit()
+let unmounted = false
 
 // Registration data from sessionStorage
 type PendingAuthTokenField = 'pending_auth_token' | 'pending_oauth_token'
@@ -358,9 +387,17 @@ onMounted(async () => {
     pendingRedirect.value = activePendingSession.redirect || ''
   }
 
-  // Load public settings
+  if (hasRegisterData.value) await loadVerificationSettings()
+})
+
+async function loadVerificationSettings(): Promise<void> {
+  settingsLoadFailed.value = false
   try {
     const settings = await getPublicSettings()
+    if (unmounted) return
+    if (typeof settings.turnstile_enabled !== 'boolean' || (settings.turnstile_enabled && !settings.turnstile_site_key)) {
+      throw new Error('Missing verification settings')
+    }
     turnstileEnabled.value = settings.turnstile_enabled
     turnstileSiteKey.value = settings.turnstile_site_key || ''
     tencentCaptchaEnabled.value = settings.tencent_captcha_enabled === true
@@ -375,43 +412,24 @@ onMounted(async () => {
       settings.registration_email_suffix_whitelist || []
     )
     emailDomainQuotaEnabled.value = settings.registration_email_domain_quota_enabled === true
-  } catch (error) {
-    console.error('Failed to load public settings:', error)
+    settingsLoaded.value = true
+  } catch {
+    settingsLoadFailed.value = true
+    return
   }
 
-  // Auto-send verification code if we have valid data
-  if (hasRegisterData.value) {
-    await sendCode()
+  // A refresh may have discarded the one-time proof. Let the user obtain
+  // another one without sending a request that cannot pass verification.
+  if (captchaEnabled.value && !initialTurnstileToken.value) {
+    showResendTurnstile.value = turnstileEnabled.value
+    return
   }
-})
+  await sendCode()
+}
 
 onUnmounted(() => {
-  if (countdownTimer) {
-    clearInterval(countdownTimer)
-    countdownTimer = null
-  }
+  unmounted = true
 })
-
-// ==================== Countdown ====================
-
-function startCountdown(seconds: number): void {
-  countdown.value = seconds
-
-  if (countdownTimer) {
-    clearInterval(countdownTimer)
-  }
-
-  countdownTimer = setInterval(() => {
-    if (countdown.value > 0) {
-      countdown.value--
-    } else {
-      if (countdownTimer) {
-        clearInterval(countdownTimer)
-        countdownTimer = null
-      }
-    }
-  }, 1000)
-}
 
 // ==================== Turnstile Handlers ====================
 
@@ -524,13 +542,17 @@ function persistPendingOAuthSession(provider: string, redirect?: string): void {
 
 // ==================== Send Code ====================
 
-async function sendCode(): Promise<void> {
+async function sendCode(resend = false): Promise<void> {
+  if (unmounted || !settingsLoaded.value || isLoading.value || isSendingCode.value || countdown.value > 0) return
   isSendingCode.value = true
-  errorMessage.value = ''
   let requestSucceeded = false
   let captchaProofUsed = false
 
   try {
+    if (resend && !(await acquireResendActionProof())) return
+    if (unmounted) return
+    codeSent.value = false
+    errorMessage.value = ''
     if (!shouldBypassRegistrationEmailPolicy() && !isRegistrationEmailSuffixAllowed(email.value, registrationEmailSuffixWhitelist.value)) {
       errorMessage.value = buildEmailSuffixNotAllowedMessage()
       appStore.showError(errorMessage.value)
@@ -558,12 +580,13 @@ async function sendCode(): Promise<void> {
     const response = isPendingOAuthFlow()
       ? await sendPendingOAuthVerifyCode(requestPayload)
       : await sendVerifyCode(requestPayload)
-    requestSucceeded = true
+    if (unmounted) return
 
     const pendingSendCodeSession = isPendingOAuthFlow()
       ? getPendingOAuthSendCodeSessionResponse(response as PendingOAuthSendVerifyCodeResponse)
       : null
     if (pendingSendCodeSession) {
+      requestSucceeded = true
       sessionStorage.removeItem('register_data')
       persistPendingOAuthSession(
         pendingSendCodeSession.provider || pendingProvider.value,
@@ -575,16 +598,35 @@ async function sendCode(): Promise<void> {
       return
     }
 
+    // A proxy may return a 200 HTML page instead of the mail API response.
+    if (!Number.isFinite(response?.countdown) || response.countdown < 0) {
+      throw new Error(t('auth.sendCodeUnconfirmed'))
+    }
+    requestSucceeded = true
     codeSent.value = true
+    if (resend) {
+      verifyCode.value = ''
+      errors.value.code = ''
+    }
     startCountdown(response.countdown)
 
     showResendTurnstile.value = false
   } catch (error: unknown) {
-    errorMessage.value = buildRegistrationErrorMessage(error, t('auth.sendCodeFailed'))
-
+    if (unmounted) return
+    codeSent.value = false
+    const status = (error as { status?: number } | null)?.status
+    if (applyResendLimit(error)) {
+      errorMessage.value = sendUnavailable.value ? t('auth.registrationSendUnavailable') : t('auth.codeResendLimited')
+    } else if (status === 0 || status === 504 || extractApiErrorCode(error) === 'VERIFY_CODE_SEND_TIMEOUT') {
+      errorMessage.value = t('auth.sendCodeUnconfirmed')
+    } else if (extractApiErrorCode(error) === 'VERIFY_CODE_SEND_FAILED') {
+      errorMessage.value = t('auth.sendCodeFailed')
+    } else {
+      errorMessage.value = buildRegistrationErrorMessage(error, t('auth.sendCodeFailed'))
+    }
     appStore.showError(errorMessage.value)
   } finally {
-    if (captchaProofUsed) {
+    if (captchaProofUsed && !unmounted) {
       clearStoredCaptchaProof()
       initialTurnstileToken.value = ''
       initialTencentCaptchaRandstr.value = ''
@@ -617,6 +659,7 @@ function clearStoredCaptchaProof(): void {
 // ==================== Handlers ====================
 
 async function handleResendCode(): Promise<void> {
+  if (isLoading.value || isSendingCode.value || countdown.value > 0) return
   // Turnstile stays staged; Tencent is acquired from this action.
   if (turnstileEnabled.value && !showResendTurnstile.value) {
     showResendTurnstile.value = true
@@ -628,11 +671,7 @@ async function handleResendCode(): Promise<void> {
     return
   }
 
-  if (!(await acquireResendActionProof())) {
-    return
-  }
-
-  await sendCode()
+  await sendCode(true)
 }
 
 function validateForm(): boolean {
@@ -652,6 +691,8 @@ function validateForm(): boolean {
 }
 
 async function handleVerify(): Promise<void> {
+  if (!settingsLoaded.value || isLoading.value || isSendingCode.value || submitCountdown.value > 0) return
+  if (pendingOAuthCreateTurnstileRequired.value && !createAccountTurnstileToken.value) return
   errorMessage.value = ''
 
   if (!validateForm()) {
@@ -664,13 +705,10 @@ async function handleVerify(): Promise<void> {
     return
   }
 
-  if (!(await acquireCreateAccountActionProof())) {
-    return
-  }
-
   isLoading.value = true
 
   try {
+    if (!(await acquireCreateAccountActionProof()) || unmounted) return
     if (isPendingOAuthFlow()) {
       const payload: Record<string, unknown> = {
         email: email.value,
@@ -742,6 +780,12 @@ async function handleVerify(): Promise<void> {
     // Redirect to dashboard
     await router.push(pendingRedirect.value || '/dashboard')
   } catch (error: unknown) {
+    if (unmounted) return
+    codeSent.value = false
+    if (applySubmitLimit(error)) {
+      appStore.showError(t(submitMessage.value, { seconds: submitCountdown.value }))
+      return
+    }
     errorMessage.value = buildRegistrationErrorMessage(error, t('auth.verifyFailed'))
 
     appStore.showError(errorMessage.value)
@@ -780,10 +824,17 @@ function buildEmailSuffixNotAllowedMessage(): string {
 }
 
 function buildRegistrationErrorMessage(error: unknown, fallback: string): string {
-  if (extractApiErrorCode(error) === 'EMAIL_DOMAIN_REGISTRATION_LIMIT') {
+  const reason = extractApiErrorCode(error)
+  if (reason === 'INVALID_VERIFY_CODE') {
+    return t('auth.emailCodeInvalid')
+  }
+  if (reason === 'VERIFY_CODE_MAX_ATTEMPTS') {
+    return t('auth.emailCodeAttemptsExceeded')
+  }
+  if (reason === 'EMAIL_DOMAIN_REGISTRATION_LIMIT') {
     return t('auth.emailDomainRegistrationLimit')
   }
-  if (extractApiErrorCode(error) === 'EMAIL_BLOCKED') {
+  if (reason === 'EMAIL_BLOCKED') {
     return t('auth.errors.EMAIL_BLOCKED')
   }
   return buildAuthErrorMessage(error, { fallback })

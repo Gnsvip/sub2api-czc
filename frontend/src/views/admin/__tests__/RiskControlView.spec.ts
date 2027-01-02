@@ -180,6 +180,17 @@ const runtimeStatus = (enforceReady = true) => ({
   ],
 })
 
+const MiB = 1024 * 1024
+const budgetStatus = () => ({
+  ...runtimeStatus(),
+  pending_body_auto_mib: 1024,
+  pending_body_limit_mib: 2048,
+  pending_body_bytes: 256 * MiB,
+  pending_body_budget_bytes: 1024 * MiB,
+  pending_body_max_seen: 512 * MiB,
+  pending_body_rejections: 7,
+})
+
 const auditLog = (): ContentModerationLog => ({
   id: 19,
   created_at: '2026-08-17T01:00:00Z',
@@ -508,6 +519,104 @@ describe('admin RiskControlView', () => {
     expect(cacheCard.attributes('data-cache-errors')).toBe('1')
     expect(cacheCard.find('.text-red-700').exists()).toBe(true)
 
+    wrapper.unmount()
+  })
+
+  it('defaults old configs to automatic and displays the node request body counters in MiB', async () => {
+    getStatus.mockResolvedValue(budgetStatus())
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="pending-body-auto"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.get('[data-test="pending-body-auto-size"]').text()).toBe('1024 MiB')
+    expect(wrapper.get('[data-test="pending-body-used"]').text()).toBe('256 MiB')
+    expect(wrapper.get('[data-test="pending-body-effective"]').text()).toBe('1024 MiB')
+    expect(wrapper.get('[data-test="pending-body-peak"]').text()).toBe('512 MiB')
+    expect(wrapper.get('[data-test="pending-body-rejections"]').text()).toBe('7')
+    expect(wrapper.get('[data-test="pending-body-percent"]').text()).toBe('25%')
+    expect(wrapper.get('[data-test="pending-body-limit"]').text()).toBe('2048 MiB')
+    await wrapper.get('[data-test="save-risk-control"]').trigger('click')
+    await flushPromises()
+    expect(updateConfig).toHaveBeenCalledWith(expect.objectContaining({ pending_body_budget_mib: 0 }))
+    wrapper.unmount()
+  })
+
+  it('validates manual budgets and preserves the site setting above a node limit', async () => {
+    getStatus.mockResolvedValueOnce({ ...budgetStatus(), pending_body_auto_mib: 64, pending_body_limit_mib: 128 })
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-test="pending-body-manual"]').trigger('click')
+    const input = wrapper.get('[data-test="pending-body-input"]')
+    const save = wrapper.get('[data-test="save-risk-control"]')
+    expect(input.element).toHaveProperty('value', '128')
+    for (const value of ['127', '8193', '128.5', '0', '']) {
+      await input.setValue(value)
+      expect(input.attributes('aria-invalid')).toBe('true')
+      await save.trigger('click')
+      expect(showError).toHaveBeenLastCalledWith('admin.riskControl.pendingBody.invalid')
+      expect(updateConfig).not.toHaveBeenCalled()
+    }
+
+    getStatus.mockResolvedValueOnce({ ...budgetStatus(), pending_body_budget_bytes: 128 * MiB })
+    await input.setValue('128')
+    await save.trigger('click')
+    await flushPromises()
+    expect(updateConfig).toHaveBeenLastCalledWith(expect.objectContaining({ pending_body_budget_mib: 128 }))
+    await input.setValue('8192')
+    expect(wrapper.get('[data-test="pending-body-capped"]').text()).toBe('admin.riskControl.pendingBody.willCap')
+    getStatus.mockResolvedValueOnce({ ...budgetStatus(), pending_body_budget_bytes: 2048 * MiB })
+    await save.trigger('click')
+    await flushPromises()
+    expect(updateConfig).toHaveBeenLastCalledWith(expect.objectContaining({ pending_body_budget_mib: 8192 }))
+    expect(input.element).toHaveProperty('value', '8192')
+    expect(wrapper.get('[data-test="pending-body-capped"]').text()).toBe('admin.riskControl.pendingBody.capped')
+    expect(wrapper.get('[data-test="pending-body-effective"]').text()).toBe('2048 MiB')
+
+    await wrapper.get('[data-test="pending-body-auto"]').trigger('click')
+    await save.trigger('click')
+    await flushPromises()
+    expect(updateConfig).toHaveBeenLastCalledWith(expect.objectContaining({ pending_body_budget_mib: 0 }))
+    expect(wrapper.find('[data-test="pending-body-input"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('distinguishes unavailable counters from zero and keeps a manual draft on status refresh', async () => {
+    getConfig.mockResolvedValueOnce({ ...baseConfig(), pending_body_budget_mib: 768 })
+    getStatus.mockRejectedValueOnce(new Error('unavailable'))
+    const wrapper = mountView()
+    await flushPromises()
+    const input = wrapper.get('[data-test="pending-body-input"]')
+    expect(input.element).toHaveProperty('value', '768')
+    expect(wrapper.get('[data-test="pending-body-used"]').text()).toBe('—')
+    expect(wrapper.get('[data-test="pending-body-rejections"]').text()).toBe('—')
+    expect(wrapper.find('[data-test="pending-body-percent"]').exists()).toBe(false)
+    await input.setValue('1536')
+    getStatus.mockResolvedValueOnce({ ...budgetStatus(), pending_body_bytes: 0, pending_body_rejections: 0 })
+    await wrapper.get('[data-test="pending-body-refresh"]').trigger('click')
+    await flushPromises()
+    expect(getConfig).toHaveBeenCalledTimes(1)
+    expect(input.element).toHaveProperty('value', '1536')
+    expect(wrapper.get('[data-test="pending-body-used"]').text()).toBe('0 MiB')
+    expect(wrapper.get('[data-test="pending-body-rejections"]').text()).toBe('0')
+    expect(wrapper.get('[data-test="pending-body-percent"]').text()).toBe('0%')
+    wrapper.unmount()
+  })
+
+  it('ignores a delayed pre-save status response after applying a new budget', async () => {
+    getStatus.mockResolvedValueOnce(budgetStatus())
+    const wrapper = mountView()
+    await flushPromises()
+    let finish!: (status: ReturnType<typeof budgetStatus>) => void
+    getStatus.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+    await wrapper.get('[data-test="pending-body-refresh"]').trigger('click')
+    await wrapper.get('[data-test="pending-body-manual"]').trigger('click')
+    await wrapper.get('[data-test="pending-body-input"]').setValue('1536')
+    getStatus.mockResolvedValueOnce({ ...budgetStatus(), pending_body_budget_bytes: 1536 * MiB })
+    await wrapper.get('[data-test="save-risk-control"]').trigger('click')
+    await flushPromises()
+    finish(budgetStatus())
+    await flushPromises()
+    expect(wrapper.get('[data-test="pending-body-effective"]').text()).toBe('1536 MiB')
     wrapper.unmount()
   })
 

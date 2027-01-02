@@ -1,6 +1,6 @@
 import { defineComponent, h } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import EmailVerifyView from '@/views/auth/EmailVerifyView.vue'
 
 const {
@@ -64,6 +64,8 @@ vi.mock('vue-i18n', () => ({
       if (key === 'auth.accountCreatedSuccess') {
         return `Account created for ${params?.siteName ?? 'Sub2API'}`
       }
+      if (key === 'auth.resendCountdown') return `Resend in ${params?.countdown}s`
+      if (key === 'auth.registrationSubmitLimited') return `Submit in ${params?.seconds}s`
       if (key === 'auth.emailDomainRegistrationLimit') {
         return '该邮箱域名无法注册新账户。请使用主流邮箱注册；如需使用企业邮箱，请联系客服添加域名白名单。'
       }
@@ -104,6 +106,25 @@ vi.mock('@/api/client', () => ({
   },
 }))
 
+function mountEmailRegistration() {
+  sessionStorage.setItem('register_data', JSON.stringify({
+    email: 'new@example.com',
+    password: 'secret-123',
+  }))
+  return mount(EmailVerifyView, {
+    global: {
+      stubs: {
+        AuthLayout: { template: '<div><slot /><slot name="footer" /></div>' },
+        Icon: true,
+        TurnstileWidget: {
+          template: '<button type="button" data-testid="resend-proof" @click="$emit(\'verify\', \'new-proof\')">Verify</button>',
+          methods: { reset: createTurnstileResetMock },
+        },
+      },
+    },
+  })
+}
+
 describe('EmailVerifyView', () => {
   beforeEach(() => {
     pushMock.mockReset()
@@ -133,6 +154,182 @@ describe('EmailVerifyView', () => {
     sendVerifyCodeMock.mockResolvedValue({ countdown: 60 })
     sendPendingOAuthVerifyCodeMock.mockResolvedValue({ countdown: 60 })
     setTokenMock.mockResolvedValue({})
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('waits for usable settings before sending a code and allows retry', async () => {
+    getPublicSettingsMock.mockRejectedValueOnce(new Error('offline'))
+    const wrapper = mountEmailRegistration()
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('auth.registrationSettingsFailed')
+    expect(wrapper.find('form').exists()).toBe(false)
+    expect(sendVerifyCodeMock).not.toHaveBeenCalled()
+    expect(wrapper.text()).not.toContain('auth.registrationCodeAccepted')
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(sendVerifyCodeMock).toHaveBeenCalledOnce()
+    expect(wrapper.get('[role="status"]').text()).toContain('auth.registrationCodeAccepted')
+    wrapper.unmount()
+  })
+
+  it('shows success only after the send response and never verifies during delivery', async () => {
+    let finish!: (result: { countdown: number }) => void
+    sendVerifyCodeMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mountEmailRegistration()
+    await flushPromises()
+    expect(wrapper.text()).toContain('auth.sendingCode')
+    expect(wrapper.text()).not.toContain('auth.registrationCodeAccepted')
+    await wrapper.get('#code').setValue('123456')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(registerMock).not.toHaveBeenCalled()
+    finish({ countdown: 43 })
+    await flushPromises()
+    expect(wrapper.get('[role="status"]').text()).toContain('auth.registrationCodeAccepted')
+    expect(wrapper.text()).toContain('Resend in 43s')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('waits for a fresh Turnstile proof after a reload without the initial proof', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce({ turnstile_enabled: true, turnstile_site_key: 'site-key' })
+    const wrapper = mountEmailRegistration()
+    await flushPromises()
+    expect(sendVerifyCodeMock).not.toHaveBeenCalled()
+    const resend = wrapper.get('form button[type="button"]:not([data-testid])')
+    expect(resend.attributes('disabled')).toBeDefined()
+    await wrapper.get('[data-testid="resend-proof"]').trigger('click')
+    await resend.trigger('click')
+    await flushPromises()
+    expect(sendVerifyCodeMock).toHaveBeenCalledOnce()
+    expect(sendVerifyCodeMock).toHaveBeenCalledWith(expect.objectContaining({ turnstile_token: 'new-proof' }))
+    expect(wrapper.get('[role="status"]').text()).toContain('auth.registrationCodeAccepted')
+    wrapper.unmount()
+  })
+
+  it.each([
+    { status: 503, reason: 'VERIFY_CODE_SEND_FAILED', expected: 'auth.sendCodeFailed' },
+    { status: 504, reason: 'VERIFY_CODE_SEND_TIMEOUT', expected: 'auth.sendCodeUnconfirmed' },
+    { status: 0, reason: 'ERR_NETWORK', expected: 'auth.sendCodeUnconfirmed' },
+  ])('removes stale success when resend fails with $reason and permits retry', async ({ status, reason, expected }) => {
+    sendVerifyCodeMock
+      .mockResolvedValueOnce({ countdown: 0 })
+      .mockRejectedValueOnce({ status, reason, message: 'raw server message' })
+    const wrapper = mountEmailRegistration()
+    await flushPromises()
+    const resend = () => wrapper.get('form button[type="button"]')
+    expect(wrapper.text()).toContain('auth.registrationCodeAccepted')
+    await wrapper.get('#code').setValue('654321')
+    await resend().trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toBe(expected)
+    expect(wrapper.text()).not.toContain('auth.registrationCodeAccepted')
+    expect(wrapper.text()).not.toContain('raw server message')
+    expect((wrapper.get('#code').element as HTMLInputElement).value).toBe('654321')
+    expect(resend().attributes('disabled')).toBeUndefined()
+    await resend().trigger('click')
+    await flushPromises()
+    expect(sendVerifyCodeMock).toHaveBeenCalledTimes(3)
+    expect(wrapper.text()).toContain('auth.registrationCodeAccepted')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect((wrapper.get('#code').element as HTMLInputElement).value).toBe('')
+    wrapper.unmount()
+  })
+
+  it('does not treat an HTML response from a proxy as mail acceptance', async () => {
+    sendVerifyCodeMock.mockResolvedValueOnce('<html>maintenance</html>')
+    const wrapper = mountEmailRegistration()
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toBe('auth.sendCodeUnconfirmed')
+    expect(wrapper.text()).not.toContain('auth.registrationCodeAccepted')
+    wrapper.unmount()
+  })
+
+  it.each([
+    { status: 429, reason: 'VERIFY_CODE_TOO_FREQUENT', metadata: { retry_after: '3' }, retry_after_seconds: 60 },
+    { status: 429, retry_after_seconds: 3 },
+  ])('observes the server retry delay without claiming success or resending automatically', async (error) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    sendVerifyCodeMock.mockRejectedValueOnce(error)
+    const wrapper = mountEmailRegistration()
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toBe('auth.codeResendLimited')
+    expect(wrapper.text()).not.toContain('auth.registrationCodeAccepted')
+    expect(wrapper.text()).toContain('Resend in 3s')
+    expect(wrapper.get('form button[type="button"]').attributes('disabled')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(wrapper.text()).toContain('Resend in 1s')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(sendVerifyCodeMock).toHaveBeenCalledOnce()
+    const retry = wrapper.get('form button[type="button"]')
+    expect(retry.attributes('disabled')).toBeUndefined()
+    await retry.trigger('click')
+    await flushPromises()
+    expect(sendVerifyCodeMock).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('auth.registrationCodeAccepted')
+    wrapper.unmount()
+  })
+
+  it.each([
+    { reason: 'INVALID_VERIFY_CODE', expected: 'auth.emailCodeInvalid', status: 400 },
+    { reason: 'VERIFY_CODE_MAX_ATTEMPTS', expected: 'auth.emailCodeAttemptsExceeded', status: 429 },
+  ])('explains $reason on submission without losing the original resend countdown', async ({ reason, expected, status }) => {
+    registerMock.mockRejectedValueOnce({ status, reason, message: 'raw server message' })
+    const wrapper = mountEmailRegistration()
+    await flushPromises()
+    await wrapper.get('#code').setValue('123456')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toBe(expected)
+    expect(wrapper.text()).toContain('Resend in 60s')
+    expect(wrapper.text()).not.toContain('auth.registrationCodeAccepted')
+    expect(pushMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('distinguishes an unavailable rate limiter from excessive requests', async () => {
+    const outage = { status: 429, reason: 'RATE_LIMIT_UNAVAILABLE', metadata: { retry_after: '60' } }
+    sendVerifyCodeMock.mockRejectedValueOnce(outage)
+    registerMock.mockRejectedValueOnce(outage)
+    const wrapper = mountEmailRegistration()
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toBe('auth.registrationSendUnavailable')
+    expect(wrapper.text()).toContain('Resend in 60s')
+    await wrapper.get('#code').setValue('123456')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toBe('auth.registrationRetryLater')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
+  it('keeps the registration retry delay independent of the resend countdown', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    registerMock.mockRejectedValueOnce({ status: 429, retry_after_seconds: 3 })
+    const wrapper = mountEmailRegistration()
+    await flushPromises()
+    await wrapper.get('#code').setValue('123456')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toBe('Submit in 3s')
+    expect(wrapper.text()).toContain('Resend in 60s')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(registerMock).toHaveBeenCalledOnce()
+    expect(sendVerifyCodeMock).toHaveBeenCalledOnce()
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Resend in 57s')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(registerMock).toHaveBeenCalledTimes(2)
+    expect(pushMock).toHaveBeenCalledWith('/dashboard')
+    wrapper.unmount()
   })
 
   it('acquires a fresh Tencent proof for each resend action', async () => {
@@ -526,7 +723,7 @@ describe('EmailVerifyView', () => {
       })
     )
 
-    mount(EmailVerifyView, {
+    const wrapper = mount(EmailVerifyView, {
       global: {
         stubs: {
           AuthLayout: { template: '<div><slot /><slot name="footer" /></div>' },
@@ -547,6 +744,8 @@ describe('EmailVerifyView', () => {
     })
     expect(pushMock).toHaveBeenCalledWith('/auth/oidc/callback')
     expect(showErrorMock).not.toHaveBeenCalled()
+    expect(wrapper.text()).not.toContain('auth.registrationCodeAccepted')
+    wrapper.unmount()
   })
 
   it('submits pending auth account creation when session storage has no pending metadata but auth store does', async () => {

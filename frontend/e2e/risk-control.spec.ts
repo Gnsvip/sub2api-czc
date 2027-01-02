@@ -147,6 +147,12 @@ async function mockAPIs(page: Page) {
         enabled: true,
         risk_control_enabled: true,
         mode: 'pre_block',
+        pending_body_auto_mib: 4096,
+        pending_body_limit_mib: 7925,
+        pending_body_bytes: 1024 * 1024 * 1024,
+        pending_body_budget_bytes: 4096 * 1024 * 1024,
+        pending_body_max_seen: 3072 * 1024 * 1024,
+        pending_body_rejections: 12,
         pre_block_checked: 248,
         deepseek_failover_count: 7,
         deepseek_unavailable_count: 1,
@@ -244,6 +250,17 @@ test('风控中心在桌面与移动视口完整呈现', async ({ page }, testIn
   await expect(page.locator('[data-test="risk-control-view"]')).toBeVisible()
   await expect(page.locator('[data-test="record-tab-usage_policy"]')).toContainText('Usage Policy')
   await expect(page.locator('[data-test="risk-overview"]')).not.toContainText('admin.riskControl.')
+  const budget = page.locator('[data-test="pending-body-budget"]')
+  await expect(budget).toContainText('风控在途请求体额度')
+  await expect(budget).not.toContainText('admin.riskControl.')
+  await expect(budget.locator('[data-test="pending-body-effective"]')).toHaveText('4096 MiB')
+  await expect(budget.locator('[data-test="pending-body-percent"]')).toHaveText('25%')
+  await expect(budget.locator('[data-test="pending-body-rejections"]')).toHaveText('12')
+  await budget.locator('[data-test="pending-body-manual"]').click()
+  await budget.locator('[data-test="pending-body-input"]').fill('8192')
+  await expect(budget.locator('[data-test="pending-body-capped"]')).toContainText('7925 MiB')
+  expect(await budget.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+  await budget.locator('[data-test="pending-body-auto"]').click()
   await expect(page.locator('[data-test="deepseek-enabled"]')).toHaveAttribute('aria-checked', 'true')
   await expect(page.locator('[data-test="yufeng-enabled"]')).toHaveCount(0)
   await expect(page.locator('[data-test="deepseek-channel-0"]')).toContainText('DeepSeek 官方')

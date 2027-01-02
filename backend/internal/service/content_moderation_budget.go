@@ -1,8 +1,51 @@
 package service
 
-import "sync/atomic"
+import (
+	"sync/atomic"
 
-const DefaultContentModerationPendingBodyBudgetBytes int64 = 1 << 30
+	"github.com/Wei-Shaw/sub2api/internal/pkg/sysutil"
+)
+
+const (
+	DefaultContentModerationPendingBodyBudgetBytes int64 = 1 << 30
+	minContentModerationBudgetMiB                        = 128
+	maxContentModerationBudgetMiB                        = 8192
+)
+
+func detectContentModerationBudget() (autoMiB, limitMiB int64) {
+	return contentModerationBudgetForMemory(sysutil.MemoryLimitBytes())
+}
+
+func contentModerationBudgetForMemory(memoryBytes uint64) (autoMiB, limitMiB int64) {
+	if memoryBytes == 0 {
+		const fallback = DefaultContentModerationPendingBodyBudgetBytes >> 20
+		return fallback, fallback
+	}
+
+	// A zero budget would restore the 1 GiB default in TryReserve. The manual
+	// input minimum must not inflate the budget on small cgroups.
+	memoryMiB := int64(memoryBytes >> 20)
+	limitMiB = min(max(memoryMiB/4, 1), maxContentModerationBudgetMiB)
+	autoMiB = min(max(memoryMiB/8, 1), 4096)
+
+	// Allow for reserved memory on nominal 8/16/32 GiB hosts. Only round up
+	// when already within 1/16 of the next 256 MiB boundary.
+	const step = 256
+	rounded := (autoMiB + step - 1) / step * step
+	if rounded-autoMiB <= rounded/16 {
+		autoMiB = rounded
+	}
+	return min(autoMiB, limitMiB), limitMiB
+}
+
+// The configured value can be shared across nodes. Apply the local ceiling
+// without overwriting the administrator's choice on larger nodes.
+func effectiveContentModerationBudgetMiB(manualMiB, autoMiB, limitMiB int64) int64 {
+	if manualMiB < minContentModerationBudgetMiB || manualMiB > maxContentModerationBudgetMiB {
+		return min(autoMiB, limitMiB)
+	}
+	return min(manualMiB, limitMiB)
+}
 
 type ContentModerationPendingBodyBudget struct {
 	inUse      atomic.Int64

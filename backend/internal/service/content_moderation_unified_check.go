@@ -61,13 +61,26 @@ func (s *ContentModerationService) ReservePendingRequestBody(bytes int64) (*Cont
 		return nil, true
 	}
 	s.ensurePendingBodyBudget()
-	if s.pendingBodyBudgetBytes.Load() <= 0 {
-		s.pendingBodyBudgetBytes.CompareAndSwap(0, DefaultContentModerationPendingBodyBudgetBytes)
-	}
 	updateAtomicMaximum(&s.observedRequestBodyMax, bytes)
 	s.recordContentModerationBodySize(bytes)
-	limit := s.pendingBodyBudgetBytes.Load()
-	return s.pendingBodyBudget.TryReserve(bytes, limit)
+	return s.pendingBodyBudget.TryReserve(bytes, s.pendingBodyLimitBytes(nil))
+}
+
+// The scope check has already loaded the node's runtime snapshot. Reuse it so
+// policy refreshes and budget changes take effect together, without I/O on
+// admission. A status request on a cold node can use the persisted config.
+func (s *ContentModerationService) pendingBodyLimitBytes(cfg *ContentModerationConfig) int64 {
+	if override := s.pendingBodyTestBudgetBytes.Load(); override > 0 {
+		return override
+	}
+	if snapshot := s.runtimeSnapshot.Load(); snapshot != nil && snapshot.config != nil {
+		cfg = snapshot.config
+	}
+	var manualMiB int64
+	if cfg != nil {
+		manualMiB = cfg.PendingBodyBudgetMiB
+	}
+	return effectiveContentModerationBudgetMiB(manualMiB, s.pendingBodyAutoMiB, s.pendingBodyLimitMiB) << 20
 }
 
 func (s *ContentModerationService) ensurePendingBodyBudget() {
@@ -78,9 +91,7 @@ func (s *ContentModerationService) ensurePendingBodyBudget() {
 		if s.pendingBodyBudget == nil {
 			s.pendingBodyBudget = NewContentModerationPendingBodyBudget()
 		}
-		if s.pendingBodyBudgetBytes.Load() <= 0 {
-			s.pendingBodyBudgetBytes.Store(DefaultContentModerationPendingBodyBudgetBytes)
-		}
+		s.pendingBodyAutoMiB, s.pendingBodyLimitMiB = detectContentModerationBudget()
 	})
 }
 
@@ -114,7 +125,7 @@ func (s *ContentModerationService) SetPendingRequestBodyBudgetForTest(bytes int6
 		return
 	}
 	s.ensurePendingBodyBudget()
-	s.pendingBodyBudgetBytes.Store(bytes)
+	s.pendingBodyTestBudgetBytes.Store(bytes)
 }
 
 func (s *ContentModerationService) PendingRequestBodyBytes() int64 {

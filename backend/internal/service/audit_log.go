@@ -35,6 +35,8 @@ const (
 	AuditActionLogin                  = "auth.login"
 	AuditActionLogin2FA               = "auth.login.2fa"
 	AuditActionRegister               = "auth.register"
+	AuditRegisterPath                 = "/api/v1/auth/register"
+	AuditSendVerifyCodePath           = "/api/v1/auth/send-verify-code"
 	AuditActionTokenRefresh           = "auth.token.refresh"
 	AuditActionSessionBindingMismatch = "auth.session_binding.mismatch"
 	AuditActionStepUpVerify           = "auth.step_up.verify"
@@ -77,7 +79,9 @@ type AuditLogFilter struct {
 	ClientIP    string
 	// Success: nil 全部；true 仅 2xx/3xx；false 仅 >=400。
 	Success *bool
-	// Query 对 path / action / actor_email 做模糊匹配。
+	// RegistrationFailed 仅查看注册与注册发码请求的失败记录。
+	RegistrationFailed bool
+	// Query 在注册失败视图还会匹配请求 ID 和脱敏邮箱。
 	Query string
 }
 
@@ -128,6 +132,8 @@ func auditNormalizeBodyKey(key string) string {
 var auditBodySensitiveExactKeys = func() map[string]struct{} {
 	builtin := []string{
 		"code", "codes", "pin", "cvv",
+		"verify_code", "verification_code", "invitation_code", "aff_code",
+		"tencent_captcha_ticket", "tencent_captcha_randstr",
 		"authorization", "cookie", "x-api-key",
 		"key",
 		// 字符串值内嵌完整凭证的字段：

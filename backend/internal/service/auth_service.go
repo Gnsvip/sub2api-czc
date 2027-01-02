@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/mail"
 	"strconv"
 	"strings"
@@ -37,6 +38,8 @@ var (
 	ErrRefreshTokenExpired          = infraerrors.Unauthorized("REFRESH_TOKEN_EXPIRED", "refresh token has expired")
 	ErrRefreshTokenReused           = infraerrors.Unauthorized("REFRESH_TOKEN_REUSED", "refresh token has been reused")
 	ErrEmailVerifyRequired          = infraerrors.BadRequest("EMAIL_VERIFY_REQUIRED", "email verification is required")
+	ErrVerifyCodeSendFailed         = infraerrors.ServiceUnavailable("VERIFY_CODE_SEND_FAILED", "could not send verification email, please try again later")
+	ErrVerifyCodeSendTimeout        = infraerrors.New(http.StatusGatewayTimeout, "VERIFY_CODE_SEND_TIMEOUT", "verification email delivery could not be confirmed in time")
 	ErrEmailSuffixNotAllowed        = infraerrors.BadRequest("EMAIL_SUFFIX_NOT_ALLOWED", "email suffix is not allowed")
 	ErrEmailDomainRegistrationLimit = infraerrors.BadRequest(
 		"EMAIL_DOMAIN_REGISTRATION_LIMIT",
@@ -334,10 +337,8 @@ func (s *AuthService) SendVerifyCode(ctx context.Context, email string, locale .
 	return s.emailService.SendVerifyCode(ctx, email, siteName, firstEmailLocale(locale))
 }
 
-// SendVerifyCodeAsync 异步发送邮箱验证码并返回倒计时
+// SendVerifyCodeAsync 通过队列发送注册验证码，仅在邮件服务接受并保存验证码后返回倒计时。
 func (s *AuthService) SendVerifyCodeAsync(ctx context.Context, email string, locale ...string) (*SendVerifyCodeResult, error) {
-	logger.LegacyPrintf("service.auth", "[Auth] SendVerifyCodeAsync called for email: %s", email)
-
 	// 检查是否开放注册（默认关闭）
 	if s.settingService == nil || !s.settingService.IsRegistrationEnabled(ctx) {
 		logger.LegacyPrintf("service.auth", "%s", "[Auth] Registration is disabled")
@@ -354,7 +355,6 @@ func (s *AuthService) SendVerifyCodeAsync(ctx context.Context, email string, loc
 		return nil, ErrServiceUnavailable
 	}
 	if existsEmail {
-		logger.LegacyPrintf("service.auth", "[Auth] Email already exists: %s", email)
 		return nil, ErrEmailExists
 	}
 	if err := s.validateRegistrationEmailQuota(ctx, email); err != nil {
@@ -364,7 +364,7 @@ func (s *AuthService) SendVerifyCodeAsync(ctx context.Context, email string, loc
 	// 检查邮件队列服务是否配置
 	if s.emailQueueService == nil {
 		logger.LegacyPrintf("service.auth", "%s", "[Auth] Email queue service not configured")
-		return nil, errors.New("email queue service not configured")
+		return nil, ErrVerifyCodeSendFailed
 	}
 
 	// 获取网站名称
@@ -373,17 +373,17 @@ func (s *AuthService) SendVerifyCodeAsync(ctx context.Context, email string, loc
 		siteName = s.settingService.GetSiteName(ctx)
 	}
 
-	// 异步发送
-	logger.LegacyPrintf("service.auth", "[Auth] Enqueueing verify code for: %s", email)
-	if err := s.emailQueueService.EnqueueVerifyCode(email, siteName, firstEmailLocale(locale)); err != nil {
-		logger.LegacyPrintf("service.auth", "[Auth] Failed to enqueue: %v", err)
-		return nil, fmt.Errorf("enqueue verify code: %w", err)
+	err = s.emailQueueService.sendRegistrationCode(ctx, email, siteName, firstEmailLocale(locale))
+	switch {
+	case err == nil:
+		return &SendVerifyCodeResult{Countdown: int(verifyCodeCooldown / time.Second)}, nil
+	case errors.Is(err, ErrVerifyCodeTooFrequent):
+		return nil, err
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		return nil, ErrVerifyCodeSendTimeout
+	default:
+		return nil, ErrVerifyCodeSendFailed
 	}
-
-	logger.LegacyPrintf("service.auth", "[Auth] Verify code enqueued successfully for: %s", email)
-	return &SendVerifyCodeResult{
-		Countdown: 60, // 60秒倒计时
-	}, nil
 }
 
 // VerifyCaptchaForRegister 在注册场景下验证当前启用的验证码。

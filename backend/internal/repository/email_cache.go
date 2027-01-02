@@ -2,7 +2,9 @@ package repository
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -21,7 +23,58 @@ const (
 	// attemptsKeySuffix stores the failed-attempt counter next to a verification code.
 	// Kept in a separate key so it can be incremented atomically with INCR.
 	attemptsKeySuffix = ":attempts"
+	deliveryKeySuffix = ":delivery"
 )
+
+// The same key holds an in-flight owner and, after acceptance, a cooldown.
+// The code TTL also protects codes sent before this release, which have no
+// delivery marker. Use the Redis clock so instances agree about retry_after.
+var reserveVerificationDeliveryScript = redis.NewScript(`
+local current = redis.call('GET', KEYS[2])
+if current then
+  if current == ARGV[1] then return 0 end
+  return math.max(1, redis.call('PTTL', KEYS[2]))
+end
+local cooldown = tonumber(ARGV[3])
+local remaining = redis.call('PTTL', KEYS[1]) - tonumber(ARGV[2]) + cooldown
+if remaining > 0 then return math.min(remaining, cooldown) end
+redis.call('SET', KEYS[2], ARGV[1], 'PX', cooldown)
+return 0
+`)
+
+// A late worker must neither release another worker's lease nor overwrite its
+// code. Replaying a commit after a lost Redis reply must not reset attempts.
+var finishVerificationDeliveryScript = redis.NewScript(`
+local current = redis.call('GET', KEYS[3])
+if current == 'sent:' .. ARGV[1] then return 1 end
+if current ~= ARGV[1] then return 0 end
+if ARGV[2] == '' then
+  redis.call('DEL', KEYS[3])
+else
+  redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
+  redis.call('DEL', KEYS[2])
+  redis.call('SET', KEYS[3], 'sent:' .. ARGV[1], 'PX', ARGV[4])
+end
+return 1
+`)
+
+// The comparison happens in Go. Apply its result only to the exact generation
+// that was compared, so checking an old code cannot consume a replacement.
+var consumeVerificationCodeScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+local ttl = redis.call('PTTL', KEYS[1])
+if ttl <= 0 then return 0 end
+local n = math.max(tonumber(redis.call('GET', KEYS[2]) or '0'), tonumber(ARGV[2]))
+local limit = tonumber(ARGV[3])
+if n >= limit then return -1 end
+if ARGV[4] == '1' then
+  redis.call('DEL', KEYS[1], KEYS[2])
+  return 1
+end
+redis.call('SET', KEYS[2], n + 1, 'PX', ttl)
+if n + 1 >= limit then return -1 end
+return 0
+`)
 
 // incrAttemptsScript atomically increments the attempt counter for an existing
 // verification code and aligns the counter TTL with the code TTL.
@@ -79,6 +132,8 @@ func passwordResetSentAtKey(email string) string {
 type emailCache struct {
 	rdb *redis.Client
 }
+
+var _ service.VerificationDeliveryCache = (*emailCache)(nil)
 
 func NewEmailCache(rdb *redis.Client) service.EmailCache {
 	return &emailCache{rdb: rdb}
@@ -143,6 +198,62 @@ func (c *emailCache) IncrVerificationCodeAttempts(ctx context.Context, email str
 
 func (c *emailCache) DeleteVerificationCode(ctx context.Context, email string) error {
 	return c.deleteCode(ctx, verifyCodeKey(email))
+}
+
+func (c *emailCache) ReserveVerificationDelivery(ctx context.Context, email, owner string, ttl, cooldown time.Duration) (time.Duration, error) {
+	key := verifyCodeKey(email)
+	ms, err := reserveVerificationDeliveryScript.Run(ctx, c.rdb, []string{key, key + deliveryKeySuffix},
+		owner, ttl.Milliseconds(), cooldown.Milliseconds()).Int64()
+	return time.Duration(ms) * time.Millisecond, err
+}
+
+func (c *emailCache) FinishVerificationDelivery(ctx context.Context, email, owner string, code *service.VerificationCodeData, ttl, cooldown time.Duration) error {
+	key := verifyCodeKey(email)
+	var payload []byte
+	if code != nil {
+		var err error
+		payload, err = json.Marshal(code)
+		if err != nil {
+			return err
+		}
+	}
+	ok, err := finishVerificationDeliveryScript.Run(ctx, c.rdb, []string{key, key + attemptsKeySuffix, key + deliveryKeySuffix},
+		owner, string(payload), ttl.Milliseconds(), cooldown.Milliseconds()).Int()
+	if err != nil {
+		return err
+	}
+	if ok != 1 {
+		return errors.New("verification delivery reservation expired")
+	}
+	return nil
+}
+
+func (c *emailCache) VerifyAndConsumeCode(ctx context.Context, email, code string, maxAttempts int) error {
+	key := verifyCodeKey(email)
+	raw, err := c.rdb.Get(ctx, key).Result()
+	if errors.Is(err, redis.Nil) {
+		return service.ErrInvalidVerifyCode
+	}
+	var stored service.VerificationCodeData
+	if err != nil || json.Unmarshal([]byte(raw), &stored) != nil || stored.Code == "" {
+		return service.ErrServiceUnavailable
+	}
+	match := subtle.ConstantTimeCompare([]byte(stored.Code), []byte(code))
+	result, err := consumeVerificationCodeScript.Run(ctx, c.rdb, []string{key, key + attemptsKeySuffix},
+		raw, stored.Attempts, maxAttempts, match).Int()
+	if err != nil {
+		return service.ErrServiceUnavailable
+	}
+	switch result {
+	case 1:
+		return nil
+	case -1:
+		return service.ErrVerifyCodeMaxAttempts
+	case 0:
+		return service.ErrInvalidVerifyCode
+	default:
+		return service.ErrServiceUnavailable
+	}
 }
 
 // Password reset token methods

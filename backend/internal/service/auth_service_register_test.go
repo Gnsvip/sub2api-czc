@@ -266,6 +266,86 @@ func newAuthService(repo *userRepoStub, settings map[string]string, emailCache E
 	)
 }
 
+func TestRegistrationQueueWaitsForWorkerResult(t *testing.T) {
+	cooldown := ErrVerifyCodeTooFrequent.WithMetadata(map[string]string{"retry_after": "19"})
+	for _, tc := range []struct {
+		name           string
+		delivery, want error
+	}{
+		{"accepted", nil, nil},
+		{"cooldown", cooldown, cooldown},
+		{"timeout", context.DeadlineExceeded, ErrVerifyCodeSendTimeout},
+		{"smtp rejection", errors.New("550 user@example.com rejected"), ErrVerifyCodeSendFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			auth := newAuthService(&userRepoStub{}, map[string]string{
+				SettingKeyRegistrationEnabled: "true", SettingKeySiteName: "Registration test",
+			}, nil, nil)
+			queue := &EmailQueueService{taskChan: make(chan EmailTask, 1), stopChan: make(chan struct{})}
+			auth.emailQueueService = queue
+			type reply struct {
+				result *SendVerifyCodeResult
+				err    error
+			}
+			done := make(chan reply, 1)
+			go func() {
+				result, err := auth.SendVerifyCodeAsync(ctx, "user@example.com", "zh-CN")
+				done <- reply{result, err}
+			}()
+			select {
+			case task := <-queue.taskChan:
+				require.Equal(t, "zh-CN", task.Locale)
+				require.Equal(t, "Registration test", task.SiteName)
+				require.NotNil(t, task.result)
+				select {
+				case early := <-done:
+					t.Fatalf("registration returned before delivery: %v", early)
+				default:
+				}
+				task.result <- tc.delivery
+			case early := <-done:
+				t.Fatalf("registration did not wait for the queue: %v", early)
+			case <-ctx.Done():
+				t.Fatal("no registration task")
+			}
+			got := <-done
+			if tc.want == nil {
+				require.NoError(t, got.err)
+				require.Equal(t, &SendVerifyCodeResult{Countdown: 60}, got.result)
+			} else {
+				require.Nil(t, got.result)
+				require.ErrorIs(t, got.err, tc.want)
+				require.NotContains(t, got.err.Error(), "user@example.com")
+				if errors.Is(tc.want, ErrVerifyCodeTooFrequent) {
+					require.Equal(t, "19", infraerrors.FromError(got.err).Metadata["retry_after"])
+				}
+			}
+		})
+	}
+}
+
+func TestRegistrationQueueSkipsCanceledWorkAndRejectsFullOrStoppedQueue(t *testing.T) {
+	queue := &EmailQueueService{taskChan: make(chan EmailTask, 1), stopChan: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- queue.sendRegistrationCode(ctx, "user@example.com", "test", "en") }()
+	require.Eventually(t, func() bool { return len(queue.taskChan) == 1 }, time.Second, time.Millisecond)
+	require.ErrorIs(t, queue.sendRegistrationCode(ctx, "second@example.com", "test", "en"), ErrVerifyCodeSendFailed)
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+	task := <-queue.taskChan
+	require.Equal(t, 1, cap(task.result))
+	// Deliberately no SMTP service: expired work must not reach the sender.
+	queue.processTask(0, task)
+	require.ErrorIs(t, <-task.result, context.Canceled)
+	queue.Stop()
+	require.ErrorIs(t, queue.sendRegistrationCode(context.Background(), "user@example.com", "test", "en"), ErrVerifyCodeSendFailed)
+	require.Empty(t, queue.taskChan)
+}
+
 func TestAuthService_Register_Disabled(t *testing.T) {
 	repo := &userRepoStub{}
 	service := newAuthService(repo, map[string]string{

@@ -353,8 +353,10 @@ func TestRegisterOAuthEmailAccountProvisionsDefaultSignupAPIKey(t *testing.T) {
 		&redeemCodeRepoStub{},
 		&refreshTokenCacheStub{},
 		map[string]string{
-			SettingKeyRegistrationEnabled: "true",
-			SettingKeyEmailVerifyEnabled:  "true",
+			SettingKeyRegistrationEnabled:  "true",
+			SettingKeyEmailVerifyEnabled:   "true",
+			SettingKeySignupAPIKeyEnabled:  "true",
+			SettingKeySignupAPIKeyGroupIDs: "[12]",
 		},
 		emailCache,
 		nil,
@@ -374,6 +376,7 @@ func TestRegisterOAuthEmailAccountProvisionsDefaultSignupAPIKey(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, user)
 	require.Equal(t, []int64{user.ID}, provisioner.userIDs)
+	require.Equal(t, []int64{12}, provisioner.groupIDs)
 }
 
 func TestRegisterVerifiedOAuthEmailAccountProvisionsDefaultSignupAPIKey(t *testing.T) {
@@ -382,7 +385,7 @@ func TestRegisterVerifiedOAuthEmailAccountProvisionsDefaultSignupAPIKey(t *testi
 		userRepo,
 		&redeemCodeRepoStub{},
 		&refreshTokenCacheStub{},
-		map[string]string{SettingKeyRegistrationEnabled: "true"},
+		map[string]string{SettingKeyRegistrationEnabled: "true", SettingKeySignupAPIKeyEnabled: "true", SettingKeySignupAPIKeyGroupIDs: "[12,25]"},
 		&emailCacheStub{},
 		nil,
 	)
@@ -400,6 +403,7 @@ func TestRegisterVerifiedOAuthEmailAccountProvisionsDefaultSignupAPIKey(t *testi
 	require.NoError(t, err)
 	require.NotNil(t, user)
 	require.Equal(t, []int64{user.ID}, provisioner.userIDs)
+	require.Equal(t, []int64{12, 25}, provisioner.groupIDs)
 }
 
 func TestRegisterOAuthEmailAccountKeepsGitHubAndGoogleSignupSource(t *testing.T) {

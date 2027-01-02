@@ -105,11 +105,9 @@ type DefaultSubscriptionAssigner interface {
 	AssignOrExtendSubscription(ctx context.Context, input *AssignSubscriptionInput) (*UserSubscription, bool, error)
 }
 
-// SignupAPIKeyProvisioner creates the API keys that every newly registered
-// user receives. It is optional so authentication tests and non-HTTP
-// consumers do not need to construct the API key service.
+// SignupAPIKeyProvisioner issues keys for the groups selected by this site.
 type SignupAPIKeyProvisioner interface {
-	ProvisionDefaultSignupAPIKey(ctx context.Context, userID int64) error
+	ProvisionDefaultSignupAPIKeys(ctx context.Context, userID int64, groupIDs []int64) error
 }
 
 type signupGrantPlan struct {
@@ -962,7 +960,11 @@ func (s *AuthService) provisionDefaultSignupAPIKey(ctx context.Context, userID i
 	if s == nil || userID <= 0 || s.signupAPIKeyProvisioner == nil {
 		return
 	}
-	if err := s.signupAPIKeyProvisioner.ProvisionDefaultSignupAPIKey(ctx, userID); err != nil {
+	groupIDs, err := s.settingService.GetSignupAPIKeyGroupIDs(ctx)
+	if err == nil && len(groupIDs) > 0 {
+		err = s.signupAPIKeyProvisioner.ProvisionDefaultSignupAPIKeys(ctx, userID, groupIDs)
+	}
+	if err != nil {
 		// The user row is already committed, so a provisioning failure must
 		// not make registration appear failed or invalidate the new session.
 		logger.LegacyPrintf("service.auth", "[Auth] Failed to provision default signup API key: user_id=%d err=%v", userID, err)

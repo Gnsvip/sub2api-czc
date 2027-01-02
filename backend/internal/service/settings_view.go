@@ -199,6 +199,8 @@ type SystemSettings struct {
 	AdminRechargeRebateEnabled   bool
 	DefaultUserRPMLimit          int
 	DefaultSubscriptions         []DefaultSubscriptionSetting
+	SignupAPIKeyEnabled          bool
+	SignupAPIKeyGroupIDs         []int64
 
 	// Model fallback configuration
 	EnableModelFallback      bool   `json:"enable_model_fallback"`

@@ -3932,6 +3932,14 @@
                 </div>
               </div>
 
+              <SignupAPIKeyGroups
+                v-model:enabled="form.signup_api_key_enabled"
+                v-model="form.signup_api_key_group_ids"
+                :groups="settingsGroups"
+                :state="settingsGroupsState"
+                @retry="loadSettingsGroups"
+              />
+
               <div class="border-t border-gray-100 pt-4 dark:border-dark-700">
                 <div class="mb-3 flex items-center justify-between">
                   <div>
@@ -9231,6 +9239,7 @@ import GroupBadge from "@/components/common/GroupBadge.vue";
 import GroupOptionItem from "@/components/common/GroupOptionItem.vue";
 import Toggle from "@/components/common/Toggle.vue";
 import AstraAutoGroupSettings from "@/components/admin/settings/AstraAutoGroupSettings.vue";
+import SignupAPIKeyGroups from "@/components/admin/settings/SignupAPIKeyGroups.vue";
 import ModelPlazaVisibility from "@/components/admin/settings/ModelPlazaVisibility.vue";
 import ProxySelector from "@/components/common/ProxySelector.vue";
 import ImageUpload from "@/components/common/ImageUpload.vue";
@@ -9430,7 +9439,11 @@ const adminApiKeyExists = ref(false);
 const adminApiKeyMasked = ref("");
 const adminApiKeyOperating = ref(false);
 const newAdminApiKey = ref("");
-const subscriptionGroups = ref<AdminGroup[]>([]);
+const settingsGroups = ref<AdminGroup[]>([]);
+const settingsGroupsState = ref<"loading" | "ready" | "error">("loading");
+const subscriptionGroups = computed(() => settingsGroups.value.filter(
+  (group) => group.subscription_type === "subscription" && group.status === "active",
+));
 
 // Upstream billing probe state
 const upstreamBillingProbeLoading = ref(true);
@@ -9486,16 +9499,15 @@ const panelRateLimitForm = reactive({
 // Stream Timeout 状态
 const streamTimeoutLoading = ref(true);
 const streamTimeoutReady = ref(false);
-const timeoutGroups = ref<AdminGroup[]>([]);
 const firstToken = ref(firstTokenForm());
 const firstTokenRows = computed(() => [
   { id: "", name: t("admin.settings.streamTimeout.globalSeconds"), tier: firstToken.value.global },
   ...Object.entries(firstToken.value.groups).map(([id, tier]) => ({
-    id, tier, name: (timeoutGroups.value.find(g => String(g.id) === id)?.name ?? "") + " #" + id,
+    id, tier, name: (settingsGroups.value.find(g => String(g.id) === id)?.name ?? "") + " #" + id,
   })),
 ]);
 const availableTimeoutGroups = computed(() =>
-  timeoutGroups.value.filter(group =>
+  settingsGroups.value.filter(group =>
     (group.platform === "openai" || group.platform === "composite") && !(group.id in firstToken.value.groups)),
 );
 
@@ -10074,6 +10086,8 @@ const form = reactive<SettingsForm>({
   affiliate_rebate_per_invitee_cap: 0,
   affiliate_admin_recharge_enabled: false,
   default_concurrency: 1,
+  signup_api_key_enabled: false,
+  signup_api_key_group_ids: [],
   default_subscriptions: [],
   force_email_on_third_party_signup: false,
   default_user_rpm_limit: 0,
@@ -11400,20 +11414,23 @@ const claudeSyncedVersionLabel = computed(() => {
   });
 });
 
-// Other tabs can save this form too. Only send a security switch if the
-// operator changed it since the last successful load or save in this view.
+// Other tabs save the same form. Only send access-related settings the
+// operator changed since the last successful load or save in this view.
 const securitySwitchKeys = [
   "totp_enabled",
   "passkey_enabled",
   "session_binding_enabled",
   "step_up_enabled",
+  "signup_api_key_enabled",
 ] as const;
 const savedSecuritySwitches = new Map<(typeof securitySwitchKeys)[number], boolean>();
+let savedSignupGroupIds: number[] = [];
 
-function rememberSecuritySwitches() {
+function rememberProtectedSettings() {
   for (const key of securitySwitchKeys) {
     savedSecuritySwitches.set(key, form[key]);
   }
+  savedSignupGroupIds = [...form.signup_api_key_group_ids];
 }
 
 async function loadSettings() {
@@ -11602,7 +11619,7 @@ async function loadSettings() {
       openaiFastPolicyLoaded.value = true;
     }
 
-    rememberSecuritySwitches();
+    rememberProtectedSettings();
 
   } catch (error: unknown) {
     loadFailed.value = true;
@@ -11615,18 +11632,15 @@ async function loadSettings() {
 }
 
 let settingsGroupsRequest: Promise<AdminGroup[]> | undefined;
-async function loadSubscriptionGroups() {
+async function loadSettingsGroups() {
+  settingsGroupsState.value = "loading";
   try {
     settingsGroupsRequest ??= adminAPI.groups.getAll();
-    const groups = await settingsGroupsRequest;
-    timeoutGroups.value = groups;
-    subscriptionGroups.value = groups.filter(
-      (group) =>
-        group.subscription_type === "subscription" && group.status === "active",
-    );
+    settingsGroups.value = await settingsGroupsRequest;
+    settingsGroupsState.value = "ready";
   } catch (_error: unknown) {
     settingsGroupsRequest = undefined;
-    subscriptionGroups.value = [];
+    settingsGroupsState.value = "error";
   }
 }
 
@@ -12261,6 +12275,16 @@ async function saveSettings() {
         payload[key] = form[key];
       }
     }
+    // Enabling must apply the selection shown here, even when empty. Another
+    // tab could have saved a different set of exclusive groups in the meantime.
+    const signupIds = form.signup_api_key_group_ids;
+    if (
+      payload.signup_api_key_enabled === true ||
+      signupIds.length !== savedSignupGroupIds.length ||
+      signupIds.some((id, i) => id !== savedSignupGroupIds[i])
+    ) {
+      payload.signup_api_key_group_ids = [...signupIds];
+    }
 
     const updated = await settingsStepUp.run(() =>
       adminAPI.settings.updateSettings(payload),
@@ -12274,7 +12298,7 @@ async function saveSettings() {
     }
     savedWhiteLabel.value = form.white_label_enabled;
     savedCCSwitchAuto.value = form.cc_switch_download_enabled && !form.cc_switch_download_url;
-    rememberSecuritySwitches();
+    rememberProtectedSettings();
     if (updated.openai_oauth_scheduling_rate_multiplier === null) {
       form.openai_oauth_scheduling_rate_multiplier = null;
     }
@@ -13361,7 +13385,7 @@ async function handleDeleteProvider() {
 watch(activeTab, (tab) => {
   if (visitedTabs.has(tab)) return;
   visitedTabs.add(tab);
-  if (tab === "users" || tab === "gateway") void loadSubscriptionGroups();
+  if (tab === "users" || tab === "gateway") void loadSettingsGroups();
   if (tab === "security") {
     void loadAdminApiKey();
     void loadPanelRateLimitSettings();

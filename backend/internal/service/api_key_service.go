@@ -148,7 +148,7 @@ type SignupAPIKeyCreate struct {
 	GrantExclusiveGroup bool
 }
 
-// signupAPIKeyCreator keeps a partial pair from being left after a failed insert.
+// signupAPIKeyCreator commits all selected keys and grants together.
 type signupAPIKeyCreator interface {
 	CreateSignupAPIKeys(ctx context.Context, keys []SignupAPIKeyCreate) error
 }
@@ -442,10 +442,18 @@ func (s *APIKeyService) GenerateKey() (string, error) {
 	return key, nil
 }
 
-// ProvisionDefaultSignupAPIKey creates one key for each built-in GPT signup
-// group. Resolve the exact names used by group policy, not deployment-specific
-// IDs. Exclusive standard-group access is part of the same bootstrap transaction.
-func (s *APIKeyService) ProvisionDefaultSignupAPIKey(ctx context.Context, userID int64) error {
+// Match the groups offered by the admin group selector, including after a mode change.
+func eligibleSignupAPIKeyGroup(group *Group, cfg *config.Config) bool {
+	return group != nil && group.ID > 0 && group.IsActive() &&
+		(cfg == nil || cfg.RunMode != config.RunModeSimple || IsGroupBindableInSimpleMode(group))
+}
+
+// ProvisionDefaultSignupAPIKeys issues one key per active selection. Renames
+// keep the binding, and a retired group never redirects keys to its namesake.
+func (s *APIKeyService) ProvisionDefaultSignupAPIKeys(ctx context.Context, userID int64, groupIDs []int64) error {
+	if len(groupIDs) == 0 {
+		return nil
+	}
 	if s == nil || userID <= 0 {
 		return fmt.Errorf("invalid signup user ID")
 	}
@@ -460,30 +468,30 @@ func (s *APIKeyService) ProvisionDefaultSignupAPIKey(ctx context.Context, userID
 	if err != nil {
 		return fmt.Errorf("list active groups: %w", err)
 	}
-	keys := make([]SignupAPIKeyCreate, 0, 2)
-	for _, name := range []string{TiboHealthyGroupName, TiboWelfareGroupName} {
-		var target *Group
-		for i := range groups {
-			group := &groups[i]
-			if group.Name != name || group.Platform != PlatformOpenAI || !group.IsActive() {
-				continue
-			}
-			if target != nil {
-				return fmt.Errorf("signup group %q is ambiguous", name)
-			}
-			target = group
+	active := make(map[int64]*Group, len(groups))
+	for i := range groups {
+		if eligibleSignupAPIKeyGroup(&groups[i], s.cfg) {
+			active[groups[i].ID] = &groups[i]
 		}
-		if target == nil || target.ID <= 0 {
-			return fmt.Errorf("active OpenAI signup group %q not found", name)
+	}
+	keys := make([]SignupAPIKeyCreate, 0, len(groupIDs))
+	for _, id := range groupIDs {
+		target := active[id]
+		if target == nil {
+			continue
 		}
+		delete(active, id)
 		key, err := s.GenerateKey()
 		if err != nil {
 			return fmt.Errorf("generate signup API key: %w", err)
 		}
 		keys = append(keys, SignupAPIKeyCreate{
-			Key:                 &APIKey{UserID: userID, Key: key, Name: name, GroupID: &target.ID, Status: StatusActive},
+			Key:                 &APIKey{UserID: userID, Key: key, Name: target.Name, GroupID: &target.ID, Status: StatusActive},
 			GrantExclusiveGroup: target.IsExclusive && !target.IsSubscriptionType(),
 		})
+	}
+	if len(keys) == 0 {
+		return nil
 	}
 	creator, ok := s.apiKeyRepo.(signupAPIKeyCreator)
 	if !ok {

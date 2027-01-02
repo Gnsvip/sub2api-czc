@@ -287,6 +287,8 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		AdminRechargeRebateEnabled:                             settings.AdminRechargeRebateEnabled,
 		DefaultUserRPMLimit:                                    settings.DefaultUserRPMLimit,
 		DefaultSubscriptions:                                   defaultSubscriptions,
+		SignupAPIKeyEnabled:                                    settings.SignupAPIKeyEnabled,
+		SignupAPIKeyGroupIDs:                                   settings.SignupAPIKeyGroupIDs,
 		EnableModelFallback:                                    settings.EnableModelFallback,
 		FallbackModelAnthropic:                                 settings.FallbackModelAnthropic,
 		FallbackModelOpenAI:                                    settings.FallbackModelOpenAI,
@@ -518,6 +520,9 @@ func loginAgreementDocumentsToService(items []dto.LoginAgreementDocument) []serv
 }
 
 func systemSettingsResponseData(settings dto.SystemSettings, authSourceDefaults *service.AuthSourceDefaultSettings) map[string]any {
+	if settings.SignupAPIKeyGroupIDs == nil {
+		settings.SignupAPIKeyGroupIDs = []int64{}
+	}
 	data := make(map[string]any)
 	raw, err := json.Marshal(settings)
 	if err == nil {

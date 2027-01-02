@@ -249,6 +249,57 @@ func TestUpdateSettingsCCSwitchDownload(t *testing.T) {
 	require.NotContains(t, changed, link)
 }
 
+func TestUpdateSettingsSignupAPIKeyGroups(t *testing.T) {
+	const (
+		enabled = service.SettingKeySignupAPIKeyEnabled
+		groups  = service.SettingKeySignupAPIKeyGroupIDs
+	)
+	h, repo := newStepUpSwitchTestHandler(t, nil)
+	h.settingService.SetDefaultSubscriptionGroupReader(astraSettingsGroupReader{})
+	get := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/admin/settings", nil)
+		h.GetSettings(c)
+		return rec
+	}
+	check := func(rec *httptest.ResponseRecorder, wantEnabled bool, wantIDs []int64) {
+		t.Helper()
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var result struct {
+			Data struct {
+				Enabled *bool   `json:"signup_api_key_enabled"`
+				IDs     []int64 `json:"signup_api_key_group_ids"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+		require.NotNil(t, result.Data.Enabled)
+		require.Equal(t, wantEnabled, *result.Data.Enabled)
+		require.Equal(t, wantIDs, result.Data.IDs)
+	}
+
+	check(get(), false, []int64{})
+	ids := []int64{11, 12}
+	require.Equal(t, http.StatusBadRequest, doUpdateSettings(t, h, map[string]any{enabled: true, groups: []int64{11, 999}}, nil).Code)
+	check(get(), false, []int64{})
+	check(doUpdateSettings(t, h, map[string]any{enabled: true, groups: ids}, nil), true, ids)
+	check(get(), true, ids)
+	check(doUpdateSettings(t, h, map[string]any{"site_name": "Example"}, nil), true, ids)
+	require.NotContains(t, repo.lastUpdates, enabled)
+	require.NotContains(t, repo.lastUpdates, groups)
+	check(doUpdateSettings(t, h, map[string]any{enabled: false}, nil), false, ids)
+	require.NotContains(t, repo.lastUpdates, groups)
+	check(doUpdateSettings(t, h, map[string]any{groups: []int64{}}, nil), false, []int64{})
+	require.NotContains(t, repo.lastUpdates, enabled)
+	check(get(), false, []int64{})
+
+	changed := diffSettings(&service.SystemSettings{}, &service.SystemSettings{
+		SignupAPIKeyEnabled: true, SignupAPIKeyGroupIDs: ids,
+	}, nil, nil, UpdateSettingsRequest{})
+	require.Contains(t, changed, enabled)
+	require.Contains(t, changed, groups)
+}
+
 func TestUpdateSettingsRejectsTwoCaptchaProviders(t *testing.T) {
 	h, _ := newStepUpSwitchTestHandler(t, map[string]string{
 		service.SettingKeyTurnstileEnabled:   "true",

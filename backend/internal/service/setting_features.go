@@ -334,6 +334,33 @@ func (s *SettingService) GetDefaultSubscriptions(ctx context.Context) []DefaultS
 	return parseDefaultSubscriptions(value)
 }
 
+func parseSignupAPIKeyGroupIDs(raw string) []int64 {
+	var ids []int64
+	if raw == "" || json.Unmarshal([]byte(raw), &ids) != nil {
+		return []int64{}
+	}
+	return normalizeInt64IDs(ids)
+}
+
+// GetSignupAPIKeyGroupIDs reads the switch and selection in one site-local query.
+// Older sites have neither key and opt in only when an administrator enables it.
+func (s *SettingService) GetSignupAPIKeyGroupIDs(ctx context.Context) ([]int64, error) {
+	if s == nil || s.settingRepo == nil {
+		return nil, nil
+	}
+	values, err := s.settingRepo.GetMultiple(ctx, []string{SettingKeySignupAPIKeyEnabled, SettingKeySignupAPIKeyGroupIDs})
+	if err != nil {
+		if errors.Is(err, ErrSettingNotFound) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read signup API key settings: %w", err)
+	}
+	if values[SettingKeySignupAPIKeyEnabled] != "true" {
+		return nil, nil
+	}
+	return parseSignupAPIKeyGroupIDs(values[SettingKeySignupAPIKeyGroupIDs]), nil
+}
+
 func (s *SettingService) GetAuthSourceDefaultSettings(ctx context.Context) (*AuthSourceDefaultSettings, error) {
 	keys := []string{
 		SettingKeyAuthSourceDefaultEmailBalance,

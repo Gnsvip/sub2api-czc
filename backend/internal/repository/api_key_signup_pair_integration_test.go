@@ -12,17 +12,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSignupGPTKeysProvisionPostgres(t *testing.T) {
+func TestAPIKeyRepositorySignupOpenAIAndAnthropicPostgres(t *testing.T) {
 	for _, mode := range []string{"success", "missing_group", "second_insert_failure"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.Background()
 			client := testEntClient(t)
 			groupIDs := map[string]int64{}
-			for _, name := range []string{service.TiboHealthyGroupName, service.TiboWelfareGroupName} {
-				if mode == "missing_group" && name == service.TiboWelfareGroupName {
+			var selected []int64
+			for _, platform := range []string{service.PlatformOpenAI, service.PlatformAnthropic} {
+				if mode == "missing_group" && platform == service.PlatformAnthropic {
+					selected = append(selected, 999999999)
 					continue
 				}
-				group := mustCreateGroup(t, client, &service.Group{Name: name, Platform: service.PlatformOpenAI, IsExclusive: true})
+				name := "signup-" + platform
+				group := mustCreateGroup(t, client, &service.Group{Name: name, Platform: platform, IsExclusive: true})
+				selected = append(selected, group.ID)
 				groupIDs[name] = group.ID
 				t.Cleanup(func() {
 					_, err := integrationDB.ExecContext(ctx, "DELETE FROM groups WHERE id=$1", group.ID)
@@ -36,7 +40,7 @@ func TestSignupGPTKeysProvisionPostgres(t *testing.T) {
 			})
 			if mode == "second_insert_failure" {
 				_, err := integrationDB.ExecContext(ctx, `CREATE FUNCTION test_signup_pair_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-					IF NEW.name='GPT-福利' THEN RAISE EXCEPTION 'test signup second insert failure'; END IF;
+					IF NEW.name='signup-anthropic' THEN RAISE EXCEPTION 'test signup second insert failure'; END IF;
 					RETURN NEW; END $$;
 					CREATE TRIGGER test_signup_pair_failure BEFORE INSERT ON api_keys FOR EACH ROW EXECUTE FUNCTION test_signup_pair_failure()`)
 				require.NoError(t, err)
@@ -47,9 +51,9 @@ func TestSignupGPTKeysProvisionPostgres(t *testing.T) {
 			}
 			repo := newAPIKeyRepositoryWithSQL(client, integrationDB)
 			svc := service.NewAPIKeyService(repo, nil, newGroupRepositoryWithSQL(client, integrationDB), nil, nil, nil, nil)
-			err := svc.ProvisionDefaultSignupAPIKey(ctx, user.ID)
-			want := 2
-			if mode != "success" {
+			err := svc.ProvisionDefaultSignupAPIKeys(ctx, user.ID, selected)
+			want := len(groupIDs)
+			if mode == "second_insert_failure" {
 				require.Error(t, err)
 				want = 0
 			} else {

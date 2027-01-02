@@ -183,6 +183,8 @@ type UpdateSettingsRequest struct {
 	AdminRechargeRebateEnabled                *bool                             `json:"affiliate_admin_recharge_enabled"`
 	DefaultUserRPMLimit                       int                               `json:"default_user_rpm_limit"`
 	DefaultSubscriptions                      []dto.DefaultSubscriptionSetting  `json:"default_subscriptions"`
+	SignupAPIKeyEnabled                       *bool                             `json:"signup_api_key_enabled"`
+	SignupAPIKeyGroupIDs                      *[]int64                          `json:"signup_api_key_group_ids"`
 	AuthSourceDefaultEmailBalance             *float64                          `json:"auth_source_default_email_balance"`
 	AuthSourceDefaultEmailConcurrency         *int                              `json:"auth_source_default_email_concurrency"`
 	AuthSourceDefaultEmailSubscriptions       *[]dto.DefaultSubscriptionSetting `json:"auth_source_default_email_subscriptions"`
@@ -1500,6 +1502,22 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		}
 		req.OpsMetricsIntervalSeconds = &v
 	}
+
+	// Pointer fields bypass omittedSettingKeys. Keep unrelated saves from rewriting either value.
+	if req.SignupAPIKeyEnabled == nil {
+		omitted[service.SettingKeySignupAPIKeyEnabled] = struct{}{}
+	}
+	signupAPIKeyGroupIDs := previousSettings.SignupAPIKeyGroupIDs
+	if req.SignupAPIKeyGroupIDs != nil {
+		signupAPIKeyGroupIDs = *req.SignupAPIKeyGroupIDs
+		if err := h.settingService.ValidateSignupAPIKeyGroups(c.Request.Context(), signupAPIKeyGroupIDs, previousSettings.SignupAPIKeyGroupIDs); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+	} else {
+		omitted[service.SettingKeySignupAPIKeyGroupIDs] = struct{}{}
+	}
+
 	defaultSubscriptions := make([]service.DefaultSubscriptionSetting, 0, len(req.DefaultSubscriptions))
 	for _, sub := range req.DefaultSubscriptions {
 		defaultSubscriptions = append(defaultSubscriptions, service.DefaultSubscriptionSetting{
@@ -1755,6 +1773,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AdminRechargeRebateEnabled:             adminRechargeRebateEnabled,
 		DefaultUserRPMLimit:                    req.DefaultUserRPMLimit,
 		DefaultSubscriptions:                   defaultSubscriptions,
+		SignupAPIKeyEnabled:                    boolValueOrDefault(req.SignupAPIKeyEnabled, previousSettings.SignupAPIKeyEnabled),
+		SignupAPIKeyGroupIDs:                   signupAPIKeyGroupIDs,
 		EnableModelFallback:                    req.EnableModelFallback,
 		FallbackModelAnthropic:                 req.FallbackModelAnthropic,
 		FallbackModelOpenAI:                    req.FallbackModelOpenAI,
@@ -2534,6 +2554,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AdminRechargeRebateEnabled:                             updatedSettings.AdminRechargeRebateEnabled,
 		DefaultUserRPMLimit:                                    updatedSettings.DefaultUserRPMLimit,
 		DefaultSubscriptions:                                   updatedDefaultSubscriptions,
+		SignupAPIKeyEnabled:                                    updatedSettings.SignupAPIKeyEnabled,
+		SignupAPIKeyGroupIDs:                                   updatedSettings.SignupAPIKeyGroupIDs,
 		EnableModelFallback:                                    updatedSettings.EnableModelFallback,
 		FallbackModelAnthropic:                                 updatedSettings.FallbackModelAnthropic,
 		FallbackModelOpenAI:                                    updatedSettings.FallbackModelOpenAI,

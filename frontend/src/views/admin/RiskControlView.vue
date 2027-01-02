@@ -35,7 +35,7 @@
             <button
               type="button"
               class="btn btn-secondary inline-flex items-center gap-2"
-              :disabled="refreshing || !configLoaded"
+              :disabled="refreshing || saving || !configLoaded"
               :title="t('admin.riskControl.refresh')"
               @click="refreshAll"
             >
@@ -45,7 +45,7 @@
             <button
               type="button"
               class="btn btn-primary inline-flex items-center gap-2"
-              :disabled="saving || !configLoaded"
+              :disabled="saving || refreshing || !configLoaded"
               data-test="save-risk-control"
               @click="saveConfig"
             >
@@ -100,6 +100,127 @@
             </div>
           </div>
         </div>
+
+        <section
+          class="grid min-w-0 grid-cols-1 gap-5 rounded-lg border border-gray-200 bg-white p-4 dark:border-dark-700 dark:bg-dark-800 sm:p-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]"
+          aria-labelledby="pending-body-heading"
+          data-test="pending-body-budget"
+        >
+          <div class="min-w-0 space-y-3">
+            <h2 id="pending-body-heading" class="font-semibold text-gray-900 dark:text-white">
+              {{ t('admin.riskControl.pendingBody.title') }}
+            </h2>
+            <div class="flex flex-wrap items-center gap-3">
+              <div
+                role="group"
+                aria-labelledby="pending-body-heading"
+                class="inline-flex rounded-lg bg-gray-100 p-1 dark:bg-dark-900"
+              >
+                <button
+                  v-for="mode in ['auto', 'manual']"
+                  :key="mode"
+                  type="button"
+                  :data-test="`pending-body-${mode}`"
+                  :aria-pressed="pendingBodyManual === (mode === 'manual')"
+                  :disabled="saving || refreshing"
+                  class="min-h-9 rounded-md px-3 py-1.5 text-sm font-medium transition-colors"
+                  :class="pendingBodyManual === (mode === 'manual')
+                    ? 'bg-white text-gray-900 shadow-sm dark:bg-dark-700 dark:text-white'
+                    : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'"
+                  @click="setPendingBodyManual(mode === 'manual')"
+                >
+                  {{ t(`admin.riskControl.pendingBody.${mode}`) }}
+                </button>
+              </div>
+              <label v-if="pendingBodyManual" class="inline-flex items-center gap-2 text-sm text-gray-600 dark:text-gray-300">
+                <input
+                  v-model.number="pendingBodyDraft"
+                  data-test="pending-body-input"
+                  class="input w-28"
+                  type="number"
+                  inputmode="numeric"
+                  :min="pendingBodyMin"
+                  :max="pendingBodyMax"
+                  step="1"
+                  required
+                  :disabled="saving || refreshing"
+                  :aria-label="t('admin.riskControl.pendingBody.manualLabel')"
+                  aria-describedby="pending-body-hint"
+                  :aria-invalid="!pendingBodyValid"
+                />
+                MiB
+              </label>
+              <span v-else class="text-sm font-medium tabular-nums text-gray-700 dark:text-gray-200" data-test="pending-body-auto-size">
+                {{ formatBudgetMiB(status?.pending_body_auto_mib) }}
+              </span>
+            </div>
+            <p id="pending-body-hint" class="text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+              {{ t('admin.riskControl.pendingBody.hint') }}
+            </p>
+            <p v-if="!pendingBodyValid" role="alert" class="text-sm text-red-700 dark:text-red-300">
+              {{ t('admin.riskControl.pendingBody.invalid') }}
+            </p>
+            <p
+              v-else-if="pendingBodyCapped"
+              role="status"
+              data-test="pending-body-capped"
+              class="rounded-md px-3 py-2 text-sm"
+              :class="statusClasses.warning"
+            >
+              {{ t(pendingBodyChanged ? 'admin.riskControl.pendingBody.willCap' : 'admin.riskControl.pendingBody.capped', {
+                requested: pendingBodyValue, limit: status?.pending_body_limit_mib,
+              }) }}
+            </p>
+            <p v-else-if="pendingBodyChanged" class="text-xs text-amber-700 dark:text-amber-300">
+              {{ t('admin.riskControl.pendingBody.unsaved') }}
+            </p>
+          </div>
+          <div class="min-w-0 space-y-3 border-t border-gray-100 pt-4 dark:border-dark-700 xl:border-l xl:border-t-0 xl:pl-5 xl:pt-0">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="text-sm font-medium text-gray-900 dark:text-white">
+                {{ t('admin.riskControl.pendingBody.node') }}
+              </h3>
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm inline-flex items-center gap-1.5"
+                data-test="pending-body-refresh"
+                :disabled="statusLoading || saving || refreshing"
+                @click="loadStatus(false)"
+              >
+                <Icon name="refresh" size="xs" :class="statusLoading ? 'animate-spin' : ''" />
+                {{ t('admin.riskControl.refreshStatus') }}
+              </button>
+            </div>
+            <dl class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div v-for="metric in pendingBodyMetrics" :key="metric.key" class="min-w-0">
+                <dt class="text-xs text-gray-500 dark:text-gray-400">{{ metric.label }}</dt>
+                <dd
+                  class="mt-1 break-words text-sm font-semibold tabular-nums text-gray-900 dark:text-white"
+                  :data-test="`pending-body-${metric.key}`"
+                >
+                  {{ metric.value }}
+                </dd>
+              </div>
+            </dl>
+            <div v-if="pendingBodyPercent !== null" class="flex items-center gap-2">
+              <div class="h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-gray-100 dark:bg-dark-700" aria-hidden="true">
+                <div
+                  class="h-full rounded-full"
+                  :class="pendingBodyPercent >= 90 ? 'bg-amber-500' : 'bg-primary-500'"
+                  :style="{ width: Math.min(100, pendingBodyPercent) + '%' }"
+                ></div>
+              </div>
+              <span class="text-xs tabular-nums text-gray-600 dark:text-gray-300" data-test="pending-body-percent">
+                {{ pendingBodyPercent }}%
+              </span>
+            </div>
+            <p class="text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+              {{ t('admin.riskControl.pendingBody.nodeLimit') }}
+              <span class="font-medium tabular-nums" data-test="pending-body-limit">{{ formatBudgetMiB(status?.pending_body_limit_mib) }}</span>
+              · {{ t('admin.riskControl.pendingBody.runtimeHint') }}
+            </p>
+          </div>
+        </section>
 
         <section class="border-y border-gray-200 py-6 dark:border-dark-700" aria-labelledby="reviewers-heading">
           <div class="mb-4 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
@@ -1400,6 +1521,57 @@ const savedChannelDigests = reactive<Record<string, string | undefined>>({})
 let refreshTimer: number | null = null
 let logRequestSequence = 0
 let logDetailSequence = 0
+let statusRequestSequence = 0
+
+// Keep the site-wide setting separate from this node's capped runtime value.
+const pendingBodyMin = 128
+const pendingBodyMax = 8192
+const bytesPerMiB = 1024 * 1024
+const pendingBodySaved = ref(0)
+const pendingBodyManual = ref(false)
+const pendingBodyDraft = ref<number | ''>('')
+const pendingBodyValue = computed(() => pendingBodyManual.value ? Number(pendingBodyDraft.value) : 0)
+const pendingBodyChanged = computed(() => pendingBodyValue.value !== pendingBodySaved.value)
+const pendingBodyValid = computed(() => !pendingBodyManual.value || (
+  Number.isInteger(pendingBodyValue.value) &&
+  pendingBodyValue.value >= pendingBodyMin &&
+  pendingBodyValue.value <= pendingBodyMax
+))
+const pendingBodyCapped = computed(() => {
+  const limit = status.value?.pending_body_limit_mib
+  return limit != null && limit > 0 && pendingBodyValue.value > limit
+})
+
+function setPendingBodyManual(manual: boolean) {
+  if (manual && !pendingBodyManual.value && pendingBodyDraft.value === '') {
+    const autoMiB = status.value?.pending_body_auto_mib
+    pendingBodyDraft.value = autoMiB == null ? '' : Math.max(pendingBodyMin, autoMiB)
+  }
+  pendingBodyManual.value = manual
+}
+
+function formatBudgetMiB(value?: number) {
+  if (value == null || !Number.isFinite(value)) return '—'
+  if (value > 0 && value < 0.01) return '<0.01 MiB'
+  return `${Number(value.toFixed(2))} MiB`
+}
+
+const pendingBodyMetrics = computed(() => {
+  const node = status.value
+  const fromBytes = (bytes?: number) => formatBudgetMiB(bytes == null ? undefined : bytes / bytesPerMiB)
+  return [
+    { key: 'used', label: t('admin.riskControl.pendingBody.used'), value: fromBytes(node?.pending_body_bytes) },
+    { key: 'effective', label: t('admin.riskControl.pendingBody.effective'), value: fromBytes(node?.pending_body_budget_bytes) },
+    { key: 'peak', label: t('admin.riskControl.pendingBody.peak'), value: fromBytes(node?.pending_body_max_seen) },
+    { key: 'rejections', label: t('admin.riskControl.pendingBody.rejections'), value: node?.pending_body_rejections ?? '—' },
+  ]
+})
+const pendingBodyPercent = computed(() => {
+  const used = status.value?.pending_body_bytes
+  const budget = status.value?.pending_body_budget_bytes
+  if (used == null || !budget || budget < 0) return null
+  return Math.round(used / budget * 1000) / 10
+})
 
 const isFlaggedHashInputValid = computed(() => /^[a-f0-9]{64}$/i.test(flaggedHashInput.value))
 const contextFilterOptions = computed(() =>
@@ -1752,6 +1924,9 @@ function editableChannel(channel: DeepSeekModerationChannel, index: number): Edi
 
 function applyConfig(config: ContentModerationConfig) {
   configForm.enabled = config.enabled ?? true
+  pendingBodySaved.value = config.pending_body_budget_mib ?? 0
+  pendingBodyManual.value = pendingBodySaved.value !== 0
+  pendingBodyDraft.value = pendingBodySaved.value || ''
   configForm.remote_reviewers_enabled = config.remote_reviewers_enabled ?? config.deepseek_enabled ?? true
   configForm.deepseek_enabled = config.deepseek_enabled ?? configForm.remote_reviewers_enabled
   configForm.remote_consensus_required = remotePoolMinimumProviders
@@ -1810,12 +1985,12 @@ async function loadInitial() {
 }
 
 async function refreshAll() {
-  if (refreshing.value || !configLoaded.value) return
+  if (refreshing.value || saving.value || !configLoaded.value) return
   refreshing.value = true
   try {
     const config = await adminAPI.riskControl.getConfig()
     applyConfig(config)
-    await Promise.all([loadStatus(false), loadLogs()])
+    await Promise.all([loadStatus(false, true), loadLogs()])
   } catch (error: unknown) {
     appStore.showError(extractApiErrorMessage(error, t('admin.riskControl.loadFailed')))
   } finally {
@@ -1823,18 +1998,22 @@ async function refreshAll() {
   }
 }
 
-async function loadStatus(silent: boolean) {
-  if (statusLoading.value) return
+async function loadStatus(silent: boolean, force = false) {
+  if (statusLoading.value && !force) return
+  const requestID = ++statusRequestSequence
   statusLoading.value = true
   try {
-    status.value = await adminAPI.riskControl.getStatus()
+    const result = await adminAPI.riskControl.getStatus()
+    if (requestID !== statusRequestSequence) return
+    status.value = result
     statusLoadError.value = false
   } catch (error: unknown) {
+    if (requestID !== statusRequestSequence) return
     statusLoadError.value = true
     status.value = null
     if (!silent) appStore.showError(extractApiErrorMessage(error, t('admin.riskControl.statusFailed')))
   } finally {
-    statusLoading.value = false
+    if (requestID === statusRequestSequence) statusLoading.value = false
   }
 }
 
@@ -1873,11 +2052,12 @@ async function loadLogs() {
 }
 
 async function saveConfig() {
-  if (saving.value || !validateConfig()) return
+  if (saving.value || refreshing.value || !configLoaded.value || !validateConfig()) return
   saving.value = true
   try {
     const payload: UpdateContentModerationConfig = {
       enabled: configForm.enabled,
+      pending_body_budget_mib: pendingBodyValue.value,
       mode: 'pre_block',
       deepseek_enabled: configForm.deepseek_enabled,
       remote_reviewers_enabled: configForm.remote_reviewers_enabled,
@@ -1933,7 +2113,8 @@ async function saveConfig() {
     }
     const updated = await adminAPI.riskControl.updateConfig(payload)
     applyConfig(updated)
-    await Promise.all([loadStatus(true), loadLogs()])
+    // A poll started before the save may still carry the old effective limit.
+    await Promise.all([loadStatus(true, true), loadLogs()])
     appStore.showSuccess(t('admin.riskControl.saved'))
   } catch (error: unknown) {
     appStore.showError(extractApiErrorMessage(error, t('admin.riskControl.saveFailed')))
@@ -1943,6 +2124,10 @@ async function saveConfig() {
 }
 
 function validateConfig(): boolean {
+  if (!pendingBodyValid.value) {
+    appStore.showError(t('admin.riskControl.pendingBody.invalid'))
+    return false
+  }
   if (configForm.remote_reviewers_enabled && enabledChannelCount.value === 0) {
     appStore.showError(t('admin.riskControl.enabledChannelRequired'))
     return false

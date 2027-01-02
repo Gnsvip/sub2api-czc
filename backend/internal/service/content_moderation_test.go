@@ -640,13 +640,84 @@ func TestContentModerationUpdateConfigPersistsIndependentLayerStages(t *testing.
 	require.Equal(t, view.SecondLayerStage, saved.SecondLayerStage)
 }
 
+func TestContentModerationPendingBodyBudgetConfigAndRuntime(t *testing.T) {
+	ctx := context.Background()
+	settings := &contentModerationTestSettingRepo{values: map[string]string{}}
+	newNode := func(memoryBytes uint64) *ContentModerationService {
+		s := NewContentModerationService(settings, nil, nil, nil, nil, nil, nil, nil)
+		s.pendingBodyAutoMiB, s.pendingBodyLimitMiB = contentModerationBudgetForMemory(memoryBytes)
+		return s
+	}
+	large, small := newNode(31702<<20), newNode(8<<30)
+	for _, node := range []*ContentModerationService{large, small} {
+		_, err := node.loadRuntimeSnapshot(ctx)
+		require.NoError(t, err)
+	}
+	assertBudget := func(node *ContentModerationService, effectiveMiB int64) {
+		t.Helper()
+		status, err := node.GetStatus(ctx)
+		require.NoError(t, err)
+		require.Equal(t, effectiveMiB<<20, status.PendingBodyBudgetBytes)
+		require.Equal(t, effectiveMiB<<20, node.pendingBodyLimitBytes(nil))
+	}
+	save := func(mib int64) {
+		t.Helper()
+		view, err := large.UpdateConfig(ctx, UpdateContentModerationConfigInput{PendingBodyBudgetMiB: &mib})
+		require.NoError(t, err)
+		require.Equal(t, mib, view.PendingBodyBudgetMiB)
+	}
+	assertBudget(large, 4096)
+	assertBudget(small, 1024)
+	save(3072)
+	assertBudget(large, 3072)
+	_, err := small.refreshRuntimeSnapshot(ctx)
+	require.NoError(t, err)
+	assertBudget(small, 2048)
+	view, err := small.GetConfig(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 3072, view.PendingBodyBudgetMiB)
+
+	// Older clients omit this field. Saving an unrelated switch preserves it.
+	record := true
+	view, err = large.UpdateConfig(ctx, UpdateContentModerationConfigInput{RecordNonHits: &record})
+	require.NoError(t, err)
+	require.EqualValues(t, 3072, view.PendingBodyBudgetMiB)
+	before := settings.values[SettingKeyContentModerationConfig]
+	for _, invalid := range []int64{-1, 1, 127, 8193} {
+		_, err = large.UpdateConfig(ctx, UpdateContentModerationConfigInput{PendingBodyBudgetMiB: &invalid})
+		require.Error(t, err)
+		require.Equal(t, before, settings.values[SettingKeyContentModerationConfig])
+	}
+
+	// Reducing the limit must not drop existing reservations or reset metrics.
+	held, ok := large.ReservePendingRequestBody(256 << 20)
+	require.True(t, ok)
+	save(128)
+	assertBudget(large, 128)
+	_, ok = large.ReservePendingRequestBody(1)
+	require.False(t, ok)
+	status, err := large.GetStatus(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 256<<20, status.PendingBodyBytes)
+	require.EqualValues(t, 1, status.PendingBodyRejections)
+	held.Release()
+	next, ok := large.ReservePendingRequestBody(128 << 20)
+	require.True(t, ok)
+	next.Release()
+	save(0)
+	assertBudget(large, 4096)
+	require.Zero(t, large.PendingRequestBodyBytes())
+}
+
 func TestContentModerationStatusUsesDefaultPendingBodyBudgetForZeroValueService(t *testing.T) {
 	settingRepo := &contentModerationTestSettingRepo{values: map[string]string{}}
 	svc := &ContentModerationService{settingRepo: settingRepo}
 
 	status, err := svc.GetStatus(context.Background())
 	require.NoError(t, err)
-	require.EqualValues(t, DefaultContentModerationPendingBodyBudgetBytes, status.PendingBodyBudgetBytes)
+	require.Positive(t, status.PendingBodyAutoMiB)
+	require.LessOrEqual(t, status.PendingBodyAutoMiB, status.PendingBodyLimitMiB)
+	require.Equal(t, status.PendingBodyAutoMiB<<20, status.PendingBodyBudgetBytes)
 	require.Zero(t, status.PendingBodyBytes)
 	require.True(t, status.ArchiveRuntime.Degraded)
 }

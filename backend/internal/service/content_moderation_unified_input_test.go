@@ -371,6 +371,7 @@ func TestContentModerationPendingBodyBudget(t *testing.T) {
 
 func TestContentModerationRequestBodyHistogramUsesFixedBuckets(t *testing.T) {
 	svc := &ContentModerationService{}
+	svc.SetPendingRequestBodyBudgetForTest(1 << 30)
 	for _, size := range []int64{0, 64 << 10, (64 << 10) + 1, (1 << 20) + 1, (16 << 20) + 1, (64 << 20) + 1, (256 << 20) + 1} {
 		reservation, ok := svc.ReservePendingRequestBody(size)
 		require.True(t, ok)

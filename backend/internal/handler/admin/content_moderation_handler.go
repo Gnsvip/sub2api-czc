@@ -34,6 +34,7 @@ func (h *ContentModerationHandler) StartHealthWorkers() {
 }
 
 type contentModerationConfigRequest struct {
+	PendingBodyBudgetMiB    *int64                                           `json:"pending_body_budget_mib"`
 	Enabled                 *bool                                            `json:"enabled"`
 	Mode                    *string                                          `json:"mode"`
 	DeepSeekEnabled         *bool                                            `json:"deepseek_enabled"`
@@ -103,6 +104,7 @@ func (h *ContentModerationHandler) UpdateConfig(c *gin.Context) {
 		return
 	}
 	cfg, err := h.service.UpdateConfig(c.Request.Context(), service.UpdateContentModerationConfigInput{
+		PendingBodyBudgetMiB:           req.PendingBodyBudgetMiB,
 		Enabled:                        req.Enabled,
 		Mode:                           req.Mode,
 		DeepSeekEnabled:                req.DeepSeekEnabled,

@@ -113,10 +113,11 @@ const (
 )
 
 type ContentModerationConfig struct {
-	CyberPolicyBanMode string `json:"cyber_policy_ban_mode"`
-	Enabled            bool   `json:"enabled"`
-	Mode               string `json:"mode"`
-	DeepSeekEnabled    bool   `json:"deepseek_enabled"`
+	PendingBodyBudgetMiB int64  `json:"pending_body_budget_mib"`
+	CyberPolicyBanMode   string `json:"cyber_policy_ban_mode"`
+	Enabled              bool   `json:"enabled"`
+	Mode                 string `json:"mode"`
+	DeepSeekEnabled      bool   `json:"deepseek_enabled"`
 	// RemoteReviewersEnabled is the provider-neutral alias for the legacy
 	// DeepSeek toggle. The legacy field remains persisted for compatibility.
 	RemoteReviewersEnabled   bool                               `json:"remote_reviewers_enabled,omitempty"`
@@ -165,6 +166,7 @@ type ContentModerationConfig struct {
 }
 
 type ContentModerationConfigView struct {
+	PendingBodyBudgetMiB           int64                                  `json:"pending_body_budget_mib"`
 	CyberPolicyBanMode             string                                 `json:"cyber_policy_ban_mode"`
 	Enabled                        bool                                   `json:"enabled"`
 	Mode                           string                                 `json:"mode"`
@@ -253,6 +255,7 @@ type ContentModerationEndpointView struct {
 }
 
 type UpdateContentModerationConfigInput struct {
+	PendingBodyBudgetMiB           *int64                                   `json:"pending_body_budget_mib"`
 	CyberPolicyBanMode             *string                                  `json:"cyber_policy_ban_mode"`
 	Enabled                        *bool                                    `json:"enabled"`
 	Mode                           *string                                  `json:"mode"`
@@ -691,6 +694,8 @@ type ContentModerationRuntimeStatus struct {
 	PendingBodyBytes           int64                                 `json:"pending_body_bytes"`
 	PendingBodyMaxSeen         int64                                 `json:"pending_body_max_seen"`
 	PendingBodyBudgetBytes     int64                                 `json:"pending_body_budget_bytes"`
+	PendingBodyAutoMiB         int64                                 `json:"pending_body_auto_mib"`
+	PendingBodyLimitMiB        int64                                 `json:"pending_body_limit_mib"`
 	PendingBodyRejections      int64                                 `json:"pending_body_rejections"`
 	ObservedRequestBodyMax     int64                                 `json:"observed_request_body_max"`
 	RequestBodyHistogram       []ContentModerationBodySizeBucket     `json:"request_body_histogram"`
@@ -901,7 +906,9 @@ type ContentModerationService struct {
 	runtimeRefreshRetryAt         atomic.Int64
 	pendingBodyBudget             *ContentModerationPendingBodyBudget
 	pendingBodyBudgetOnce         sync.Once
-	pendingBodyBudgetBytes        atomic.Int64
+	pendingBodyAutoMiB            int64
+	pendingBodyLimitMiB           int64
+	pendingBodyTestBudgetBytes    atomic.Int64
 	observedRequestBodyMax        atomic.Int64
 	requestBodyBuckets            [6]atomic.Int64
 	fragmentCacheHits             atomic.Int64
@@ -994,11 +1001,10 @@ func NewContentModerationService(
 		userRepo:                     userRepo,
 		authCacheInvalidator:         authCacheInvalidator,
 		emailService:                 emailService,
-		pendingBodyBudget:            NewContentModerationPendingBodyBudget(),
 		remoteReadinessRetryInitial:  contentModerationRemoteReadinessRetryInitialDelay,
 		remoteReadinessRetryInterval: contentModerationRemoteReadinessRetryInterval,
 	}
-	svc.pendingBodyBudgetBytes.Store(DefaultContentModerationPendingBodyBudgetBytes)
+	svc.ensurePendingBodyBudget()
 	if dispositionRepo, ok := repo.(ContentModerationDispositionRepository); ok {
 		svc.dispositionRepo = dispositionRepo
 	}
@@ -1072,6 +1078,9 @@ func (s *ContentModerationService) UpdateConfig(ctx context.Context, input Updat
 		return nil, err
 	}
 	legacyRemoteReviewerConfig := cfg.RemoteReviewersVersion == 0
+	if input.PendingBodyBudgetMiB != nil {
+		cfg.PendingBodyBudgetMiB = *input.PendingBodyBudgetMiB
+	}
 	if input.Enabled != nil {
 		cfg.Enabled = *input.Enabled
 	}
@@ -1793,10 +1802,7 @@ func (s *ContentModerationService) GetStatus(ctx context.Context) (*ContentModer
 		t := time.Unix(unix, 0)
 		lastCleanupAt = &t
 	}
-	pendingBodyBudgetBytes := s.pendingBodyBudgetBytes.Load()
-	if pendingBodyBudgetBytes <= 0 {
-		pendingBodyBudgetBytes = DefaultContentModerationPendingBodyBudgetBytes
-	}
+	pendingBodyBudgetBytes := s.pendingBodyLimitBytes(cfg)
 	secondLayerEnforceReady, secondLayerEnforceReason := s.contentModerationSecondLayerEnforceReadiness(cfg, time.Now())
 	var lastReviewUnavailableAt *time.Time
 	if unixMilli := s.reviewObservability.lastReviewUnavailableUnixMilli.Load(); unixMilli > 0 {
@@ -1821,6 +1827,8 @@ func (s *ContentModerationService) GetStatus(ctx context.Context) (*ContentModer
 		PendingBodyBytes:           s.pendingBodyBudget.InUse(),
 		PendingBodyMaxSeen:         s.pendingBodyBudget.MaxSeen(),
 		PendingBodyBudgetBytes:     pendingBodyBudgetBytes,
+		PendingBodyAutoMiB:         s.pendingBodyAutoMiB,
+		PendingBodyLimitMiB:        s.pendingBodyLimitMiB,
 		PendingBodyRejections:      s.pendingBodyBudget.Rejections(),
 		ObservedRequestBodyMax:     s.observedRequestBodyMax.Load(),
 		RequestBodyHistogram:       s.contentModerationBodySizeHistogram(),
@@ -2256,6 +2264,9 @@ func (s *ContentModerationService) validateConfig(ctx context.Context, cfg *Cont
 	}
 	if cfg == nil {
 		return infraerrors.BadRequest("INVALID_CONTENT_MODERATION_CONFIG", "内容审计配置不能为空")
+	}
+	if mib := cfg.PendingBodyBudgetMiB; mib != 0 && (mib < minContentModerationBudgetMiB || mib > maxContentModerationBudgetMiB) {
+		return infraerrors.BadRequest("INVALID_CONTENT_MODERATION_PENDING_BODY_BUDGET", "风控请求体额度应为 0（自动）或 128–8192 MiB")
 	}
 	switch cfg.CyberPolicyBanMode {
 	case "", CyberPolicyBanLogOnly, CyberPolicyBanCumulative, CyberPolicyBanImmediate:
@@ -2965,6 +2976,7 @@ func (s *ContentModerationService) configView(cfg *ContentModerationConfig) *Con
 		candidateSystemError = "Layer 2 candidate keywords are empty; model review is health-protected and skipped"
 	}
 	view := &ContentModerationConfigView{
+		PendingBodyBudgetMiB:           cfg.PendingBodyBudgetMiB,
 		Enabled:                        cfg.Enabled,
 		Mode:                           cfg.Mode,
 		DeepSeekEnabled:                cfg.DeepSeekEnabled,

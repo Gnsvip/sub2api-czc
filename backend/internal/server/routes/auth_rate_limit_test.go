@@ -69,5 +69,12 @@ func TestAuthRoutesRateLimitFailCloseWhenRedisUnavailable(t *testing.T) {
 
 		require.Equal(t, http.StatusTooManyRequests, w.Code, "path=%s", path)
 		require.Contains(t, w.Body.String(), "rate limit exceeded", "path=%s", path)
+		if path == "/api/v1/auth/register" || path == "/api/v1/auth/send-verify-code" {
+			require.Equal(t, "60", w.Header().Get("Retry-After"))
+			require.Contains(t, w.Body.String(), `"reason":"RATE_LIMIT_UNAVAILABLE"`)
+			require.Contains(t, w.Body.String(), `"retry_after":"60"`)
+		} else {
+			require.NotContains(t, w.Body.String(), "RATE_LIMIT_UNAVAILABLE")
+		}
 	}
 }

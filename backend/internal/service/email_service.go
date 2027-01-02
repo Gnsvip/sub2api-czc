@@ -66,6 +66,15 @@ type EmailCache interface {
 	GetNotifyCodeUserRate(ctx context.Context, userID int64) (int64, error)
 }
 
+// VerificationDeliveryCache is needed only for sending registration/binding
+// codes. A missing reservation backend must never permit an unguarded send.
+type VerificationDeliveryCache interface {
+	ReserveVerificationDelivery(ctx context.Context, email, owner string, ttl, cooldown time.Duration) (time.Duration, error)
+	// A nil code releases only the caller's reservation after a failed send.
+	FinishVerificationDelivery(ctx context.Context, email, owner string, code *VerificationCodeData, ttl, cooldown time.Duration) error
+	VerifyAndConsumeCode(ctx context.Context, email, code string, maxAttempts int) error
+}
+
 // VerificationCodeData represents verification code data
 type VerificationCodeData struct {
 	Code      string
@@ -189,7 +198,7 @@ func (s *EmailService) SendEmail(ctx context.Context, to, subject, body string) 
 	if err != nil {
 		return err
 	}
-	return s.SendEmailWithConfig(config, to, subject, body)
+	return s.sendEmailWithConfig(ctx, config, to, subject, body)
 }
 
 const smtpDialTimeout = 10 * time.Second
@@ -197,12 +206,18 @@ const smtpIOTimeout = 20 * time.Second
 
 // SendEmailWithConfig 使用指定配置发送邮件
 func (s *EmailService) SendEmailWithConfig(config *SMTPConfig, to, subject, body string) error {
+	return s.sendEmailWithConfig(context.Background(), config, to, subject, body)
+}
+
+func (s *EmailService) sendEmailWithConfig(ctx context.Context, config *SMTPConfig, to, subject, body string) error {
 	message, err := buildSMTPMessage(config, to, subject, body)
 	if err != nil {
 		return err
 	}
 
-	client, err := s.connectSMTP(config)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	client, err := s.connectSMTP(ctx, config)
 	if err != nil {
 		return err
 	}
@@ -228,9 +243,9 @@ func (s *EmailService) SendEmailWithConfig(config *SMTPConfig, to, subject, body
 	if err = w.Close(); err != nil {
 		return fmt.Errorf("close writer: %w", err)
 	}
-	// Email is sent successfully after w.Close(), ignore Quit errors
-	// Some SMTP servers return non-standard responses on QUIT
-	_ = client.Quit()
+	// DATA was accepted. Don't wait for a delayed or missing QUIT reply to
+	// publish an already-sent code, especially near a request deadline.
+	_ = client.Text.PrintfLine("QUIT")
 	return nil
 }
 
@@ -253,15 +268,15 @@ func smtpTLSConfig(host string) *tls.Config {
 //     两种方式都无法建立加密连接时报错，绝不明文继续。
 //   - UseTLS=false：明文连接后若服务器支持 STARTTLS 则机会式升级，
 //     与 smtp.SendMail 的默认行为一致。
-func (s *EmailService) connectSMTP(config *SMTPConfig) (*smtp.Client, error) {
+func (s *EmailService) connectSMTP(ctx context.Context, config *SMTPConfig) (*smtp.Client, error) {
 	addr := fmt.Sprintf("%s:%d", config.Host, config.Port)
 	dialer := &net.Dialer{Timeout: smtpDialTimeout}
 	tlsConfig := smtpTLSConfig(config.Host)
 
 	if config.UseTLS {
-		conn, err := tls.DialWithDialer(dialer, "tcp", addr, tlsConfig)
+		conn, err := (&tls.Dialer{NetDialer: dialer, Config: tlsConfig}).DialContext(ctx, "tcp", addr)
 		if err == nil {
-			return newSMTPClient(conn, config.Host)
+			return newSMTPClient(ctx, conn, config.Host)
 		}
 		var recordErr tls.RecordHeaderError
 		if !errors.As(err, &recordErr) {
@@ -269,21 +284,26 @@ func (s *EmailService) connectSMTP(config *SMTPConfig) (*smtp.Client, error) {
 		}
 		// SMTP 服务器先发问候语：明文问候会让 TLS 握手立刻返回
 		// RecordHeaderError，据此可靠判定对端期望 STARTTLS。
-		return s.connectSMTPStartTLS(dialer, addr, config.Host, tlsConfig, true)
+		return s.connectSMTPStartTLS(ctx, dialer, addr, config.Host, tlsConfig, true)
 	}
 
-	return s.connectSMTPStartTLS(dialer, addr, config.Host, tlsConfig, false)
+	return s.connectSMTPStartTLS(ctx, dialer, addr, config.Host, tlsConfig, false)
 }
 
 // connectSMTPStartTLS 建立明文连接并按需升级 STARTTLS。
 // mandatory 为 true 时服务器必须支持 STARTTLS，否则报错。
-func (s *EmailService) connectSMTPStartTLS(dialer *net.Dialer, addr, host string, tlsConfig *tls.Config, mandatory bool) (*smtp.Client, error) {
-	conn, err := dialer.Dial("tcp", addr)
+func (s *EmailService) connectSMTPStartTLS(ctx context.Context, dialer *net.Dialer, addr, host string, tlsConfig *tls.Config, mandatory bool) (*smtp.Client, error) {
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("smtp dial: %w", err)
 	}
-	client, err := newSMTPClient(conn, host)
+	client, err := newSMTPClient(ctx, conn, host)
 	if err != nil {
+		return nil, err
+	}
+	// Extension alone suppresses greeting errors, including timeouts.
+	if err := client.Hello("localhost"); err != nil {
+		_ = client.Close()
 		return nil, err
 	}
 	if ok, _ := client.Extension("STARTTLS"); !ok {
@@ -300,8 +320,17 @@ func (s *EmailService) connectSMTPStartTLS(dialer *net.Dialer, addr, host string
 	return client, nil
 }
 
-func newSMTPClient(conn net.Conn, host string) (*smtp.Client, error) {
-	_ = conn.SetDeadline(time.Now().Add(smtpIOTimeout))
+func newSMTPClient(ctx context.Context, conn net.Conn, host string) (*smtp.Client, error) {
+	deadline := time.Now().Add(smtpIOTimeout)
+	if limit, ok := ctx.Deadline(); ok && limit.Before(deadline) {
+		deadline = limit
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	// net/smtp has no context support once the connection has been dialed.
+	context.AfterFunc(ctx, func() { _ = conn.Close() })
 	client, err := smtp.NewClient(conn, host)
 	if err != nil {
 		_ = conn.Close()
@@ -326,35 +355,77 @@ func (s *EmailService) GenerateVerifyCode() (string, error) {
 
 // SendVerifyCode 发送验证码邮件
 func (s *EmailService) SendVerifyCode(ctx context.Context, email, siteName string, locale ...string) error {
-	// 检查是否在冷却期内
-	existing, err := s.cache.GetVerificationCode(ctx, email)
-	if err == nil && existing != nil {
-		if time.Since(existing.CreatedAt) < verifyCodeCooldown {
-			return ErrVerifyCodeTooFrequent
-		}
+	cache, ok := s.cache.(VerificationDeliveryCache)
+	email = strings.TrimSpace(email)
+	if !ok || email == "" {
+		return ErrServiceUnavailable
 	}
-
-	// 生成验证码
+	// Even callers without a deadline must finish before the one-minute
+	// reservation expires. The queue's shorter deadline takes precedence.
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return ErrServiceUnavailable
+	}
+	owner := hex.EncodeToString(nonce[:])
 	code, err := s.GenerateVerifyCode()
 	if err != nil {
-		return fmt.Errorf("generate code: %w", err)
+		return ErrServiceUnavailable
+	}
+	wait, err := cache.ReserveVerificationDelivery(ctx, email, owner, verifyCodeTTL, verifyCodeCooldown)
+	if err != nil {
+		return verificationDeliveryError(ctx, err)
+	}
+	if wait > 0 {
+		seconds := (wait + time.Second - 1) / time.Second
+		return ErrVerifyCodeTooFrequent.WithMetadata(map[string]string{"retry_after": strconv.Itoa(int(seconds))})
 	}
 
-	// 保存验证码到 Redis
-	data := &VerificationCodeData{
-		Code:      code,
-		Attempts:  0,
-		CreatedAt: time.Now(),
-		ExpiresAt: time.Now().Add(verifyCodeTTL),
+	// Leave the previous code and its attempt counter untouched until the
+	// server accepts DATA. Finish even when the HTTP client has disconnected.
+	sendErr := s.sendVerificationEmail(ctx, email, siteName, code, firstEmailLocale(locale))
+	var data *VerificationCodeData
+	if sendErr == nil {
+		now := time.Now()
+		data = &VerificationCodeData{Code: code, CreatedAt: now, ExpiresAt: now.Add(verifyCodeTTL)}
 	}
-	if err := s.cache.SetVerificationCode(ctx, email, data, verifyCodeTTL); err != nil {
-		return fmt.Errorf("save verify code: %w", err)
+	finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer finishCancel()
+	finishErr := cache.FinishVerificationDelivery(finishCtx, email, owner, data, verifyCodeTTL, verifyCodeCooldown)
+	if sendErr != nil {
+		return verificationDeliveryError(ctx, sendErr)
 	}
+	if finishErr != nil {
+		return verificationDeliveryError(finishCtx, finishErr)
+	}
+	return nil
+}
 
+// SMTP replies may contain a recipient address or echoed message data.
+func verificationDeliveryError(ctx context.Context, err error) error {
+	var networkErr net.Error
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(ctx.Err(), context.DeadlineExceeded),
+		errors.As(err, &networkErr) && networkErr.Timeout():
+		return context.DeadlineExceeded
+	case errors.Is(err, context.Canceled), errors.Is(ctx.Err(), context.Canceled):
+		return context.Canceled
+	case errors.Is(err, ErrEmailNotConfigured):
+		return ErrEmailNotConfigured
+	default:
+		return ErrServiceUnavailable
+	}
+}
+
+func (s *EmailService) sendVerificationEmail(ctx context.Context, email, siteName, code, locale string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if s.notificationEmailService != nil {
 		err := s.notificationEmailService.Send(ctx, NotificationEmailSendInput{
 			Event:          NotificationEmailEventAuthVerifyCode,
-			Locale:         firstEmailLocale(locale),
+			Locale:         locale,
 			RecipientEmail: email,
 			RecipientName:  emailRecipientName(email),
 			Variables: map[string]string{
@@ -368,7 +439,7 @@ func (s *EmailService) SendVerifyCode(ctx context.Context, email, siteName strin
 		if !shouldFallbackNotificationEmail(err) {
 			return err
 		}
-		slog.Warn("failed to send templated verification email, falling back to legacy template", "recipient_hash", notificationEmailHash(email), "error", err)
+		slog.Warn("verification email template unavailable, falling back to legacy template")
 	}
 
 	// 构建邮件内容
@@ -376,20 +447,19 @@ func (s *EmailService) SendVerifyCode(ctx context.Context, email, siteName strin
 	body := s.buildVerifyCodeEmailBody(code, siteName)
 
 	// 发送邮件
-	if err := s.SendEmail(ctx, email, subject, body); err != nil {
-		return fmt.Errorf("send email: %w", err)
-	}
-
-	return nil
+	return s.SendEmail(ctx, email, subject, body)
 }
 
 // VerifyCode 验证验证码
 func (s *EmailService) VerifyCode(ctx context.Context, email, code string) error {
+	if cache, ok := s.cache.(VerificationDeliveryCache); ok {
+		return cache.VerifyAndConsumeCode(ctx, strings.TrimSpace(email), code, maxVerifyCodeAttempts)
+	}
 	return verifyCodeWithAttempts(ctx, email, code,
 		s.cache.GetVerificationCode, s.cache.IncrVerificationCodeAttempts,
 		func() {
 			if err := s.cache.DeleteVerificationCode(ctx, email); err != nil {
-				slog.Error("failed to delete verification code after success", "email", email, "error", err)
+				slog.Error("failed to delete verification code after success")
 			}
 		})
 }
@@ -476,7 +546,7 @@ func (s *EmailService) buildVerifyCodeEmailBody(code, siteName string) string {
 // 与 SendEmailWithConfig 共用 connectSMTP 建连（含 STARTTLS 升级逻辑），
 // 避免出现"测试连接失败但实际发信成功"的不一致。
 func (s *EmailService) TestSMTPConnectionWithConfig(config *SMTPConfig) error {
-	client, err := s.connectSMTP(config)
+	client, err := s.connectSMTP(context.Background(), config)
 	if err != nil {
 		return fmt.Errorf("smtp connection failed: %w", err)
 	}

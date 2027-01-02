@@ -22,6 +22,9 @@ type EmailTask struct {
 	TaskType string // "verify_code" or "password_reset"
 	ResetURL string // Only used for password_reset task type
 	Locale   string // Optional Accept-Language locale hint
+	// Registration waits for delivery. Other callers still enqueue and return.
+	requestCtx context.Context
+	result     chan error
 }
 
 // EmailQueueService 异步邮件队列服务
@@ -78,15 +81,23 @@ func (s *EmailQueueService) worker(id int) {
 
 // processTask 处理任务
 func (s *EmailQueueService) processTask(workerID int, task EmailTask) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	parent := task.requestCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 
 	switch task.TaskType {
 	case TaskTypeVerifyCode:
-		if err := s.emailService.SendVerifyCode(ctx, task.Email, task.SiteName, task.Locale); err != nil {
-			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d failed to send verify code to %s: %v", workerID, task.Email, err)
-		} else {
-			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d sent verify code to %s", workerID, task.Email)
+		err := ctx.Err()
+		if err == nil {
+			err = s.emailService.SendVerifyCode(ctx, task.Email, task.SiteName, task.Locale)
+		}
+		if task.result != nil {
+			task.result <- err
+		} else if err != nil {
+			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d failed to send verification email", workerID)
 		}
 	case TaskTypePasswordReset:
 		if err := s.emailService.SendPasswordResetEmailWithCooldown(ctx, task.Email, task.SiteName, task.ResetURL, task.Locale); err != nil {
@@ -96,6 +107,44 @@ func (s *EmailQueueService) processTask(workerID int, task EmailTask) {
 		}
 	default:
 		logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d unknown task type: %s", workerID, task.TaskType)
+	}
+}
+
+// sendRegistrationCode keeps the existing worker limit but never treats a
+// queued task as a successful delivery. The deadline includes queue time.
+func (s *EmailQueueService) sendRegistrationCode(ctx context.Context, email, siteName, locale string) error {
+	ctx, cancel := context.WithTimeout(ctx, 23*time.Second)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Leave room to publish an accepted code (or release a failed send)
+	// before the caller stops waiting for the worker's result.
+	deliveryCtx, cancelDelivery := context.WithTimeout(ctx, 20*time.Second)
+	defer cancelDelivery()
+	select {
+	case <-s.stopChan:
+		return ErrVerifyCodeSendFailed
+	default:
+	}
+	// A late result must never block the worker after the caller disconnects.
+	result := make(chan error, 1)
+	task := EmailTask{
+		Email: email, SiteName: siteName, TaskType: TaskTypeVerifyCode,
+		Locale: locale, requestCtx: deliveryCtx, result: result,
+	}
+	select {
+	case s.taskChan <- task:
+	default:
+		return ErrVerifyCodeSendFailed
+	}
+	select {
+	case err := <-result:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.stopChan:
+		return ErrVerifyCodeSendFailed
 	}
 }
 
@@ -110,7 +159,6 @@ func (s *EmailQueueService) EnqueueVerifyCode(email, siteName string, locale ...
 
 	select {
 	case s.taskChan <- task:
-		logger.LegacyPrintf("service.email_queue", "[EmailQueue] Enqueued verify code task for %s", email)
 		return nil
 	default:
 		return fmt.Errorf("email queue is full")

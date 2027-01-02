@@ -166,10 +166,17 @@ func buildAuditLogsWhere(filter *service.AuditLogFilter) (string, []any) {
 			clauses = append(clauses, "l.status_code >= 400")
 		}
 	}
+	if filter.RegistrationFailed {
+		clauses = append(clauses, "l.method = 'POST' AND l.status_code >= 400 AND l.path IN ('"+service.AuditRegisterPath+"', '"+service.AuditSendVerifyCodePath+"')")
+	}
 	if v := strings.TrimSpace(filter.Query); v != "" {
 		args = append(args, "%"+escapeLikePattern(v)+"%")
 		idx := itoa(len(args))
-		clauses = append(clauses, "(l.path ILIKE $"+idx+" OR l.action ILIKE $"+idx+" OR l.actor_email ILIKE $"+idx+")")
+		search := "l.path ILIKE $" + idx + " OR l.action ILIKE $" + idx + " OR l.actor_email ILIKE $" + idx
+		if filter.RegistrationFailed {
+			search += " OR l.request_id ILIKE $" + idx + " OR (l.extra->>'masked_email') ILIKE $" + idx
+		}
+		clauses = append(clauses, "("+search+")")
 	}
 
 	return "WHERE " + strings.Join(clauses, " AND "), args
@@ -229,6 +236,12 @@ func scanAuditLogRow(scan func(dest ...any) error) (*service.AuditLog, error) {
 		if err := json.Unmarshal([]byte(extraRaw), &extra); err == nil {
 			item.Extra = extra
 		}
+	}
+	// Historical entries predate registration payload omission. Hide the
+	// old body and query from both list and detail without rewriting history.
+	if item.Method == "POST" && (item.Path == service.AuditRegisterPath || item.Path == service.AuditSendVerifyCodePath) {
+		item.RequestBody = ""
+		delete(item.Extra, "query")
 	}
 	return item, nil
 }

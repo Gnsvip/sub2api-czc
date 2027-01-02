@@ -49,10 +49,12 @@ vi.mock('vue-i18n', () => ({
     }
   }),
   useI18n: () => ({
-    t: (key: string) =>
-      key === 'auth.emailDomainRegistrationLimit'
+    t: (key: string, params?: Record<string, unknown>) => {
+      if (key === 'auth.registrationSubmitLimited') return `Submit in ${params?.seconds}s`
+      return key === 'auth.emailDomainRegistrationLimit'
         ? '该邮箱域名无法注册新账户。请使用主流邮箱注册；如需使用企业邮箱，请联系客服添加域名白名单。'
-        : key,
+        : key
+    },
     locale: { value: 'en' }
   })
 }))
@@ -99,6 +101,7 @@ describe('RegisterView', () => {
     registerMock.mockReset()
     showErrorMock.mockReset()
     validateInvitationCodeMock.mockReset()
+    appStoreMock.showWarning.mockClear()
     Object.keys(routeQuery).forEach(key => delete routeQuery[key])
     pushMock.mockReset()
     verifyActionMock.mockReset()
@@ -122,6 +125,88 @@ describe('RegisterView', () => {
     expect(link.get('strong').text()).toBe('auth.goToLogin')
     expect(wrapper.find('form').exists()).toBe(enabled)
     if (!enabled) expect(wrapper.text()).toContain('auth.registrationDisabled')
+  })
+
+  it.each(['network', 'incomplete'])('keeps registration disabled until valid settings load after a %s failure', async (kind) => {
+    if (kind === 'network') {
+      getPublicSettingsMock.mockRejectedValueOnce(new Error('offline'))
+    } else {
+      getPublicSettingsMock.mockResolvedValueOnce({ ...publicSettings, email_verify_enabled: undefined })
+    }
+    getPublicSettingsMock.mockResolvedValueOnce({
+      ...publicSettings,
+      turnstile_enabled: false,
+      email_verify_enabled: true
+    })
+
+    const wrapper = mountRegister()
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('auth.registrationSettingsFailed')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('#email').setValue('new@example.com')
+    await wrapper.get('#password').setValue('secret-123')
+    await wrapper.get('#confirmPassword').setValue('secret-123')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(registerMock).not.toHaveBeenCalled()
+    expect(pushMock).not.toHaveBeenCalled()
+
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.get('button[type="submit"]').text()).toContain('auth.continue')
+    expect(getPublicSettingsMock).toHaveBeenCalledTimes(2)
+    await wrapper.get('#email').setValue('new@example.com')
+    await wrapper.get('#password').setValue('secret-123')
+    await wrapper.get('#confirmPassword').setValue('secret-123')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(pushMock).toHaveBeenCalledWith('/email-verify')
+    expect(registerMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('refreshes settings after a stale direct registration without replaying it', async () => {
+    getPublicSettingsMock
+      .mockResolvedValueOnce({ ...publicSettings, turnstile_enabled: false })
+      .mockResolvedValueOnce({ ...publicSettings, turnstile_enabled: false, email_verify_enabled: true })
+    registerMock.mockRejectedValueOnce({ status: 400, reason: 'EMAIL_VERIFY_REQUIRED' })
+    const wrapper = mountRegister()
+    await flushPromises()
+    await wrapper.get('#email').setValue('new@example.com')
+    await wrapper.get('#password').setValue('secret-123')
+    await wrapper.get('#confirmPassword').setValue('secret-123')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(appStoreMock.showWarning).toHaveBeenCalledWith('auth.emailVerificationNowRequired')
+    expect(wrapper.get('button[type="submit"]').text()).toContain('auth.continue')
+    expect(pushMock).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem('register_data')).toBeNull()
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(registerMock).toHaveBeenCalledOnce()
+    expect(pushMock).toHaveBeenCalledWith('/email-verify')
+    wrapper.unmount()
+  })
+
+  it('shows a separate registration retry delay when direct registration is rate limited', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce({ ...publicSettings, turnstile_enabled: false })
+    registerMock.mockRejectedValueOnce({ status: 429, retry_after_seconds: 19 })
+    const wrapper = mountRegister()
+    await flushPromises()
+    await wrapper.get('#email').setValue('new@example.com')
+    await wrapper.get('#password').setValue('secret-123')
+    await wrapper.get('#confirmPassword').setValue('secret-123')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toBe('Submit in 19s')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(registerMock).toHaveBeenCalledOnce()
+    expect(pushMock).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 
   it('does not flash the promo-code field before disabled settings finish loading', async () => {

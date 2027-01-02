@@ -4,6 +4,20 @@
       <!-- Filters -->
       <template #filters>
         <div class="card p-4 sm:p-6">
+          <div class="mb-4 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              class="btn btn-sm"
+              :class="registrationFailed ? 'btn-primary' : 'btn-secondary'"
+              :aria-pressed="registrationFailed"
+              @click="toggleRegistrationFailures"
+            >
+              {{ t('admin.audit.registration.filter') }}
+            </button>
+            <span v-if="registrationFailed" class="text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.audit.registration.scope') }}
+            </span>
+          </div>
           <div class="flex flex-wrap items-end justify-between gap-4">
             <!-- Left: filter fields -->
             <div class="flex flex-1 flex-wrap items-end gap-4">
@@ -19,18 +33,18 @@
                     v-model.trim="filters.q"
                     type="text"
                     class="input pl-10"
-                    :placeholder="t('admin.audit.filters.qPlaceholder')"
+                    :placeholder="registrationFailed ? t('admin.audit.registration.search') : t('admin.audit.filters.qPlaceholder')"
                     @keyup.enter="search"
                   />
                 </div>
               </div>
 
-              <div class="w-full sm:w-auto sm:min-w-[200px]">
+              <div v-if="!registrationFailed" class="w-full sm:w-auto sm:min-w-[200px]">
                 <label class="input-label">{{ t('admin.audit.filters.actorEmail') }}</label>
                 <input v-model.trim="filters.actor_email" type="text" class="input" @keyup.enter="search" />
               </div>
 
-              <div class="w-full sm:w-auto sm:min-w-[180px]">
+              <div v-if="!registrationFailed" class="w-full sm:w-auto sm:min-w-[180px]">
                 <label class="input-label">{{ t('admin.audit.filters.action') }}</label>
                 <input v-model.trim="filters.action" type="text" class="input" @keyup.enter="search" />
               </div>
@@ -40,17 +54,17 @@
                 <input v-model.trim="filters.client_ip" type="text" class="input" @keyup.enter="search" />
               </div>
 
-              <div class="w-full sm:w-auto sm:min-w-[140px]">
+              <div v-if="!registrationFailed" class="w-full sm:w-auto sm:min-w-[140px]">
                 <label class="input-label">{{ t('admin.audit.filters.method') }}</label>
                 <Select v-model="filters.method" :options="methodOptions" @change="search" />
               </div>
 
-              <div class="w-full sm:w-auto sm:min-w-[170px]">
+              <div v-if="!registrationFailed" class="w-full sm:w-auto sm:min-w-[170px]">
                 <label class="input-label">{{ t('admin.audit.filters.authMethod') }}</label>
                 <Select v-model="filters.auth_method" :options="authMethodOptions" @change="search" />
               </div>
 
-              <div class="w-full sm:w-auto sm:min-w-[140px]">
+              <div v-if="!registrationFailed" class="w-full sm:w-auto sm:min-w-[140px]">
                 <label class="input-label">{{ t('admin.audit.filters.result') }}</label>
                 <Select v-model="filters.success" :options="resultOptions" @change="search" />
               </div>
@@ -73,7 +87,7 @@
               <button type="button" class="btn btn-secondary" :disabled="loading" @click="resetFilters">
                 {{ t('common.reset') }}
               </button>
-              <button type="button" class="btn btn-danger" @click="openClearDialog">
+              <button v-if="!registrationFailed" type="button" class="btn btn-danger" @click="openClearDialog">
                 <Icon name="trash" size="sm" class="mr-1.5" />
                 {{ t('admin.audit.clearAll') }}
               </button>
@@ -84,13 +98,16 @@
 
       <!-- Table -->
       <template #table>
-        <DataTable :columns="columns" :data="logs" :loading="loading" row-key="id">
+        <DataTable :columns="columns" :data="rows" :loading="loading" row-key="id">
           <template #cell-created_at="{ value }">
             <span class="whitespace-nowrap text-gray-600 dark:text-gray-300">{{ formatTime(value) }}</span>
           </template>
 
           <template #cell-actor="{ row }">
-            <div class="min-w-0 max-w-[220px]">
+            <span v-if="row.failure" class="block max-w-[220px] whitespace-normal break-all">
+              {{ row.failure.email }}
+            </span>
+            <div v-else class="min-w-0 max-w-[220px]">
               <div class="truncate font-medium text-gray-900 dark:text-white" :title="row.actor_email">
                 {{ row.actor_email || '—' }}
               </div>
@@ -101,7 +118,12 @@
           </template>
 
           <template #cell-action="{ row }">
-            <div class="min-w-0 max-w-xs">
+            <div v-if="row.failure" class="max-w-xs space-y-1 whitespace-normal">
+              <div class="font-medium text-gray-900 dark:text-white">{{ row.failure.stage }}</div>
+              <div class="text-sm text-red-700 dark:text-red-300">{{ row.failure.reason }}</div>
+              <div v-if="row.failure.retry" class="text-xs text-gray-500 dark:text-gray-400">{{ row.failure.retry }}</div>
+            </div>
+            <div v-else class="min-w-0 max-w-xs">
               <div class="truncate font-mono text-sm text-gray-800 dark:text-gray-200" :title="row.action">
                 {{ row.action }}
               </div>
@@ -109,6 +131,10 @@
                 {{ row.method }} {{ row.path }}
               </div>
             </div>
+          </template>
+
+          <template #cell-request_id="{ value }">
+            <span class="block max-w-[15rem] select-all whitespace-normal break-all font-mono text-xs">{{ value || '—' }}</span>
           </template>
 
           <template #cell-status_code="{ row }">
@@ -123,7 +149,7 @@
           </template>
 
           <template #cell-client_ip="{ value }">
-            <span class="whitespace-nowrap font-mono text-gray-600 dark:text-gray-300">{{ value || '—' }}</span>
+            <span class="whitespace-normal break-all font-mono text-gray-600 dark:text-gray-300">{{ value || '—' }}</span>
           </template>
 
           <template #cell-actions="{ row }">
@@ -140,7 +166,9 @@
           <template #empty>
             <div class="flex flex-col items-center py-8">
               <Icon name="shield" size="xl" class="mb-4 h-12 w-12 text-gray-300 dark:text-dark-600" />
-              <p class="text-sm font-medium text-gray-500 dark:text-gray-400">{{ t('admin.audit.empty') }}</p>
+              <p class="text-sm font-medium text-gray-500 dark:text-gray-400">
+                {{ registrationFailed ? t('admin.audit.registration.empty') : t('admin.audit.empty') }}
+              </p>
             </div>
           </template>
         </DataTable>
@@ -183,11 +211,15 @@
               {{ detail.status_code }} {{ statusText(detail.status_code) }}
             </span>
             <span class="break-all font-mono text-base font-semibold text-gray-900 dark:text-white">
-              {{ detail.action }}
+              {{ detailFailure?.stage || detail.action }}
             </span>
           </div>
 
-          <div class="mt-3 flex items-center gap-2 rounded-lg bg-white px-3 py-2 ring-1 ring-gray-200 dark:bg-dark-800 dark:ring-dark-600">
+          <div v-if="detailFailure" class="mt-3 space-y-1 text-sm">
+            <p class="font-medium text-red-700 dark:text-red-300">{{ detailFailure.reason }}</p>
+            <p v-if="detailFailure.retry">{{ detailFailure.retry }}</p>
+          </div>
+          <div v-else class="mt-3 flex items-center gap-2 rounded-lg bg-white px-3 py-2 ring-1 ring-gray-200 dark:bg-dark-800 dark:ring-dark-600">
             <span class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[11px] font-bold text-gray-700 dark:bg-dark-700 dark:text-gray-200">
               {{ detail.method }}
             </span>
@@ -200,26 +232,26 @@
               {{ formatTime(detail.created_at) }}
             </span>
             <span>{{ t('admin.audit.detail.latency') }} {{ detail.latency_ms }} ms</span>
-            <span v-if="detail.request_id" class="inline-flex items-center gap-1">
-              {{ t('admin.audit.detail.requestId') }}
-              <span class="break-all font-mono">{{ detail.request_id }}</span>
+            <span v-if="detail.request_id" class="inline-flex min-w-0 items-center gap-1">
+              <span class="shrink-0">{{ t('admin.audit.detail.requestId') }}</span>
+              <span class="min-w-0 select-all break-all font-mono">{{ detail.request_id }}</span>
             </span>
           </div>
         </div>
 
         <!-- Actor / auth / source -->
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div class="grid grid-cols-1 gap-3" :class="detailFailure ? 'sm:grid-cols-2' : 'sm:grid-cols-3'">
           <div class="rounded-xl bg-gray-50 p-4 dark:bg-dark-900">
             <div class="text-xs font-bold uppercase tracking-wider text-gray-400">
-              {{ t('admin.audit.columns.actor') }}
+              {{ detailFailure ? t('admin.audit.registration.email') : t('admin.audit.columns.actor') }}
             </div>
             <div class="mt-1 break-all text-sm font-medium text-gray-900 dark:text-white">
-              {{ detail.actor_email || '—' }}
+              {{ detailFailure ? detailFailure.email : detail.actor_email || '—' }}
             </div>
-            <div class="mt-0.5 text-xs text-gray-400">{{ detail.actor_role }}</div>
+            <div v-if="!detailFailure" class="mt-0.5 text-xs text-gray-400">{{ detail.actor_role }}</div>
           </div>
 
-          <div class="rounded-xl bg-gray-50 p-4 dark:bg-dark-900">
+          <div v-if="!detailFailure" class="rounded-xl bg-gray-50 p-4 dark:bg-dark-900">
             <div class="text-xs font-bold uppercase tracking-wider text-gray-400">
               {{ t('admin.audit.filters.authMethod') }}
             </div>
@@ -242,7 +274,7 @@
         </div>
 
         <!-- User-Agent -->
-        <section>
+        <section v-if="!detailFailure">
           <h4 class="mb-1.5 text-xs font-bold uppercase tracking-wider text-gray-400">
             {{ t('admin.audit.detail.userAgent') }}
           </h4>
@@ -252,7 +284,7 @@
         </section>
 
         <!-- Request body (redacted) -->
-        <section v-if="detail.request_body">
+        <section v-if="!detailFailure && detail.request_body">
           <h4 class="mb-1.5 text-xs font-bold uppercase tracking-wider text-gray-400">
             {{ t('admin.audit.detail.requestBody') }}
           </h4>
@@ -260,7 +292,7 @@
         </section>
 
         <!-- Extra -->
-        <section v-if="detail.extra && Object.keys(detail.extra).length">
+        <section v-if="!detailFailure && detail.extra && Object.keys(detail.extra).length">
           <h4 class="mb-1.5 text-xs font-bold uppercase tracking-wider text-gray-400">
             {{ t('admin.audit.detail.extra') }}
           </h4>
@@ -354,7 +386,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { adminAPI, type AuditLog } from '@/api/admin'
+import { adminAPI, type AuditLog, type AuditLogQuery } from '@/api/admin'
 import { totpAPI } from '@/api'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
@@ -367,7 +399,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores'
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const appStore = useAppStore()
 
 const loading = ref(false)
@@ -375,6 +407,7 @@ const logs = ref<AuditLog[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
+const registrationFailed = ref(false)
 
 const filters = reactive({
   q: '',
@@ -463,12 +496,44 @@ function handleCustomTimeRangeCancel() {
   showCustomTimeRangeDialog.value = false
 }
 
+// Older entries have no structured diagnostics. Use only the exact registration
+// routes to recover their stage, never the request body or an inferred reason.
+function registrationFailure(log: AuditLog) {
+  if (log.status_code < 400 || log.method !== 'POST') return null
+  let stage = log.extra?.registration_stage
+  if (stage !== 'send_code' && stage !== 'register') {
+    if (log.path === '/api/v1/auth/send-verify-code') stage = 'send_code'
+    else if (log.path === '/api/v1/auth/register') stage = 'register'
+    else return null
+  }
+
+  const code = log.extra?.registration_reason
+  let reason = t('admin.audit.registration.notRecorded')
+  if (code) {
+    const key = `admin.audit.registration.reasons.${code}`
+    reason = /^[A-Z_]{1,64}$/.test(code) && te(key) ? t(key) : t('admin.audit.registration.reasons.UNKNOWN')
+  }
+  const seconds = log.extra?.retry_after
+  const email = log.extra?.masked_email
+  return {
+    stage: t(`admin.audit.registration.${stage}`),
+    reason,
+    retry: typeof seconds === 'number' && Number.isSafeInteger(seconds) && seconds > 0
+      ? t('admin.audit.registration.retry', { seconds }) : '',
+    email: typeof email === 'string' && /^[^@\s]\*{3}[^@\s]?@[^@\s]+$/.test(email) ? email : '—'
+  }
+}
+
+const rows = computed(() => logs.value.map(log => ({ ...log, failure: registrationFailure(log) })))
+
 const columns = computed<Column[]>(() => [
   { key: 'created_at', label: t('admin.audit.columns.time') },
-  { key: 'actor', label: t('admin.audit.columns.actor') },
-  { key: 'action', label: t('admin.audit.columns.action') },
+  { key: 'actor', label: registrationFailed.value ? t('admin.audit.registration.email') : t('admin.audit.columns.actor') },
+  { key: 'action', label: registrationFailed.value ? t('admin.audit.registration.failure') : t('admin.audit.columns.action') },
   { key: 'status_code', label: t('admin.audit.columns.result') },
-  { key: 'latency_ms', label: t('admin.audit.detail.latency') },
+  registrationFailed.value
+    ? { key: 'request_id', label: t('admin.audit.detail.requestId') }
+    : { key: 'latency_ms', label: t('admin.audit.detail.latency') },
   { key: 'client_ip', label: t('admin.audit.columns.clientIp') },
   { key: 'actions', label: t('common.actions') }
 ])
@@ -519,31 +584,41 @@ function buildTimeRangeQuery(): { start_time?: string; end_time?: string } {
   return { start_time: new Date(Date.now() - minutes * 60 * 1000).toISOString() }
 }
 
-function buildQuery() {
-  return {
+function buildQuery(): AuditLogQuery {
+  const shared = {
     page: page.value,
     page_size: pageSize.value,
     q: filters.q || undefined,
+    client_ip: filters.client_ip || undefined,
+    ...buildTimeRangeQuery()
+  }
+  if (registrationFailed.value) return { ...shared, registration_failed: true }
+  return {
+    ...shared,
     actor_email: filters.actor_email || undefined,
     action: filters.action || undefined,
-    client_ip: filters.client_ip || undefined,
     method: filters.method || undefined,
     auth_method: filters.auth_method || undefined,
-    success: filters.success || undefined,
-    ...buildTimeRangeQuery()
+    success: filters.success || undefined
   }
 }
 
+let lastRequest = 0
 async function fetchLogs() {
+  const request = ++lastRequest
   loading.value = true
   try {
     const res = await adminAPI.audit.list(buildQuery())
+    if (request !== lastRequest) return
     logs.value = res.items
     total.value = res.total
   } catch (err: any) {
+    if (request !== lastRequest) return
+    logs.value = []
+    total.value = 0
     appStore.showError(err?.message || t('admin.audit.loadFailed'))
   } finally {
-    loading.value = false
+    if (request === lastRequest) loading.value = false
   }
 }
 
@@ -552,7 +627,13 @@ function search() {
   fetchLogs()
 }
 
+function toggleRegistrationFailures() {
+  registrationFailed.value = !registrationFailed.value
+  search()
+}
+
 function resetFilters() {
+  registrationFailed.value = false
   filters.q = ''
   filters.actor_email = ''
   filters.action = ''
@@ -581,6 +662,7 @@ function onPageSizeChange(ps: number) {
 const detailVisible = ref(false)
 const detailLoading = ref(false)
 const detail = ref<AuditLog | null>(null)
+const detailFailure = computed(() => detail.value && registrationFailure(detail.value))
 
 async function openDetail(id: number) {
   detailVisible.value = true

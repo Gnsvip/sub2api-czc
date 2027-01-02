@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"net/http"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler"
@@ -11,6 +12,18 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 )
+
+// Preserve the fail-closed 429 contract but distinguish a store outage from
+// a genuine quota hit in both the registration UI and the audit record.
+func registrationLimitUnavailable(c *gin.Context) {
+	const reason = "RATE_LIMIT_UNAVAILABLE"
+	servermiddleware.SetAuditExtra(c, map[string]any{"registration_reason": reason})
+	c.JSON(http.StatusTooManyRequests, gin.H{
+		"error": "rate limit exceeded", "reason": reason,
+		"message":  "Registration is temporarily unavailable. Please try again later.",
+		"metadata": gin.H{"retry_after": c.Writer.Header().Get("Retry-After")},
+	})
+}
 
 // RegisterAuthRoutes 注册认证相关路由
 func RegisterAuthRoutes(
@@ -33,7 +46,8 @@ func RegisterAuthRoutes(
 	{
 		// 注册/登录/2FA/验证码发送均属于高风险入口，增加服务端兜底限流（Redis 故障时 fail-close）
 		auth.POST("/register", rateLimiter.LimitWithOptions("auth-register", 5, time.Minute, middleware.RateLimitOptions{
-			FailureMode: middleware.RateLimitFailClose,
+			FailureMode:  middleware.RateLimitFailClose,
+			OnFailClosed: registrationLimitUnavailable,
 		}), h.Auth.Register)
 		auth.POST("/login", rateLimiter.LimitWithOptions("auth-login", 20, time.Minute, middleware.RateLimitOptions{
 			FailureMode: middleware.RateLimitFailClose,
@@ -48,7 +62,8 @@ func RegisterAuthRoutes(
 			FailureMode: middleware.RateLimitFailClose,
 		}), h.Passkey.FinishLogin)
 		auth.POST("/send-verify-code", rateLimiter.LimitWithOptions("auth-send-verify-code", 5, time.Minute, middleware.RateLimitOptions{
-			FailureMode: middleware.RateLimitFailClose,
+			FailureMode:  middleware.RateLimitFailClose,
+			OnFailClosed: registrationLimitUnavailable,
 		}), h.Auth.SendVerifyCode)
 		// Token刷新接口添加速率限制：每分钟最多 30 次（Redis 故障时 fail-close）
 		auth.POST("/refresh", rateLimiter.LimitWithOptions("refresh-token", 30, time.Minute, middleware.RateLimitOptions{

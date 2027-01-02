@@ -27,7 +27,13 @@ export interface AuditLog {
   request_body?: string
   status_code: number
   latency_ms: number
-  extra?: Record<string, any>
+  extra?: {
+    registration_stage?: 'send_code' | 'register'
+    registration_reason?: string
+    retry_after?: number
+    masked_email?: string
+    [key: string]: unknown
+  }
 }
 
 export interface AuditLogQuery {
@@ -42,6 +48,7 @@ export interface AuditLogQuery {
   method?: string
   client_ip?: string
   success?: string
+  registration_failed?: boolean
   q?: string
 }
 

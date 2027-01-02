@@ -4,12 +4,14 @@ package service
 
 import (
 	"bufio"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"math/big"
 	"net"
 	"strings"
@@ -17,7 +19,78 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
+
+type verificationSMTPTestCache struct {
+	EmailCache
+	VerificationDeliveryCache
+	finish func(context.Context, *VerificationCodeData) error
+}
+
+func (c *verificationSMTPTestCache) ReserveVerificationDelivery(context.Context, string, string, time.Duration, time.Duration) (time.Duration, error) {
+	return 0, nil
+}
+
+func (c *verificationSMTPTestCache) FinishVerificationDelivery(ctx context.Context, _, _ string, data *VerificationCodeData, _, _ time.Duration) error {
+	return c.finish(ctx, data)
+}
+
+func TestSendVerifyCodePublishesOnlyAfterSMTPAcceptance(t *testing.T) {
+	ctx := context.Background()
+	repo := newNotificationEmailMemorySettingRepo()
+	smtpServer := startNotificationEmailTestSMTPServer(t)
+	require.NoError(t, repo.SetMultiple(ctx, smtpServer.settings()))
+	var published *VerificationCodeData
+	cache := &verificationSMTPTestCache{finish: func(ctx context.Context, code *VerificationCodeData) error {
+		require.NoError(t, ctx.Err())
+		require.Equal(t, int64(1), smtpServer.messageCount())
+		published = code
+		return nil
+	}}
+	svc := NewEmailService(repo, cache)
+	svc.SetNotificationEmailService(NewNotificationEmailService(repo, svc))
+	require.NoError(t, svc.SendVerifyCode(ctx, "user@example.com", "test", "en"))
+	require.NotNil(t, published)
+	require.Len(t, published.Code, 6)
+	require.Contains(t, smtpServer.lastMessageBody(t), published.Code)
+	require.Equal(t, 15*time.Minute, published.ExpiresAt.Sub(published.CreatedAt))
+}
+
+func TestSendVerifyCodeSMTPTimeoutReleasesReservation(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	// The TCP handshake completes, but the peer never greets us.
+	host, port, err := net.SplitHostPort(listener.Addr().String())
+	require.NoError(t, err)
+	repo := newNotificationEmailMemorySettingRepo()
+	require.NoError(t, repo.SetMultiple(context.Background(), map[string]string{
+		SettingKeySMTPHost: host, SettingKeySMTPPort: port, SettingKeySMTPFrom: "noreply@example.com",
+	}))
+	released := false
+	cache := &verificationSMTPTestCache{finish: func(ctx context.Context, data *VerificationCodeData) error {
+		require.NoError(t, ctx.Err())
+		require.Nil(t, data)
+		released = true
+		return nil
+	}}
+	svc := NewEmailService(repo, cache)
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err = svc.SendVerifyCode(ctx, "user@example.com", "test")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Less(t, time.Since(start), 5*time.Second)
+	require.True(t, released)
+
+	released = false
+	require.NoError(t, repo.SetMultiple(context.Background(), map[string]string{SettingKeySMTPHost: ""}))
+	require.ErrorIs(t, svc.SendVerifyCode(context.Background(), "user@example.com", "test"), ErrEmailNotConfigured)
+	require.True(t, released)
+	require.ErrorIs(t, verificationDeliveryError(context.Background(), errors.New("550 user@example.com")), ErrServiceUnavailable)
+}
 
 // newSMTPTestCert 生成 127.0.0.1/localhost 的自签证书及其信任池。
 func newSMTPTestCert(t *testing.T) (tls.Certificate, *x509.CertPool) {
